@@ -107,6 +107,10 @@
   --modal-lg: 45rem;
   --modal-xl: 57.5rem;
   --modal-max-height: calc(100dvh - 1.75rem);
+  /* Couches d'interface : le menu du compte doit dépasser les menus de contenu,
+     tandis que les modales restent dans la top layer native des <dialog>. */
+  --layer-content-menu: 120;
+  --layer-sticky-header: 130;
 }
 
 body {
@@ -1226,7 +1230,7 @@ body:has(.person-modal-form .person-actions) .toast { bottom: 5.5rem; }
 .tile-context-toggle[aria-expanded="true"] { background: var(--color-surface-muted); color: var(--color-brand); }
 .tile-context-menu {
   position: fixed;
-  z-index: 120;
+  z-index: var(--layer-content-menu);
   display: grid;
   gap: var(--space-1);
   min-width: 11rem;
@@ -8813,4 +8817,46 @@ details.attestation-form-section:not([open]) > summary.attestation-section-head 
   .collected-action-choices { grid-template-columns: minmax(0, 1fr); }
   .collected-subject-row { align-items: stretch; }
   .collected-subject-row .field { flex: 1 1 100%; }
+}
+
+/* REC-13/03-R : la racine sticky doit dépasser les menus d’actions des fiches ;
+   les z-index internes du compte étaient auparavant enfermés sous ces menus. */
+.topbar { z-index: var(--layer-sticky-header); }
+.collected-step-nav { display: flex; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-4); overflow-x: auto; }
+.collected-step-nav .person-section-tab { flex: 1 0 auto; min-height: var(--control-touch); padding-inline: var(--space-3); white-space: nowrap; }
+.collected-step-nav .person-section-tab.active { border-color: var(--color-brand-soft); background: var(--color-brand-soft); color: var(--color-brand); }
+.collected-step[hidden] { display: none !important; }
+.collected-step { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
+.collected-step-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.collected-step-heading h4 { margin: 0; }
+.collected-step > .attestation-form-panel { padding: 0; border: 0; background: transparent; }
+.collected-step .collected-action-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
+.collected-step .collected-action-choice { display: flex; justify-content: center; min-width: 0; min-height: var(--control-touch); padding: var(--space-2); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); }
+.collected-step .collected-action-choice span { display: contents; }
+.collected-step .collected-action-choice strong { font-size: var(--text-sm); }
+.collected-step .collected-action-choice small { display: none; }
+.collected-step .collected-action-choice[aria-pressed="true"] { border-color: var(--color-brand); background: var(--color-brand); color: var(--color-surface-raised); }
+.collected-step .collected-action-panel[hidden] { display: none !important; }
+.collected-step .collected-action-panel { margin-block: var(--space-3); }
+.collected-step .collected-composer-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.collected-step .collected-composer-grid .hidden { display: none !important; }
+.collected-step .collected-subject-actions { display: grid; gap: var(--space-2); }
+.collected-step .attestation-association-list { display: grid; gap: var(--space-2); min-width: 0; }
+.collected-step .attestation-pick-row { display: grid; grid-template-columns: var(--control-touch) minmax(0, 1fr); align-items: center; gap: var(--space-2); width: 100%; min-height: var(--control-touch); padding: var(--space-2); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); text-align: left; }
+.collected-step .attestation-pick-row.is-selected { border-color: var(--color-brand); background: var(--color-brand-soft); }
+.collected-step .attestation-pick-check { display: grid; place-items: center; width: var(--control-touch); height: var(--control-touch); color: var(--color-brand); }
+.collected-step .collected-date-editor { display: grid; grid-template-columns: minmax(7rem, .7fr) minmax(0, 1.3fr); gap: var(--space-2); }
+.collection-summary-block { display: grid; gap: var(--space-2); min-width: 0; }
+.collection-summary-block h4 { margin: 0; }
+.collection-summary-block ul { margin: 0; padding-left: var(--space-5); }
+.person-attestation-dialog #personAttestationDialogActions { position: sticky; bottom: 0; z-index: 2; padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); background: var(--color-surface); }
+.person-attestation-dialog #personAttestationDialogActions .right { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.person-attestation-dialog #personAttestationDialogActions .btn { min-height: var(--control-touch); }
+@media (max-width: 600px) {
+  .collected-step-nav { gap: var(--space-1); padding-inline: var(--space-2); }
+  .collected-step-nav .person-section-tab { min-width: 0; padding-inline: var(--space-2); font-size: var(--text-xs); }
+  .person-attestation-dialog .attestation-doc-panels { grid-template-columns: minmax(0, 1fr); }
+  .collected-step .collected-date-editor { grid-template-columns: minmax(0, 1fr); }
+  .collected-step .collected-action-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .person-attestation-dialog #personAttestationDialogActions .right { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
 }

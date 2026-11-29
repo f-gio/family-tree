@@ -118,18 +118,19 @@ test("le composer générique expose type, valeur, document, personnes et préci
     templateId: "death-act"
   });
   assert.ok(markup.includes("Précisions complémentaires"));
-  assert.ok(markup.includes("data-collected-add"));
+  assert.ok(markup.includes("data-collection-discard"), "une saisie peut être abandonnée sans toucher aux éléments préparés");
+  assert.ok(!markup.includes("data-collected-add"), "l’information ne s’ajoute pas depuis le formulaire : le CTA de l’étape Informations porte cette action");
   assert.ok(markup.includes("Autre information"), "le type libre reste toujours proposé");
-  assert.ok(markup.includes("Ajouter une mention non identifiée"));
-  assert.ok(markup.includes("Mention non identifiée (ex. témoin illisible)"));
-  assert.ok(markup.includes("Dossier militaire fictif"));
-  assert.ok(markup.includes("Valeur relevée"));
-  assert.ok(markup.includes("(mention originale)"));
+  assert.ok(markup.includes("Mentionner une personne absente de l’arbre"));
+  assert.ok(!markup.includes("Dossier militaire fictif"), "un document unique est déjà sélectionné et n’a pas besoin d’un sélecteur redondant");
+  assert.ok(markup.includes("Profession indiquée dans le document") || markup.includes("Valeur relevée"));
+  assert.ok(markup.includes('data-collected-field="literalValue"'));
   assert.ok(markup.includes("Incertitude de lecture"));
-  assert.ok(markup.includes("Date de référence du document"));
+  assert.ok(markup.includes("Date de référence"));
+  assert.ok(markup.includes("Date précise") && markup.includes("Entre") && markup.includes("Inconnue"));
   const freeMarkup = collectedComposerMarkup({ composer: { kind: "free-text", subjects: [], dates: {} }, documentOptions: [], templateId: null });
   assert.ok(!freeMarkup.includes("hidden\" data-collected-free-label"), "le champ intitulé apparaît pour un type libre");
-  assert.ok(freeMarkup.includes("Sélectionnez d’abord un document"));
+  assert.ok(freeMarkup.includes("data-collection-discard"));
 });
 
 test("les suggestions contextualisent les champs et cachent type/intitulé déjà déterminés", () => {
@@ -157,9 +158,9 @@ test("les suggestions contextualisent les champs et cachent type/intitulé déj�
     documentOptions: [],
     templateId: "military-document"
   });
-  assert.match(eyes, /Couleur des yeux indiquée dans le document/);
+  assert.match(eyes, /Couleur des yeux indiquée/);
   assert.match(eyes, /À qui correspond cette description/);
-  assert.match(eyes, /Mention originale conservée/);
+  assert.match(eyes, /data-collected-field="literalValue"/);
 });
 
 test("la personne de contexte est proposée sans être ajoutée automatiquement comme sujet", () => {
@@ -186,7 +187,8 @@ test("la personne de contexte est proposée sans être ajoutée automatiquement 
     },
     documentOptions: [{ id: "doc-1", label: "Acte" }]
   });
-  assert.match(explicitlyAdded, /data-collected-subject-row="0"/);
+  assert.doesNotMatch(explicitlyAdded, /data-collected-subject-row=/, "les sujets sélectionnés restent dans la liste principale, sans liste dupliquée");
+  assert.doesNotMatch(explicitlyAdded, /data-collected-subject-role=/, "aucun rôle n’est redemandé dans le parcours");
   assert.doesNotMatch(explicitlyAdded, /data-collected-subject-suggest=/);
 });
 
@@ -251,11 +253,12 @@ test("la section porte le titre, la numérotation et les hôtes de rendu", () =>
 test("le panneau de consultation documentaire reste compact et échappé", () => {
   const row = documentaryInfoRowMarkup({
     kindLabel: "Couleur des yeux", value: "Marron", originalValue: "occhi castani", dateLabel: "1931",
-    subjectLabels: ["Carlo Rossi"], documentLabel: "Dossier militaire", proofLabel: "Justificatif associé"
+    subjectLabels: ["Carlo Rossi"], documentLabel: "Dossier militaire", comment: "Lecture à confirmer.", proofLabel: "Justificatif associé"
   });
   assert.match(row, /Marron/);
   assert.match(row, /Mention originale : occhi castani/, "la mention originale reste accessible à côté de la normalisation");
   assert.match(row, /Dossier militaire/);
+  assert.match(row, /Commentaire : Lecture à confirmer/);
   const hostile = documentaryInfoRowMarkup({ kindLabel: "<b>x</b>", value: "" });
   assert.doesNotMatch(hostile, /<b>x<\/b>/);
   const linked = documentaryInfoRowMarkup({

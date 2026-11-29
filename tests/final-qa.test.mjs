@@ -91,7 +91,12 @@ assert.match(css, /@media \(max-width: 560px\)/);
 assert.match(css, /@media \(max-width: 390px\)/);
 
 // Identifiants uniques et références ARIA résolues.
-const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
+/* Certains panneaux sont rendus dans le DOM depuis app.js ; leurs identifiants
+   restent des cibles ARIA valides au runtime, sans figurer dans le HTML initial. */
+const ids = [
+  ...[...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]),
+  ...[...app.matchAll(/\bid="(collectionDocuments|collectionInformations|collectionSummary)"/g)].map(match => match[1])
+];
 assert.equal(new Set(ids).size, ids.length);
 const idSet = new Set(ids);
 for (const match of html.matchAll(/\b(?:aria-controls|aria-labelledby)="([^"]+)"/g)) {

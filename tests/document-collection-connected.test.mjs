@@ -127,11 +127,12 @@ window.__conn = {
     const dialog = document.getElementById("personAttestationDialog");
     return {
       open: dialog.open,
-      items: [...dialog.querySelectorAll("[data-collected-item]")].map(card => card.innerText.replace(/\\s+/g, " ")),
+      items: [...dialog.querySelectorAll("#collectionInformations [data-collected-item]")].map(card => card.innerText.replace(/\\s+/g, " ")),
       summary: document.getElementById("collectedSummaryText")?.textContent || "",
       toast: document.getElementById("toastMessage")?.textContent || "",
       documentChips: dialog.querySelectorAll("#journeyDocumentSelection .attestation-document-chip").length,
       selectedSubjects: [...dialog.querySelectorAll(".collected-subject-name")].map(node => node.textContent.trim()),
+      composerSubjects: (collectedComposer?.subjects || []).map(subject => subject.personId || subject.label),
       suggestedSubjects: [...dialog.querySelectorAll("[data-collected-subject-suggest]")].map(node => node.textContent.trim()),
       preparedJustifications: dialog.querySelectorAll("#journeyAssociationList [data-journey-association]").length
     };
@@ -168,13 +169,21 @@ window.__conn = {
     const start = Date.now();
     return new Promise(resolve => {
       const timer = setInterval(() => {
-        const pick = document.querySelector("[data-collected-subject-pick]");
+        const pick = [...document.querySelectorAll("[data-collected-subject-pick]")]
+          .find(button => button.innerText.includes(query));
         if (pick || Date.now() - start > 3000) { clearInterval(timer); if (pick) pick.click(); resolve(Boolean(pick)); }
       }, 100);
     });
   },
-  addUnknownSubject() {
+  addUnknownSubject(label = "Témoin illisible") {
     document.querySelector("[data-collected-subject-add-unknown]")?.click();
+    const input = document.querySelector('[data-collected-field="unknownLabel"]');
+    if (!input) return false;
+    input.value = label;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const confirm = document.querySelector("[data-collected-unknown-confirm]");
+    confirm?.click();
+    return Boolean(confirm);
   },
   addSuggestedSubject() {
     const button = document.querySelector("[data-collected-subject-suggest]");
@@ -197,9 +206,15 @@ window.__conn = {
     return true;
   },
   startRecording() {
+    if (!document.getElementById("collectionInformations") || document.getElementById("collectionInformations").hidden) {
+      document.querySelector('#personAttestationDialog [data-collection-step="informations"]')?.click();
+    }
     document.querySelector('[data-collected-action="record"]')?.click();
   },
   startJustifying() {
+    if (!document.getElementById("collectionInformations") || document.getElementById("collectionInformations").hidden) {
+      document.querySelector('#personAttestationDialog [data-collection-step="informations"]')?.click();
+    }
     document.querySelector('[data-collected-action="justify"]')?.click();
   },
   pickJourneySubject(query) {
@@ -243,12 +258,28 @@ window.__conn = {
     return true;
   },
   addJourneyJustification() {
-    const button = document.querySelector("[data-journey-association-add]");
+    const button = document.querySelector("#personAttestationDialog [data-collection-next]");
+    if (button?.disabled) return false;
     button?.click();
     return Boolean(button);
   },
+  justificationCtaState() {
+    const button = document.querySelector("#personAttestationDialog [data-collection-next]");
+    return {
+      text: button?.textContent?.trim() || "",
+      disabled: button?.disabled ?? true,
+      action: journeyAttestationDraft.collectionAction,
+      panel: journeyAttestationDraft.panel,
+      subject: journeyAttestationDraft.composerSubject,
+      factId: journeyAttestationDraft.composerFactId,
+      documentId: journeyAttestationDraft.composerDocumentId,
+      selectedDocumentIds: journeyAttestationDraft.documentIds,
+      source: journeyAttestationDraft.composerSourceText,
+      valid: collectionComposerValid()
+    };
+  },
   addInformation() {
-    document.querySelector("[data-collected-add]")?.click();
+    document.querySelector("#personAttestationDialog [data-collection-next]")?.click();
   },
   removeSubject(index) {
     document.querySelector(\`[data-collected-subject-remove="\${index}"]\`)?.click();
@@ -392,7 +423,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       assert.equal(persisted, true, `le statut ${value} est persisté par le contrôle réel`);
     }
     await page.evaluate(() => document.querySelector("#viewerDocumentDetails [data-collect-from-document]").click());
-    await page.waitForSelector("#personAttestationDialog [data-collected-action='record']", { timeout: 10000 });
+    await page.waitForSelector("#personAttestationDialog #collectionDocuments:not([hidden])", { timeout: 10000 });
     assert.equal(await page.evaluate(() => window.__conn.modal().open), true, "modale de collecte ouverte");
 
     /* Deux documents supplémentaires depuis la bibliothèque (réelle). */
@@ -402,6 +433,8 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.waitForTimeout(300);
     const withDocuments = await page.evaluate(() => window.__conn.modal());
     assert.equal(withDocuments.documentChips, 3, "trois documents sélectionnés dans la modale");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
 
     /* REC-03/07, CA-04/05 : une justification directe d’un fait existant et
        de nouvelles informations partagent la même collecte, sans fabriquer
@@ -417,8 +450,9 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       "valeur documentaire saisie");
     assert.equal(await page.evaluate(value => window.__conn.pickJourneyRelation(value), "supports"), true,
       "qualification de confirmation choisie explicitement");
+    const justificationCta = await page.evaluate(() => window.__conn.justificationCtaState());
     assert.equal(await page.evaluate(() => window.__conn.addJourneyJustification()), true,
-      "justification directe ajoutée à la liste commune");
+      `justification directe ajoutée à la liste commune (${JSON.stringify(justificationCta)})`);
     assert.equal((await page.evaluate(() => window.__conn.modal())).preparedJustifications, 1,
       "la justification est visible dans les éléments préparés");
     assert.equal(await page.evaluate(() => window.__conn.modal().items.length), 0,
@@ -432,9 +466,14 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.evaluate(() => window.__conn.fillField("literalValue", "Ovale"));
     assert.equal(await page.evaluate(query => window.__conn.addSubject(query), "Carlo"), true,
       "premier sujet identifié sélectionné explicitement");
+    assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE],
+      "le premier sujet est bien conservé dans le brouillon courant");
     assert.equal(await page.evaluate(query => window.__conn.addSubject(query), "Giulia"), true,
       "seconde personne associée à la même information");
-    await page.evaluate(() => window.__conn.addUnknownSubject());
+    assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE, "conn-person-giulia"],
+      "les deux sujets sont conservés avant l’ajout de l’information");
+    assert.equal(await page.evaluate(() => window.__conn.addUnknownSubject("Témoin illisible")), true,
+      "la mention absente de l’arbre est conservée explicitement");
     await page.waitForTimeout(150);
     await page.evaluate(() => window.__conn.addInformation());
     await page.waitForTimeout(250);
@@ -469,7 +508,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.waitForFunction(() => {
       const dialog = document.getElementById("personAttestationDialog");
       if (!dialog.open) return false;
-      const cards = [...dialog.querySelectorAll("[data-collected-item]")];
+      const cards = [...dialog.querySelectorAll("#collectionInformations [data-collected-item]")];
       return cards.length === 3 && cards.some(card => card.innerText.includes("Échec"));
     }, undefined, { timeout: 25000 }).catch(() => {});
     const partial = await page.evaluate(() => window.__conn.modal());
@@ -487,12 +526,13 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     const savedSubjects = firstInformationRevision.data().data.subjects;
     assert.deepEqual(savedSubjects.filter(subject => subject.personId).map(subject => subject.personId).sort(),
       [PERSON_PRINCIPALE, "conn-person-giulia"].sort(), "les deux sujets identifiés sont enregistrés");
-    assert.ok(savedSubjects.some(subject => subject.identification === "unidentified" && subject.identificationUncertainty === "illegible"),
-      "la mention non identifiée et son incertitude persistent avec les sujets nommés");
+    assert.ok(savedSubjects.some(subject => subject.identification === "unidentified"
+      && subject.label === "Témoin illisible" && subject.identificationUncertainty === "uncertain"),
+    "la personne absente de l’arbre et son incertitude persistent avec les sujets nommés");
 
     /* ── Reprise : corriger la référence fautive puis réenregistrer ──────── */
     const removed = await page.evaluate(() => {
-      const cards = [...document.querySelectorAll("#personAttestationDialog [data-collected-item]")];
+      const cards = [...document.querySelectorAll("#personAttestationDialog #collectionInformations [data-collected-item]")];
       const failedIndex = cards.findIndex(card => card.innerText.includes("Échec"));
       if (failedIndex < 0) return -1;
       const editButton = cards[failedIndex].querySelector("[data-collected-edit]");
@@ -594,8 +634,10 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost")?.hidden, undefined, { timeout: 10000 });
     assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true, "modale ouverte depuis le justificatif de naissance");
-    await page.waitForSelector("#personAttestationDialog [data-collected-action='record']", { timeout: 10000 });
+    await page.waitForSelector("#personAttestationDialog #collectionDocuments:not([hidden])", { timeout: 10000 });
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true, "document choisi dans le justificatif");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
     assert.equal(await page.evaluate(() => window.__conn.pickKind("free-text")), true);
     await page.evaluate(() => window.__conn.fillField("freeLabel", "Mention complémentaire fictive"));
     await page.evaluate(() => window.__conn.fillField("literalValue", "Information conservée"));
@@ -612,7 +654,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       "l’échec de référence ne produit aucune assertion partielle");
     assert.equal((await getDocs(collection(db, "people"))).docs.find(snapshot => snapshot.id === PERSON_PRINCIPALE)?.data().birthAttestations.length, 0,
       "l’échec ne modifie pas la liste legacy");
-    const failedCard = page.locator("#personAttestationDialog [data-collected-item]").filter({ hasText: "Échec" });
+    const failedCard = page.locator("#personAttestationDialog #collectionInformations [data-collected-item]").filter({ hasText: "Échec" });
     await failedCard.locator("[data-collected-edit]").click();
     await page.waitForTimeout(150);
     await page.evaluate(() => window.__conn.fillField("pageId", ""));
@@ -638,7 +680,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
        vérifie que les tableaux legacy restent intacts. */
     const collectFromContext = async ({ label, open, documentId, expectedCount }) => {
       assert.equal(await page.evaluate(open), true, `${label} : bouton contextuel disponible`);
-      await page.waitForSelector("#personAttestationDialog[open] [data-collected-action='record']", { timeout: 10000 });
+      await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])", { timeout: 10000 });
       const subjectState = await page.evaluate(() => window.__conn.modal());
       assert.deepEqual(subjectState.selectedSubjects, [],
         `${label} : le contexte ne devient pas automatiquement sujet de l’information`);
@@ -646,7 +688,9 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
         `${label} : la personne de la fiche est proposée sans être attribuée`);
       assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), documentId), true,
         `${label} : document sélectionné`);
+      await page.locator('#personAttestationDialog[open] [data-collection-step="informations"]').click();
       await page.evaluate(() => window.__conn.startRecording());
+      await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
       assert.equal(await page.evaluate(() => window.__conn.addSuggestedSubject()), true,
         `${label} : le sujet est choisi explicitement`);
       assert.equal(await page.evaluate(() => window.__conn.pickKind("free-text")), true);
