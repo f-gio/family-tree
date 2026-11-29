@@ -75,6 +75,7 @@ import {
   parseCollectionDraftRecord,
   readCollectionDraft,
   writeCollectionDraft,
+  removeCollectionDraft,
   DOCUMENT_COLLECTION_DRAFT_PREFIX
 } from "./document-collection-draft.js";
 import { createDocumentCollectionStore, readExploitationState, describeCollectionFailure, DOCUMENT_EXPLOITATION_STATES, DOCUMENT_EXPLOITATION_LABELS } from "./document-collection-store.js";
@@ -5751,7 +5752,7 @@ function personProfessionViews(item) {
     .filter(head => head.subjectKind === "person" && head.subjectId === item?.id
       && head.factType === "profession" && head.state === "active")
     .map(head => ({ ...head, data: revisions.get(head.revisionId)?.data ?? null }));
-  return mergeProfessionViews({ legacyEntries: personLifeList(item, "professions"), facts }).entries.sort(compareLifeEntries);
+  return [...mergeProfessionViews({ legacyEntries: personLifeList(item, "professions"), facts }).entries].sort(compareLifeEntries);
 }
 
 function personPageDetailedJourneyMarkup(item, { editable = personPageInlineEditing } = {}) {
@@ -18812,7 +18813,9 @@ function journeyEditorHasUnsavedChanges({ includePendingParent = true } = {}) {
   const snapshot = journeyFormSnapshot();
   const draftChanged = snapshot !== null && snapshot !== journeyEditorBaseline;
   const collectionChanged = journeyEditor.type === "attestation"
-    && (collectedComposerHasUncommittedChanges() || journeyAttestationDraft.justificationDirty);
+    && (collectedComposerHasUncommittedChanges()
+      || journeyAttestationDraft.justificationDirty
+      || [...activeDocumentCollectionStates.values()].some(state => state.items?.length));
   const parentDraft = includePendingParent && journeyEditor.pendingEntry ? journeyPendingEntryAttestationParent : null;
   const parentChanged = parentDraft?.baseline != null
     && JSON.stringify(parentDraft.values) !== parentDraft.baseline;
@@ -18822,6 +18825,26 @@ function journeyEditorHasUnsavedChanges({ includePendingParent = true } = {}) {
 function journeyConfirmDiscard() {
   if (!journeyEditorHasUnsavedChanges()) return true;
   return window.confirm("Abandonner les modifications en cours ?");
+}
+
+function discardJourneyCollectionDrafts() {
+  const ownerUid = auth.currentUser?.uid || null;
+  for (const [documentId, state] of activeDocumentCollectionStates) {
+    if (!state?.collectionId) continue;
+    try {
+      removeCollectionDraft(window.localStorage, documentId, state.collectionId, ownerUid);
+    } catch {
+      toast("Le brouillon local n’a pas pu être supprimé. Réessayez avant de fermer cette collecte.", "error");
+      return false;
+    }
+  }
+  activeDocumentCollectionStates.clear();
+  collectedComposer = null;
+  activeCollectionContext = null;
+  journeyAttestationDraftToken = "";
+  journeyAttestationReturnDraft = null;
+  resetJourneyAttestationDraft();
+  return true;
 }
 
 function renderJourneySection({ preserveForm = true } = {}) {
@@ -19014,14 +19037,15 @@ function journeyCancelEditor() {
   if (!journeyEditor) return;
   if (journeyEditor.documentMode) {
     if (!journeyConfirmDiscard()) return;
+    if (!discardJourneyCollectionDrafts()) return;
     journeyEditor = null;
     journeyEditorBaseline = null;
-    activeCollectionContext = null;
     closeJourneyAttestationDialog();
     return;
   }
   if (journeyEditor.pendingRelation) {
     if (!journeyConfirmDiscard()) return;
+    if (!discardJourneyCollectionDrafts()) return;
     journeyEditor = null;
     journeyEditorBaseline = null;
     pendingRelationAttestationContext = null;
@@ -19032,6 +19056,7 @@ function journeyCancelEditor() {
   if (previousEditor.pendingEntry && journeyPendingEntryAttestationParent) {
     const draftChanged = journeyEditorHasUnsavedChanges({ includePendingParent: false });
     if (draftChanged && !window.confirm("Abandonner les modifications de cette attestation ?")) return;
+    if (!discardJourneyCollectionDrafts()) return;
     const parent = journeyPendingEntryAttestationParent;
     journeyPendingEntryAttestationParent = null;
     journeyEditor = parent.editor;
@@ -19042,6 +19067,7 @@ function journeyCancelEditor() {
     return;
   }
   if (!journeyConfirmDiscard()) return;
+  if (previousEditor.type === "attestation" && !discardJourneyCollectionDrafts()) return;
   journeyEditor = null;
   journeyEditorBaseline = null;
   if (previousEditor.type !== "attestation") {

@@ -241,6 +241,13 @@ window.__collectionUiTest = {
     openDocumentCollectionDialog(documents[0]?.id);
     return this.modal();
   },
+  officialCounts() {
+    return {
+      assertions: genealogyRecords.genealogyAssertions.length,
+      proofs: genealogyRecords.genealogyProofs.length,
+      facts: genealogyRecords.genealogyFacts.length
+    };
+  },
   startJustifying() {
     document.querySelector('[data-collection-step="informations"]')?.click();
     document.querySelector('[data-collected-action="justify"]')?.click();
@@ -659,6 +666,28 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        assert.ok(restored.items.some(item => item.includes("Forme du visage")), "l’information est conservée après le va-et-vient de viewport");
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
+      assert.ok(browserDialogs.includes("Abandonner les modifications en cours ?"),
+        "la fermeture par Échap confirme l’abandon d’éléments préparés");
+      assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.drafts()), [],
+        "l’annulation retire le brouillon local de cette collecte");
+      const officialBeforeCrossCancel = await page.evaluate(() => window.__collectionUiTest.officialCounts());
+      await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
+      await page.evaluate(() => window.__collectionUiTest.pickFreeKind());
+      await page.locator("[data-collected-field='freeLabel']").fill("Donnée annulée");
+      await page.locator("[data-collected-field='literalValue']").fill("Valeur fictive");
+      await page.evaluate(() => window.__collectionUiTest.addItem({ label: "Donnée annulée", value: "Valeur fictive" }));
+      const draftBeforeCrossCancel = await page.evaluate(() => window.__collectionUiTest.draftPayload());
+      assert.ok(draftBeforeCrossCancel?.includes("Donnée annulée"), "le brouillon de test a bien été écrit avant annulation");
+      await page.locator("#closePersonAttestationDialogBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
+      assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.drafts()), [],
+        "la croix applique le même abandon et retire le brouillon de collecte");
+      assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.officialCounts()), officialBeforeCrossCancel,
+        "aucune affirmation, preuve ou fait officiel n’est modifié par les deux annulations");
+      const reopened = await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
+      assert.equal(reopened.open, true);
+      assert.equal(reopened.items.length, 0, "la saisie annulée ne réapparaît pas à la réouverture");
       assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur non gérée sur l’ensemble du parcours");
     });
   } finally {
