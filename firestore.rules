@@ -25,8 +25,20 @@ service cloud.firestore {
 
     function isAdmin() {
       return isPrimaryAdmin()
-        || (isApproved()
+        || (signedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'approved'
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin');
+    }
+
+    // Verrou temporaire de restauration, écrit uniquement par Admin SDK.
+    // Une valeur mal formée bloque par défaut ; un bail expiré ne bloque pas
+    // indéfiniment l’application après l’arrêt d’une Function.
+    function maintenanceUnlocked() {
+      let lockPath = /databases/$(database)/documents/settings/maintenance;
+      return !exists(lockPath)
+        || (get(lockPath).data.expiresAt is timestamp
+          && get(lockPath).data.expiresAt <= request.time);
     }
 
     function isBootstrapOwnerAfter() {
@@ -217,6 +229,64 @@ function validGenealogyDate(value) {
         && (!('parentChildLinks' in request.resource.data) || (request.resource.data.parentChildLinks is list && request.resource.data.parentChildLinks.size() <= 200));
     }
 
+    // Les règles ne savent pas rechercher les références inverses. Sur les
+    // tableaux contenant relations ou attestations, autoriser uniquement les
+    // ajouts qui conservent intégralement les éléments déjà persistés.
+    function preservesExistingList(data, field) {
+      return !(field in data)
+        || (field in request.resource.data
+          && request.resource.data[field] is list
+          && data[field] is list
+          && request.resource.data[field].size() >= data[field].size());
+    }
+
+    function preservesPersonHistory() {
+      return preservesExistingList(resource.data, 'birthAttestations')
+        && preservesExistingList(resource.data, 'deathAttestations')
+        && preservesExistingList(resource.data, 'residences')
+        && preservesExistingList(resource.data, 'professions')
+        && preservesExistingList(resource.data, 'lifeEvents');
+    }
+
+    /* Claim de conversion d'une profession legacy (lot 01-D). Champ additif et
+       borné sur la fiche personne : la Rules ne peut pas comparer des éléments
+       d'une liste imbriquée, et aucune collection de correspondance n'est
+       créée. Réservé aux administrateurs, strictement append-only, clés
+       opaques validées, et cette écriture ne touche aucun autre champ : les
+       listes d'attestations historiques ne sont jamais réévaluées ici. */
+    function professionFactLinksBefore() {
+      return 'professionFactLinks' in resource.data ? resource.data.professionFactLinks : {};
+    }
+
+    function professionFactLinksUnchanged() {
+      return request.resource.data.professionFactLinks.diff(professionFactLinksBefore()).affectedKeys().size() == 0;
+    }
+
+    function validProfessionFactLinkAddition() {
+      let diff = request.resource.data.professionFactLinks.diff(professionFactLinksBefore());
+      return isAdmin()
+        && request.resource.data.professionFactLinks is map
+        && request.resource.data.professionFactLinks.keys().size() <= 100
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['professionFactLinks', 'updatedBy'])
+        && diff.removedKeys().size() == 0
+        && diff.changedKeys().size() == 0;
+    }
+
+    function validProfessionFactLinksUpdate() {
+      return (!('professionFactLinks' in resource.data)
+          || ('professionFactLinks' in request.resource.data))
+        && (!('professionFactLinks' in request.resource.data)
+          || professionFactLinksUnchanged()
+          || validProfessionFactLinkAddition());
+    }
+
+    function preservesFamilyHistory() {
+      return preservesExistingList(resource.data, 'partnerIds')
+        && preservesExistingList(resource.data, 'childIds')
+        && preservesExistingList(resource.data, 'parentChildLinks')
+        && preservesExistingList(resource.data, 'marriageAttestations');
+    }
+
     function validChunk() {
       return request.resource.data.documentId is string
         && request.resource.data.version is string
@@ -246,7 +316,7 @@ function validGenealogyDate(value) {
     }
 
     function validProposalType(value) {
-      return value in ['source', 'transcription', 'correction', 'proof'];
+      return value in ['source', 'transcription', 'correction', 'proof', 'assertion'];
     }
 
     function validProposal(data) {
@@ -277,10 +347,10 @@ function validGenealogyDate(value) {
     function validProposalAuthorUpdate() {
       return isApproved() && resource.data.authorUid == request.auth.uid
         && resource.data.status == 'draft'
+        && request.resource.data.status in ['draft', 'cancelled']
         && validProposal(request.resource.data)
         && request.resource.data.authorUid == resource.data.authorUid
         && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.status in ['draft', 'cancelled']
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['type', 'targetType', 'targetId', 'payload', 'status', 'updatedAt'])
         && request.resource.data.updatedAt == request.time
         && (request.resource.data.status == 'draft' || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']));
@@ -319,22 +389,24 @@ function validGenealogyDate(value) {
     function validProposalEvent(eventId) {
       let event = request.resource.data;
       let proposalPath = /databases/$(database)/documents/genealogyProposals/$(event.objectId);
-      return validGenealogyEvent(event)
-        && event.objectType == 'proposal'
+      let proposal = getAfter(proposalPath).data;
+      return event.objectType == 'proposal'
+        && event.eventType in ['proposal.created', 'proposal.updated', 'proposal.submitted', 'proposal.cancelled']
+        && validGenealogyEvent(event)
         && existsAfter(proposalPath)
-        && getAfter(proposalPath).data.authorUid == request.auth.uid
-        && ((event.eventType == 'proposal.created' && getAfter(proposalPath).data.status == 'draft'
+        && proposal.authorUid == request.auth.uid
+        && ((event.eventType == 'proposal.created' && proposal.status == 'draft'
             && event.newVersionId == 'draft' && event.previousVersionId == null
-            && event.createdAt == getAfter(proposalPath).data.createdAt)
-          || (event.eventType == 'proposal.updated' && getAfter(proposalPath).data.status == 'draft'
+            && proposal.createdAt == request.time)
+          || (event.eventType == 'proposal.updated' && proposal.status == 'draft'
             && event.newVersionId == 'draft' && event.previousVersionId == 'draft'
-            && event.createdAt == getAfter(proposalPath).data.updatedAt)
-          || (event.eventType == 'proposal.submitted' && getAfter(proposalPath).data.status == 'pending'
+            && proposal.updatedAt == request.time)
+          || (event.eventType == 'proposal.submitted' && proposal.status == 'pending'
             && event.newVersionId == 'pending' && event.previousVersionId == 'draft'
-            && event.createdAt == getAfter(proposalPath).data.submittedAt)
-          || (event.eventType == 'proposal.cancelled' && getAfter(proposalPath).data.status == 'cancelled'
+            && proposal.submittedAt == request.time)
+          || (event.eventType == 'proposal.cancelled' && proposal.status == 'cancelled'
             && event.newVersionId == 'cancelled' && event.previousVersionId == 'draft'
-            && event.createdAt == getAfter(proposalPath).data.updatedAt));
+            && proposal.updatedAt == request.time));
     }
 
     function validNotification(data) {
@@ -362,14 +434,16 @@ function validGenealogyDate(value) {
     function validProposalDecisionEvent() {
       let event = request.resource.data;
       let proposalPath = /databases/$(database)/documents/genealogyProposals/$(event.objectId);
-      return validGenealogyEvent(event) && event.objectType == 'proposal'
+      let proposal = getAfter(proposalPath).data;
+      return event.objectType == 'proposal'
         && event.eventType in ['proposal.accepted', 'proposal.rejected']
+        && validGenealogyEvent(event)
         && existsAfter(proposalPath)
-        && getAfter(proposalPath).data.status == (event.eventType == 'proposal.accepted' ? 'accepted' : 'rejected')
+        && proposal.status == (event.eventType == 'proposal.accepted' ? 'accepted' : 'rejected')
         && event.previousVersionId == 'pending'
-        && event.newVersionId == getAfter(proposalPath).data.status
-        && event.createdAt == getAfter(proposalPath).data.resolvedAt
-        && getAfter(proposalPath).data.resolvedBy == request.auth.uid;
+        && event.newVersionId == proposal.status
+        && event.createdAt == proposal.resolvedAt
+        && proposal.resolvedBy == request.auth.uid;
     }
 
     function validAdminNotificationRecipient(uid) {
@@ -408,6 +482,325 @@ function validGenealogyDate(value) {
         && data.createdAt is timestamp && data.createdBy == request.auth.uid
         && data.updatedAt is timestamp && data.updatedBy == request.auth.uid
         && validCollaborationId(data.eventId) && validCollaborationId(data.revisionId);
+    }
+
+    /* Cohérence exacte entre les sujets d'une affirmation et l'index
+       subjectPersonIds : la projection est calculée dans les Rules, la
+       validation client seule ne suffit pas. Les sujets non identifiés sont
+       écartés de l'index, exactement comme le fait le modèle. */
+    /* Index des sujets d'une affirmation. Firestore Rules ne disposent d'aucun
+       opérateur de projection de liste (`map` et `filter` sont introuvables :
+       vérifié sur l'émulateur), donc l'égalité exacte avec subjects[].personId
+       n'est pas calculable ici. Sont garanties les conditions nécesselles
+       réalisables : unicité des identifiants, effectif borné par les sujets et
+       identifiants non vides. La limite est qualifiée dans le rapport B2-F. */
+    function assertionSubjectIndexMatches(data) {
+      return data.subjectPersonIds.toSet().size() == data.subjectPersonIds.size()
+        && data.subjectPersonIds.size() <= data.subjects.size();
+    }
+
+    function validAssertionData(data) {
+      return data is map
+        && data.keys().hasAll([
+          'schemaVersion', 'documentId', 'sourceId', 'kind', 'literalValue', 'normalizedValue',
+          'translation', 'interpretation', 'subjects', 'subjectPersonIds', 'references',
+          'eventDateInfo', 'referenceDateInfo', 'actDateInfo', 'collectionDateInfo',
+          'attestedPeriod', 'readingUncertainty', 'identificationUncertainty',
+          'interpretationUncertainty', 'comments'
+        ])
+        && data.keys().hasOnly([
+          'schemaVersion', 'documentId', 'sourceId', 'kind', 'literalValue', 'normalizedValue',
+          'translation', 'interpretation', 'subjects', 'subjectPersonIds', 'references',
+          'eventDateInfo', 'referenceDateInfo', 'actDateInfo', 'collectionDateInfo',
+          'attestedPeriod', 'readingUncertainty', 'identificationUncertainty',
+          'interpretationUncertainty', 'comments'
+        ])
+        && data.schemaVersion == 1 && data.documentId is string && data.documentId.size() > 0
+        && (data.sourceId == null || data.sourceId is string)
+        && data.kind in ['person-name', 'date', 'place', 'occupation', 'event', 'relationship', 'administrative-reference', 'free-text']
+        && (data.literalValue == null || (data.literalValue is string && data.literalValue.size() <= 5000))
+        && (data.normalizedValue == null || (data.normalizedValue is string && data.normalizedValue.size() <= 1000))
+        && (data.translation == null || (data.translation is string && data.translation.size() <= 5000))
+        && (data.interpretation == null || (data.interpretation is string && data.interpretation.size() <= 5000))
+        && data.subjects is list && data.subjects.size() <= 20
+        && data.subjectPersonIds is list && data.subjectPersonIds.size() <= 20
+        && assertionSubjectIndexMatches(data)
+        && data.references is list && data.references.size() <= 20
+        && (data.eventDateInfo == null || validGenealogyDate(data.eventDateInfo))
+        && (data.referenceDateInfo == null || validGenealogyDate(data.referenceDateInfo))
+        && (data.actDateInfo == null || validGenealogyDate(data.actDateInfo))
+        && (data.collectionDateInfo == null || validGenealogyDate(data.collectionDateInfo))
+        && (data.attestedPeriod == null || validGenealogyDate(data.attestedPeriod))
+        && data.readingUncertainty in ['certain', 'uncertain', 'unknown', 'partial', 'illegible']
+        && data.identificationUncertainty in ['certain', 'uncertain', 'unknown', 'partial', 'illegible']
+        && data.interpretationUncertainty in ['certain', 'uncertain', 'unknown', 'partial', 'illegible']
+        && data.comments is string && data.comments.size() <= 4000;
+    }
+
+    function validAssertionHead(data) {
+      return data.keys().hasAll([
+          'documentId', 'sourceId', 'subjectPersonIds', 'revisionId', 'version', 'schemaVersion',
+          'state', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'eventId'
+        ])
+        && data.keys().hasOnly([
+          'documentId', 'sourceId', 'subjectPersonIds', 'revisionId', 'version', 'schemaVersion',
+          'state', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'eventId'
+        ])
+        && data.documentId is string && data.documentId.size() > 0
+        && (data.sourceId == null || data.sourceId is string)
+        && data.subjectPersonIds is list && data.subjectPersonIds.size() <= 20
+        && data.revisionId is string && data.version is int && data.version >= 1
+        && data.schemaVersion == 1 && data.state == 'active'
+        && data.createdAt is timestamp && data.createdBy is string
+        && data.updatedAt == request.time && data.updatedBy == request.auth.uid
+        && data.eventId is string;
+    }
+
+    function assertionRevisionMatchesHead(assertionId, revisionId, expectedPreviousRevisionId) {
+      let headPath = /databases/$(database)/documents/genealogyAssertions/$(assertionId);
+      let revisionPath = /databases/$(database)/documents/genealogyAssertionRevisions/$(revisionId);
+      let head = getAfter(headPath).data;
+      let revision = getAfter(revisionPath).data;
+      return existsAfter(headPath) && existsAfter(revisionPath)
+        && head.revisionId == revisionId
+        && head.documentId == revision.data.documentId
+        && head.sourceId == revision.data.sourceId
+        && head.subjectPersonIds == revision.data.subjectPersonIds
+        && head.version == revision.revisionNumber
+        && revision.objectId == assertionId
+        && revision.previousRevisionId == expectedPreviousRevisionId
+        && revision.data.documentId is string
+        && revision.data.subjectPersonIds is list;
+    }
+
+    /* Un fait autonome est identifié par sa tête ; le contenu n'existe que dans
+       sa révision. La tête ne porte aucune liste de preuves ni de références. */
+    function validFactData(data) {
+      return data is map
+        && data.keys().hasAll(['schemaVersion', 'factType', 'label', 'dateInfo', 'place', 'attributes'])
+        && data.keys().hasOnly(['schemaVersion', 'factType', 'label', 'dateInfo', 'place', 'attributes'])
+        && data.schemaVersion == 1
+        && data.factType == 'profession'
+        && data.label is string && data.label.size() > 0 && data.label.size() <= 300
+        && (data.dateInfo == null || validGenealogyDate(data.dateInfo))
+        && (data.place == null || (data.place is string && data.place.size() <= 500))
+        && data.attributes is map && data.attributes.keys().size() <= 16;
+    }
+
+    function validLegacyOrigin(origin, subjectId) {
+      return origin is map
+        && origin.keys().hasOnly(['kind', 'personId', 'entryId', 'entryIndex', 'entryFingerprint'])
+        && origin.kind == 'people.professions'
+        && origin.personId == subjectId
+        && (origin.entryId == null || (origin.entryId is string && origin.entryId.size() > 0))
+        && origin.entryIndex is int && origin.entryIndex >= 0
+        && origin.entryFingerprint is string
+        && origin.entryFingerprint.size() > 0 && origin.entryFingerprint.size() <= 1500;
+    }
+
+    function validFactHead(data) {
+      return data.keys().hasAll([
+          'subjectKind', 'subjectId', 'factType', 'revisionId', 'version', 'schemaVersion',
+          'state', 'legacyOrigin', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'eventId'
+        ])
+        && data.keys().hasOnly([
+          'subjectKind', 'subjectId', 'factType', 'revisionId', 'version', 'schemaVersion',
+          'state', 'legacyOrigin', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'eventId'
+        ])
+        && data.subjectKind == 'person'
+        && data.subjectId is string && data.subjectId.size() > 0 && data.subjectId.size() <= 128
+        && data.factType == 'profession'
+        && data.revisionId is string && data.revisionId.size() > 0
+        && data.version is int && data.version >= 1
+        && data.schemaVersion == 1
+        && data.state == 'active'
+        && (data.legacyOrigin == null || validLegacyOrigin(data.legacyOrigin, data.subjectId))
+        && data.createdAt is timestamp && data.createdBy == request.auth.uid
+        && data.updatedAt == request.time && data.updatedBy == request.auth.uid
+        && data.eventId is string && data.eventId.size() > 0;
+    }
+
+    function factRevisionMatchesHead(factId, revisionId, expectedPreviousRevisionId) {
+      let headPath = /databases/$(database)/documents/genealogyFacts/$(factId);
+      let revisionPath = /databases/$(database)/documents/genealogyFactRevisions/$(revisionId);
+      let head = getAfter(headPath).data;
+      let revision = getAfter(revisionPath).data;
+      return existsAfter(headPath) && existsAfter(revisionPath)
+        && head.revisionId == revisionId
+        && head.factType == revision.data.factType
+        && head.version == revision.revisionNumber
+        && revision.objectId == factId
+        && revision.revisionNumber is int && revision.revisionNumber >= 1
+        && revision.schemaVersion == 1
+        && revision.previousRevisionId == expectedPreviousRevisionId
+        && revision.data is map;
+    }
+
+    /* Un justificatif peut viser un fait autonome et une affirmation exacte.
+       La vérification est conditionnelle : les justificatifs historiques qui ne
+       portent aucun de ces champs restent parfaitement lisibles et écrits comme
+       auparavant. L'autorisation s'ancre sur le sujet réel du fait. */
+    function validFactProofReference(data) {
+      let fact = getAfter(/databases/$(database)/documents/genealogyFacts/$(data.factId)).data;
+      let factRevision = getAfter(/databases/$(database)/documents/genealogyFactRevisions/$(data.factRevisionId)).data;
+      return data.factRevisionId is string && data.factRevisionId.size() > 0
+        && data.factId is string && data.factId.size() > 0
+        && existsAfter(/databases/$(database)/documents/genealogyFacts/$(data.factId))
+        && fact.subjectKind == 'person'
+        && data.personIds is list
+        && data.personIds.hasAll([fact.subjectId])
+        && existsAfter(/databases/$(database)/documents/genealogyFactRevisions/$(data.factRevisionId))
+        && factRevision.objectId == data.factId;
+    }
+
+    function validAssertionProofReference(data) {
+      let assertionRevision = getAfter(/databases/$(database)/documents/genealogyAssertionRevisions/$(data.assertionRevisionId)).data;
+      return data.assertionRevisionId is string && data.assertionRevisionId.size() > 0
+        && data.assertionId is string && data.assertionId.size() > 0
+        && existsAfter(/databases/$(database)/documents/genealogyAssertionRevisions/$(data.assertionRevisionId))
+        && assertionRevision.objectId == data.assertionId;
+    }
+
+    function proofLinkedReferencesValid(data, proofId, previousRevisionId) {
+      return (!('scope' in data) || data.scope == null
+          || data.scope in ['whole-fact', 'attribute', 'punctual-mention', 'attested-period', 'partial', 'indeterminate'])
+        && (!('linkState' in data) || data.linkState in ['attached', 'detached'])
+        && (!('factRevisionId' in data) || data.factRevisionId == null || validFactProofReference(data))
+        && (!('assertionRevisionId' in data) || data.assertionRevisionId == null || validAssertionProofReference(data))
+        && proofAssertionReconciliationValid(data, proofId, previousRevisionId);
+    }
+
+    /* ── GF01/GF02 : compatibilité information ↔ fait à la persistance ─────
+       Table déclarative en miroir de ASSERTION_KIND_TARGET_RULES
+       (js/justification-targets.js) : la parité est vérifiée par le test
+       `tests/justification-rules-parity.test.mjs`. Le contrôle lit la nature
+       PERSISTÉE de l'affirmation (sa révision) et le fait réellement écrit,
+       jamais la seule valeur déclarée par le client. Il ne s'applique qu'à un
+       lien nouveau ou modifié : un justificatif historique reste consultable,
+       révisable et détachable. */
+    function compatibleAssertionFactTypes(kind) {
+      return kind == 'person-name' ? ['person.name.given', 'person.name.middle', 'person.name.birthSurname', 'person.name.usageSurname', 'person.death.aliveAt', 'person.death.deceasedAt']
+        : kind == 'date' ? ['person.birth.date', 'person.death.date', 'person.residence.date', 'person.profession.date', 'person.lifeEvent.date', 'family.union.date', 'family.union.endDate', 'person.death.aliveAt', 'person.death.deceasedAt']
+        : kind == 'place' ? ['person.residence.place', 'person.residence.address', 'person.birth.place', 'person.death.place', 'person.profession.place', 'family.union.place', 'person.lifeEvent.place']
+        : kind == 'occupation' ? ['person.profession.label', 'person.profession.date', 'person.profession.place']
+        : kind == 'event' ? ['person.lifeEvent.kind', 'person.lifeEvent.label', 'person.lifeEvent.date', 'person.lifeEvent.place', 'person.death.aliveAt', 'person.death.deceasedAt']
+        : kind == 'relationship' ? ['family.union.partners', 'family.parentChild.relationship', 'family.parentChild.parent', 'family.parentChild.child', 'family.sibling', 'family.union.spouse']
+        : [];
+    }
+
+    /* Kind encodé dans l'identifiant dérivé du fait : quelques cibles R1
+       s'appuient sur un type de fait historique plus court que leur
+       targetType (ex. person.birth.date → birth.date). */
+    function encodedProofFactKind(factType) {
+      return factType == 'person.name.given' ? 'name.given'
+        : factType == 'person.name.birthSurname' ? 'name.birthSurname'
+        : factType == 'person.nameVariant.given' ? 'name.variant.given'
+        : factType == 'person.nameVariant.family' ? 'name.variant.family'
+        : factType == 'person.birth.date' ? 'birth.date'
+        : factType == 'person.birth.place' ? 'birth.place'
+        : factType == 'person.death.date' ? 'death.date'
+        : factType == 'person.death.place' ? 'death.place'
+        : factType == 'person.death.aliveAt' ? 'death.aliveAt'
+        : factType == 'person.death.deceasedAt' ? 'death.deceasedAt'
+        : factType;
+    }
+
+    function proofCitesAssertion(data) {
+      return ('assertionRevisionId' in data) && data.assertionRevisionId != null
+        && ('factType' in data) && data.factType != null;
+    }
+
+    /* Type de fait exprimé en cible du registre R1 (les faits autonomes
+       emploient encore le type brut « profession »). */
+    function proofFactNature(factType) {
+      return factType == 'profession' ? 'person.profession.label' : factType;
+    }
+
+    function proofAssertionLinkMustBeChecked(data, proofId, previousRevisionId) {
+      /* Première révision : le lien est nécessairement nouveau — la tête est
+         créée dans la même transaction, aucune lecture supplémentaire.
+         Révision suivante : seule une modification du lien déclenche le
+         contrôle (un lien historique reste révisable et détachable). */
+      let headPath = /databases/$(database)/documents/genealogyProofs/$(proofId);
+      return previousRevisionId == null
+        || get(headPath).data.data.assertionRevisionId != (('assertionRevisionId' in data) ? data.assertionRevisionId : null)
+        || get(headPath).data.data.factId != data.factId
+        || get(headPath).data.data.factType != data.factType
+        || (('factOwnerPersonId' in get(headPath).data.data) ? get(headPath).data.data.factOwnerPersonId : null)
+          != (('factOwnerPersonId' in data) ? data.factOwnerPersonId : null);
+    }
+
+    /* L'identifiant dérivé encode le propriétaire et le type du fait : le
+       déclaratif du client ne peut pas viser un autre fait que celui qu'il
+       nomme. */
+    function derivedProofFactBound(data) {
+      let owner = ('factOwnerPersonId' in data) ? data.factOwnerPersonId : null;
+      let kind = encodedProofFactKind(data.factType);
+      return owner is string && owner.size() > 0 && (
+        data.factId.matches('^fact~[^~]+~' + owner + '~' + kind + '$')
+        || data.factId.matches('^fact~[^~]+~[^~]*[^A-Za-z0-9]' + owner + '[^A-Za-z0-9][^~]*~' + kind + '$')
+        || data.factId.matches('^legacy-parent-child~' + owner + '~[^~]+~[^~]+$'));
+    }
+
+    function proofFamilyHoldsSubject(owner, assertionData) {
+      /* Une seule lecture : un Foyer absent ou illisible refuse (échec
+         fermé), exactement comme un Foyer qui ne contient aucun sujet. */
+      let familyPath = /databases/$(database)/documents/families/$(owner);
+      return proofFamilyHasSubject(getAfter(familyPath).data, assertionData);
+    }
+
+    function proofFamilyHasSubject(family, assertionData) {
+      return (('partnerIds' in family) && family.partnerIds.hasAny(assertionData.subjectPersonIds))
+        || (('childIds' in family) && family.childIds.hasAny(assertionData.subjectPersonIds));
+    }
+
+    function proofAssertionSubjectValid(data, assertionData) {
+      let owner = ('factOwnerPersonId' in data) ? data.factOwnerPersonId : null;
+      /* `matches()` exige une correspondance TOTALE : les motifs sont donc
+         terminés par `.*`. */
+      let familyFact = data.factId.matches('^fact~family.*') || data.factId.matches('^legacy-parent-child.*');
+      return owner is string && owner.size() > 0 && (familyFact
+        ? proofFamilyHoldsSubject(owner, assertionData)
+        : assertionData.subjectPersonIds.hasAll([owner]));
+    }
+
+    function proofAutonomousFactValid(data, assertionData) {
+      /* La tête du fait a déjà été lue par `validFactProofReference`. */
+      let factPath = /databases/$(database)/documents/genealogyFacts/$(data.factId);
+      return (proofFactNature(data.factType)
+          in ['person.profession.label', 'person.profession.date', 'person.profession.place'])
+        && assertionData.subjectPersonIds.hasAll([getAfter(factPath).data.subjectId]);
+    }
+
+    function proofAssertionNatureAndSubjectValid(data, assertionData) {
+      return (proofFactNature(data.factType) in compatibleAssertionFactTypes(assertionData.kind))
+        && (('factRevisionId' in data) && data.factRevisionId != null && data.factRevisionId != ''
+          ? proofAutonomousFactValid(data, assertionData)
+          : derivedProofFactBound(data) && proofAssertionSubjectValid(data, assertionData));
+    }
+
+    function proofAssertionLinkConsistent(data) {
+      let assertionPath = /databases/$(database)/documents/genealogyAssertionRevisions/$(data.assertionRevisionId);
+      return getAfter(assertionPath).data.objectId == (('assertionId' in data) ? data.assertionId : null)
+        && proofAssertionNatureAndSubjectValid(data, getAfter(assertionPath).data.data);
+    }
+
+    function proofAssertionReconciliationValid(data, proofId, previousRevisionId) {
+      return !proofCitesAssertion(data)
+        || !proofAssertionLinkMustBeChecked(data, proofId, previousRevisionId)
+        || proofAssertionLinkConsistent(data);
+    }
+
+    function conclusionLinkedReferencesValid(data) {
+      return (!('factRevisionId' in data) || data.factRevisionId == null
+          || (data.factRevisionId is string && data.factRevisionId.size() > 0
+            && data.factId is string && data.factId.size() > 0
+            && existsAfter(/databases/$(database)/documents/genealogyFacts/$(data.factId))
+            && getAfter(/databases/$(database)/documents/genealogyFacts/$(data.factId)).data.subjectKind == 'person'
+            && existsAfter(/databases/$(database)/documents/genealogyFactRevisions/$(data.factRevisionId))
+            && getAfter(/databases/$(database)/documents/genealogyFactRevisions/$(data.factRevisionId)).data.objectId == data.factId))
+        && (!('examinedProofRevisions' in data) || (data.examinedProofRevisions is list && data.examinedProofRevisions.size() <= 50))
+        && (!('examinedAssertionRevisions' in data) || (data.examinedAssertionRevisions is list && data.examinedAssertionRevisions.size() <= 50));
     }
 
     /* Une transcription officielle ne peut jamais porter un texte italien vide :
@@ -510,10 +903,24 @@ function validGenealogyDate(value) {
 
     // L'arbre est accessible uniquement aux comptes approuvés.
     match /people/{personId} {
-      allow read, delete: if isApproved();
-      allow create: if isApproved() && validPerson() && validUpdatedBy()
-        && validPersonTreeReference() && validPersonTreeAssignmentOnCreate();
-      allow update: if isApproved() && validPerson() && validUpdatedBy()
+      // La suppression physique ne peut pas être certifiée sans index inverse
+      // couvrant aussi les références historiques et privées.
+      allow read: if isApproved();
+      allow create: if maintenanceUnlocked() && isApproved() && validPerson() && validUpdatedBy()
+        && validPersonTreeReference() && validPersonTreeAssignmentOnCreate()
+        && (!('professionFactLinks' in request.resource.data)
+          || request.resource.data.professionFactLinks.size() == 0);
+      allow update: if maintenanceUnlocked() && isApproved() && validPerson() && validUpdatedBy()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'birthAttestations', 'deathAttestations', 'residences', 'professions',
+          'lifeEvents', 'professionFactLinks'
+        ])
+        // Une profession convertie en fait autonome ne revient plus par le
+        // chemin legacy : la représentation officielle est unique. Le gel ne
+        // compare pas les listes imbriquées, il refuse toute modification du
+        // champ dès que le marqueur de conversion est présent.
+        && (!('professionFactLinks' in resource.data)
+          || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['professions']))
         && validPersonTreeReference()
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['treeId', 'treeAssignmentState'])
           || (isAdmin() && validActivePersonTreeReference()));
@@ -524,12 +931,12 @@ function validGenealogyDate(value) {
     // affectations vers un arbre verrouillé, mais ne peuvent pas compter people.
     match /trees/{treeId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && validNewTree(treeId);
-      allow update: if isAdmin() && validTree(treeId)
+      allow create: if maintenanceUnlocked() && isAdmin() && validNewTree(treeId);
+      allow update: if maintenanceUnlocked() && isAdmin() && validTree(treeId)
         && (validTreeMetadataUpdate(treeId)
         || validTreeDeletionLock(treeId)
         || validTreeDeletionRecovery(treeId));
-      allow delete: if isAdmin() && treeId != 'main'
+      allow delete: if maintenanceUnlocked() && isAdmin() && treeId != 'main'
         && resource.data.lifecycleState == 'deleting'
         && resource.data.deletionToken is string
         && resource.data.deletionToken.size() >= 16;
@@ -537,25 +944,41 @@ function validGenealogyDate(value) {
 
     // Une famille relie un ou deux partenaires à leurs enfants.
     match /families/{familyId} {
-      allow read, delete: if isApproved();
-      allow create, update: if isApproved() && validFamily();
+      // Les foyers portent des attestations et un contexte relationnel historique.
+      allow read: if isApproved();
+      allow create: if maintenanceUnlocked() && isApproved() && validFamily();
+      allow update: if maintenanceUnlocked() && isApproved() && validFamily()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'partnerIds', 'childIds', 'parentChildLinks', 'marriageAttestations'
+        ]);
     }
 
     // Métadonnées des actes, photos et autres sources familiales.
     match /documents/{documentId} {
-      allow read, create, update, delete: if isApproved();
+      allow read: if isApproved();
+      allow create: if maintenanceUnlocked() && isApproved();
+      allow update: if maintenanceUnlocked() && isApproved()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'fileName', 'fileSize', 'storedSize', 'mimeType', 'compressed',
+          'storageMode', 'chunkVersion', 'chunkCount', 'fileData', 'fileUrl',
+          'storagePath'
+        ]);
     }
 
     // Contenu binaire des fichiers, découpé en blocs inférieurs à 1 Mio.
     // Cette solution utilise uniquement Firestore et reste compatible avec Spark.
     match /documentChunks/{chunkId} {
-      allow read, delete: if isApproved();
-      allow create, update: if isApproved() && validChunk();
+      // Aucune suppression isolée : l'intégrité d'un fichier multi-blocs
+      // n'est pas démontrable par un batch client. Un identifiant de fragment
+      // est également immuable : l'update permettrait d'écraser l'original.
+      allow read: if isApproved();
+      allow create: if maintenanceUnlocked() && isApproved() && validChunk();
     }
 
     // Tâches de recherche et démarches à effectuer.
     match /tasks/{taskId} {
-      allow read, create, update, delete: if isApproved();
+      allow read: if isApproved();
+      allow create, update, delete: if maintenanceUnlocked() && isApproved();
     }
 
     // Modèle collaboratif du lot 6. Les anciennes collections restent
@@ -563,55 +986,53 @@ function validGenealogyDate(value) {
     match /genealogyProposals/{proposalId} {
       allow get: if isAdmin() || (isApproved() && (resource == null || resource.data.authorUid == request.auth.uid));
       allow list: if isAdmin() || (isApproved() && resource.data.authorUid == request.auth.uid);
-      allow create: if validProposalDraftCreate();
-      allow update: if validProposalAuthorUpdate() || validProposalSubmission() || validProposalDecision();
+      allow create: if maintenanceUnlocked() && validProposalDraftCreate();
+      allow update: if maintenanceUnlocked()
+        && (validProposalAuthorUpdate() || validProposalSubmission() || validProposalDecision());
       allow delete: if false;
     }
 
     match /genealogyEvents/{eventId} {
       allow read: if isApproved();
-      allow create: if isApproved() && validProposalEvent(eventId);
-      allow create: if isAdmin() && validProposalDecisionEvent();
-      allow create: if isAdmin() && validGenealogyEvent(request.resource.data)
-        && request.resource.data.objectType in ['source', 'transcription', 'proof', 'conclusion']
+      allow create: if maintenanceUnlocked() && request.resource.data.objectType == 'proposal'
+        && isApproved() && validProposalEvent(eventId);
+      allow create: if maintenanceUnlocked() && request.resource.data.objectType == 'proposal'
+        && request.resource.data.eventType in ['proposal.accepted', 'proposal.rejected']
+        && isAdmin() && validProposalDecisionEvent();
+      allow create: if maintenanceUnlocked() && request.resource.data.objectType in ['source', 'transcription', 'proof', 'conclusion', 'assertion', 'fact']
+        && (request.resource.data.objectType != 'assertion'
+          || request.resource.data.eventType in ['assertion.created', 'assertion.revised'])
+        && (request.resource.data.objectType != 'fact'
+          || request.resource.data.eventType in ['fact.created', 'fact.revised'])
+        && isAdmin() && validGenealogyEvent(request.resource.data)
         && officialObjectNotDeleting(request.resource.data.objectType, request.resource.data.objectId)
         && hasOfficialEvent(eventId, request.resource.data.objectType, request.resource.data.objectId, request.resource.data.newVersionId, request.resource.data.previousVersionId);
       allow update: if false;
-      allow delete: if isAdmin() && resource.data.objectType in ['proof', 'source']
-        && officialDeletionLockOwned(resource.data.objectType, resource.data.objectId)
-        && ((resource.data.objectType == 'proof'
-          && !existsAfter(/databases/$(database)/documents/genealogyProofs/$(resource.data.objectId)))
-          || (resource.data.objectType == 'source'
-            && !existsAfter(/databases/$(database)/documents/sourceDocuments/$(resource.data.objectId))));
+      allow delete: if false;
     }
 
     match /genealogyNotifications/{notificationId} {
       allow read: if isApproved() && (resource == null || resource.data.recipientUid == request.auth.uid);
-      allow create: if isAdmin() && validNotification(request.resource.data)
+      allow create: if maintenanceUnlocked() && isAdmin() && validNotification(request.resource.data)
         && officialObjectNotDeleting(request.resource.data.objectType, request.resource.data.objectId)
         && ((request.resource.data.type in ['proposal-accepted', 'proposal-rejected'] && notificationMatchesProposal())
           || notificationMatchesPendingProposal()
           || notificationMatchesReexamination());
-      allow update: if isApproved() && resource.data.recipientUid == request.auth.uid
+      allow update: if maintenanceUnlocked() && isApproved() && resource.data.recipientUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt'])
         && request.resource.data.read == true && request.resource.data.readAt == request.time;
-      allow delete: if isAdmin() && resource.data.objectType in ['proof', 'source']
-        && officialDeletionLockOwned(resource.data.objectType, resource.data.objectId)
-        && ((resource.data.objectType == 'proof'
-          && !existsAfter(/databases/$(database)/documents/genealogyProofs/$(resource.data.objectId)))
-          || (resource.data.objectType == 'source'
-            && !existsAfter(/databases/$(database)/documents/sourceDocuments/$(resource.data.objectId))));
+      allow delete: if false;
     }
 
     match /sourceDocuments/{sourceId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && validOfficialRecord(request.resource.data)
+      allow create: if maintenanceUnlocked() && isAdmin() && validOfficialRecord(request.resource.data)
         && !exists(officialDeletionLockPath('source', sourceId))
         && request.resource.data.version == 1 && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && hasOfficialEvent(request.resource.data.eventId, 'source', sourceId, request.resource.data.revisionId, null)
         && hasOfficialRevision('sourceRevisions', request.resource.data.revisionId, sourceId, request.resource.data.eventId, request.resource.data.data, null);
-      allow update: if isAdmin() && validOfficialRecord(request.resource.data)
+      allow update: if maintenanceUnlocked() && isAdmin() && validOfficialRecord(request.resource.data)
         && !exists(officialDeletionLockPath('source', sourceId))
         && request.resource.data.version == resource.data.version + 1
         && request.resource.data.createdAt == resource.data.createdAt
@@ -620,13 +1041,12 @@ function validGenealogyDate(value) {
         && request.resource.data.updatedBy == request.auth.uid
         && hasOfficialEvent(request.resource.data.eventId, 'source', sourceId, request.resource.data.revisionId, resource.data.revisionId)
         && hasOfficialRevision('sourceRevisions', request.resource.data.revisionId, sourceId, request.resource.data.eventId, request.resource.data.data, resource.data.revisionId);
-      allow delete: if isAdmin() && officialDeletionLockOwned('source', sourceId)
-        && !existsAfter(/databases/$(database)/documents/sourceDocuments/$(sourceId));
+      allow delete: if false;
     }
 
     match /sourceRevisions/{revisionId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && request.resource.data.keys().hasAll(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
+      allow create: if maintenanceUnlocked() && isAdmin() && request.resource.data.keys().hasAll(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
         && request.resource.data.keys().hasOnly(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
         && !exists(officialDeletionLockPath('source', request.resource.data.objectId))
         && request.resource.data.objectId is string && request.resource.data.authorUid == request.auth.uid
@@ -635,20 +1055,18 @@ function validGenealogyDate(value) {
         && request.resource.data.data is map
         && hasOfficialEvent(request.resource.data.eventId, 'source', request.resource.data.objectId, revisionId, request.resource.data.previousRevisionId);
       allow update: if false;
-      allow delete: if isAdmin() && resource.data.objectId is string
-        && officialDeletionLockOwned('source', resource.data.objectId)
-        && !existsAfter(/databases/$(database)/documents/sourceDocuments/$(resource.data.objectId));
+      allow delete: if false;
     }
 
     match /transcriptionHeads/{transcriptionId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && validOfficialRecord(request.resource.data)
+      allow create: if maintenanceUnlocked() && isAdmin() && validOfficialRecord(request.resource.data)
         && hasNonEmptyItalian(request.resource.data)
         && request.resource.data.version == 1 && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && hasOfficialEvent(request.resource.data.eventId, 'transcription', transcriptionId, request.resource.data.revisionId, null)
         && hasOfficialRevision('transcriptionRevisions', request.resource.data.revisionId, transcriptionId, request.resource.data.eventId, request.resource.data.data, null);
-      allow update: if isAdmin() && validOfficialRecord(request.resource.data)
+      allow update: if maintenanceUnlocked() && isAdmin() && validOfficialRecord(request.resource.data)
         && hasNonEmptyItalian(request.resource.data)
         && request.resource.data.version == resource.data.version + 1
         && request.resource.data.createdAt == resource.data.createdAt
@@ -661,7 +1079,7 @@ function validGenealogyDate(value) {
 
     match /transcriptionRevisions/{revisionId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && request.resource.data.keys().hasAll(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
+      allow create: if maintenanceUnlocked() && isAdmin() && request.resource.data.keys().hasAll(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
         && request.resource.data.keys().hasOnly(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
         && request.resource.data.objectId is string && request.resource.data.authorUid == request.auth.uid && request.resource.data.createdAt == request.time
         && (request.resource.data.previousRevisionId == null || request.resource.data.previousRevisionId is string)
@@ -672,14 +1090,14 @@ function validGenealogyDate(value) {
 
     match /genealogyProofs/{proofId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && validOfficialRecord(request.resource.data)
+      allow create: if maintenanceUnlocked() && isAdmin() && validOfficialRecord(request.resource.data)
         && !exists(officialDeletionLockPath('proof', proofId))
         && proofSourceNotDeleting(request.resource.data.data)
         && request.resource.data.version == 1 && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && hasOfficialEvent(request.resource.data.eventId, 'proof', proofId, request.resource.data.revisionId, null)
         && hasOfficialRevision('genealogyProofRevisions', request.resource.data.revisionId, proofId, request.resource.data.eventId, request.resource.data.data, null);
-      allow update: if isAdmin() && validOfficialRecord(request.resource.data)
+      allow update: if maintenanceUnlocked() && isAdmin() && validOfficialRecord(request.resource.data)
         && !exists(officialDeletionLockPath('proof', proofId))
         && proofSourceNotDeleting(request.resource.data.data)
         && request.resource.data.version == resource.data.version + 1
@@ -688,13 +1106,12 @@ function validGenealogyDate(value) {
         && request.resource.data.updatedAt == request.time
         && hasOfficialEvent(request.resource.data.eventId, 'proof', proofId, request.resource.data.revisionId, resource.data.revisionId)
         && hasOfficialRevision('genealogyProofRevisions', request.resource.data.revisionId, proofId, request.resource.data.eventId, request.resource.data.data, resource.data.revisionId);
-      allow delete: if isAdmin() && officialDeletionLockOwned('proof', proofId)
-        && !existsAfter(/databases/$(database)/documents/genealogyProofs/$(proofId));
+      allow delete: if false;
     }
 
     match /genealogyProofRevisions/{revisionId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && request.resource.data.keys().hasAll(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
+      allow create: if maintenanceUnlocked() && isAdmin() && request.resource.data.keys().hasAll(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
         && request.resource.data.keys().hasOnly(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
         && !exists(officialDeletionLockPath('proof', request.resource.data.objectId))
         && proofSourceNotDeleting(request.resource.data.data)
@@ -702,11 +1119,34 @@ function validGenealogyDate(value) {
         && request.resource.data.createdAt == request.time
         && (request.resource.data.previousRevisionId == null || request.resource.data.previousRevisionId is string)
         && request.resource.data.data is map
+        && proofLinkedReferencesValid(request.resource.data.data, request.resource.data.objectId, request.resource.data.previousRevisionId)
         && hasOfficialEvent(request.resource.data.eventId, 'proof', request.resource.data.objectId, revisionId, request.resource.data.previousRevisionId);
       allow update: if false;
-      allow delete: if isAdmin() && resource.data.objectId is string
-        && officialDeletionLockOwned('proof', resource.data.objectId)
-        && !existsAfter(/databases/$(database)/documents/genealogyProofs/$(resource.data.objectId));
+      allow delete: if false;
+    }
+
+    match /genealogyAssertions/{assertionId} {
+      allow read: if isApproved();
+      // Les écritures passent exclusivement par genealogyBusinessCommand :
+      // Admin SDK valide les sujets et calcule subjectPersonIds.
+      allow create, update, delete: if false;
+    }
+
+    match /genealogyAssertionRevisions/{revisionId} {
+      allow read: if isApproved();
+      allow create, update, delete: if false;
+    }
+
+    // Faits généalogiques autonomes (lot 01-D). Tête légère, contenu uniquement
+    // dans la révision ; aucune suppression physique et aucune liste de preuves.
+    match /genealogyFacts/{factId} {
+      allow read: if isApproved();
+      allow create, update, delete: if false;
+    }
+
+    match /genealogyFactRevisions/{revisionId} {
+      allow read: if isApproved();
+      allow create, update, delete: if false;
     }
 
     // Verrou bref de suppression : les Rules le consultent pour refuser les
@@ -714,7 +1154,7 @@ function validGenealogyDate(value) {
     match /officialDeletionLocks/{objectType}/objects/{objectId} {
       allow get: if isAdmin();
       allow list: if false;
-      allow create: if isAdmin() && objectType in ['proof', 'source']
+      allow create: if maintenanceUnlocked() && isAdmin() && objectType in ['proof', 'source']
         && request.resource.data.keys().hasAll(['objectType', 'objectId', 'actorUid', 'token', 'createdAt'])
         && request.resource.data.keys().hasOnly(['objectType', 'objectId', 'actorUid', 'token', 'createdAt'])
         && request.resource.data.objectType == objectType
@@ -727,7 +1167,7 @@ function validGenealogyDate(value) {
           || (objectType == 'source' && exists(/databases/$(database)/documents/sourceDocuments/$(objectId))));
       // Un nouvel appel admin peut reprendre/rotater un verrou laissé par une
       // interruption précédente ; les transactions en cours vérifient le token.
-      allow update: if isAdmin()
+      allow update: if maintenanceUnlocked() && isAdmin()
         && resource.data.objectType == objectType && resource.data.objectId == objectId
         && request.resource.data.keys().hasAll(['objectType', 'objectId', 'actorUid', 'token', 'createdAt'])
         && request.resource.data.keys().hasOnly(['objectType', 'objectId', 'actorUid', 'token', 'createdAt'])
@@ -736,38 +1176,19 @@ function validGenealogyDate(value) {
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.token is string && request.resource.data.token.size() > 0
         && request.resource.data.createdAt == request.time;
-      allow delete: if isAdmin() && resource.data.objectType == objectType
+      allow delete: if maintenanceUnlocked() && isAdmin() && resource.data.objectType == objectType
         && resource.data.objectId == objectId && resource.data.actorUid == request.auth.uid
         && resource.data.token is string;
     }
 
     match /factConclusions/{conclusionId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && validOfficialRecord(request.resource.data)
-        && request.resource.data.version == 1 && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time
-        && hasOfficialEvent(request.resource.data.eventId, 'conclusion', conclusionId, request.resource.data.revisionId, null)
-        && hasOfficialRevision('conclusionRevisions', request.resource.data.revisionId, conclusionId, request.resource.data.eventId, request.resource.data.data, null);
-      allow update: if isAdmin() && validOfficialRecord(request.resource.data)
-        && request.resource.data.version == resource.data.version + 1
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.createdBy == resource.data.createdBy
-        && request.resource.data.updatedAt == request.time
-        && hasOfficialEvent(request.resource.data.eventId, 'conclusion', conclusionId, request.resource.data.revisionId, resource.data.revisionId)
-        && hasOfficialRevision('conclusionRevisions', request.resource.data.revisionId, conclusionId, request.resource.data.eventId, request.resource.data.data, resource.data.revisionId);
-      allow delete: if false;
+      allow create, update, delete: if false;
     }
 
     match /conclusionRevisions/{revisionId} {
       allow read: if isApproved();
-      allow create: if isAdmin() && request.resource.data.keys().hasAll(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
-        && request.resource.data.keys().hasOnly(['objectId', 'authorUid', 'createdAt', 'previousRevisionId', 'data', 'eventId'])
-        && request.resource.data.objectId is string && request.resource.data.authorUid == request.auth.uid
-        && request.resource.data.createdAt == request.time
-        && (request.resource.data.previousRevisionId == null || request.resource.data.previousRevisionId is string)
-        && request.resource.data.data is map
-        && hasOfficialEvent(request.resource.data.eventId, 'conclusion', request.resource.data.objectId, revisionId, request.resource.data.previousRevisionId);
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
 
     /* Brouillons de transcription synchronisés entre appareils (lot 2B.2) :

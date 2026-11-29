@@ -19,16 +19,15 @@ export function createDocumentFileStore({ chunkReference, setDoc, deleteDoc, get
       }
       return count;
     } catch (error) {
-      await deleteFileChunks({ id: documentId, chunkVersion: version, chunkCount: written });
+      warn("Des fragments incomplets sont conservés : leur suppression n’est pas autorisée par les règles de préservation.");
       throw error;
     }
   }
 
   async function deleteFileChunks(item) {
     if (!item?.id || !item?.chunkVersion || !item?.chunkCount) return;
-    for (let index = 0; index < item.chunkCount; index++) {
-      await deleteDoc(chunkReference(item.id, item.chunkVersion, index)).catch(warn);
-    }
+    warn("Nettoyage des fragments suspendu : les règles Firestore interdisent leur suppression physique.");
+    return false;
   }
 
   async function readChunkedFile(item) {

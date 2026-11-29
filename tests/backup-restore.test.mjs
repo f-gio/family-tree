@@ -587,19 +587,32 @@ test("formatBytes produit les libellés français attendus", () => {
   assert.equal(formatBytes(1.25 * 1024 * 1024), "1,3 Mo");
 });
 
-test("app.js raccorde l'export ZIP v5, garde la prévisualisation sans écriture et préserve l'import v4", () => {
+test("app.js raccorde l'export ZIP v6, la restauration serveur et conserve la prévisualisation v4/v5", () => {
   const source = fs.readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
   assert.match(source, /from "\.\/backup-utils\.js"/);
   assert.match(source, /async function readBackupCollectionsFromServer\(\)/, "l'export lit les collections réellement accessibles");
   assert.match(source, /getDocsFromServer\(target\)/);
   assert.match(source, /createBackupArchiveManifest\(\{/);
   assert.match(source, /consistent: false/, "la capture multi-collections n'est pas présentée comme atomique");
-  assert.match(source, /generateBackupZip\(archive, JSZip, \{ type: "blob" \}\)/);
+  assert.match(source, /new zip\.ZipWriter\(zipOutput, \{ bufferedWrite: false \}\)/, "l’export utilise une sortie ZIP progressive sans buffer");
+  assert.match(source, /retainEntries: false[\s\S]*?onAssetEntry/, "les ressources binaires ne sont pas toutes gardées en mémoire");
+  assert.match(source, /showSaveFilePicker/, "l’export peut écrire directement sur disque");
   assert.match(source, /validateTreeDataset\(manifest\.people, manifest\.trees \|\| \[\]\)/);
+  assert.match(source, /restoreActionSection\.hidden = firebaseEnvironment\.environment !== "local"/, "la restauration n’est pas proposée hors environnement local");
   const restoreBlock = source.slice(source.indexOf("async function restoreCompleteBackup("), source.indexOf("async function openStoredDocument("));
-  assert.match(restoreBlock, /if \(archiveVersion === BACKUP_ARCHIVE_VERSION\)/);
+  assert.match(restoreBlock, /if \(firebaseEnvironment\.environment !== "local"\)/, "garde d’interface avant toute prévisualisation ou restauration");
+  assert.match(restoreBlock, /if \(archiveVersion === BACKUP_ARCHIVE_VERSION\)[\s\S]*?prepareV6Restore\(file, JSON\.parse\(manifestText\)\)/, "v6 utilise le lecteur ZIP progressif et le transfert serveur");
+  assert.match(restoreBlock, /if \(archiveVersion === 5\)[\s\S]*?showV5RestorePreview\(archive\)/, "v5 reste en prévisualisation uniquement");
+  assert.match(source, /httpsCallable\(functions, "restoreHistoricalArchive"/);
+  assert.match(source, /action: "execute"[\s\S]*?confirmed: true/);
+  assert.match(source, /uploadBytesResumable/);
+  assert.match(source, /action: "preflight-upload"/);
+  assert.doesNotMatch(source, /archiveBase64: pendingHistoricalRestore/);
   assert.match(restoreBlock, /showV5RestorePreview\(archive\)/);
   assert.match(restoreBlock, /parseBackupManifestText\(manifestText\)/, "le lecteur historique v4 est conservé");
+  const v4SuspensionIndex = restoreBlock.indexOf("La restauration v4 est suspendue");
+  assert.ok(v4SuspensionIndex > restoreBlock.indexOf("parseBackupManifestText(manifestText)"), "la restauration v4 est suspendue après analyse et avant toute écriture");
+  assert.ok(v4SuspensionIndex < restoreBlock.indexOf('await writeImportedTreeRecords(manifest.trees || [], existingTreeIdsAtPreflight)'), "le blocage v4 précède le premier chemin d’écriture");
   assert.match(restoreBlock, /await writeImportedTreeRecords\(manifest\.trees \|\| \[\], existingTreeIdsAtPreflight\)/);
   assert.match(restoreBlock, /Arbres absents qui seront recréés/);
   assert.match(restoreBlock, /lifecycleState === TREE_LIFECYCLE_DELETING/);
@@ -607,7 +620,7 @@ test("app.js raccorde l'export ZIP v5, garde la prévisualisation sans écriture
   const peopleRestoreIndex = restoreBlock.indexOf('await writeImportedRecords("people", manifest.people)');
   assert.ok(treesRestoreIndex >= 0 && peopleRestoreIndex > treesRestoreIndex, "les arbres sont restaurés avant les personnes qui les référencent");
   assert.match(source, /function showV5RestorePreview\(archive\)/);
-  assert.match(source, /écritures réalisées : non/);
+  assert.match(source, /aucune écriture réalisée/);
   assert.doesNotMatch(source, /function validateFamilyDataset/);
   assert.doesNotMatch(source, /function exportableRecord/);
   assert.doesNotMatch(source, /function safeBackupName/);

@@ -4,11 +4,16 @@ import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs
 import { dirname, extname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildRecetteOnlyEnvironment } from "./build-recette-environment.mjs";
+import { checkFunctionsSharedModules } from "./check-functions-shared.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT = resolve(ROOT, "dist-recette");
 const PDFJS_PACKAGE = resolve(ROOT, "node_modules/pdfjs-dist");
 const PDFJS_OUTPUT_PREFIX = "vendor/pdfjs/";
+const JSZIP_PACKAGE = resolve(ROOT, "node_modules/jszip");
+const JSZIP_OUTPUT_PREFIX = "vendor/jszip/";
+const ZIPJS_PACKAGE = resolve(ROOT, "node_modules/@zip.js/zip.js");
+const ZIPJS_OUTPUT_PREFIX = "vendor/zipjs/";
 const ENTRYPOINTS = ["index.html"];
 const BLOCKED_SEGMENTS = new Set([
   ".git", ".firebase", "node_modules", "tests", "scripts", "dist-recette",
@@ -16,6 +21,7 @@ const BLOCKED_SEGMENTS = new Set([
 ]);
 const BLOCKED_EXTENSIONS = new Set([".md", ".log", ".rules"]);
 const INCLUDED = new Set();
+await checkFunctionsSharedModules();
 
 function assertInside(base, candidate, label) {
   const resolved = resolve(candidate);
@@ -87,6 +93,14 @@ async function collectFrontendFiles(sourceRoot) {
         collected.add(assertAllowedAsset(childRel));
         continue;
       }
+      if (childRel.startsWith(JSZIP_OUTPUT_PREFIX)) {
+        collected.add(assertAllowedAsset(childRel));
+        continue;
+      }
+      if (childRel.startsWith(ZIPJS_OUTPUT_PREFIX)) {
+        collected.add(assertAllowedAsset(childRel));
+        continue;
+      }
       pending.push(relative(root, child));
     }
   }
@@ -112,6 +126,14 @@ async function collectPdfJsAssets() {
     files.push(...await listFiles(root).then(entries => entries.map(entry => `${directory}/${entry}`)));
   }
   return files.map(file => `${PDFJS_OUTPUT_PREFIX}${file}`).sort();
+}
+
+function collectJsZipAssets() {
+  return [`${JSZIP_OUTPUT_PREFIX}jszip.min.js`, `${JSZIP_OUTPUT_PREFIX}LICENSE`];
+}
+
+function collectZipJsAssets() {
+  return [`${ZIPJS_OUTPUT_PREFIX}zip.min.js`, `${ZIPJS_OUTPUT_PREFIX}LICENSE`];
 }
 
 async function verifyServedFiles(outputRoot, files) {
@@ -165,7 +187,9 @@ async function verifyServedFiles(outputRoot, files) {
 
 const frontendFiles = await collectFrontendFiles(ROOT);
 const pdfJsAssets = await collectPdfJsAssets();
-const files = [...new Set([...frontendFiles, ...pdfJsAssets])].sort();
+const jsZipAssets = collectJsZipAssets();
+const zipJsAssets = collectZipJsAssets();
+const files = [...new Set([...frontendFiles, ...pdfJsAssets, ...jsZipAssets, ...zipJsAssets])].sort();
 assert.ok(files.includes("index.html"), "index.html doit être l’entrée de l’artefact");
 assert.ok(files.includes("css/design-system.css"), "la feuille de style commune doit être incluse");
 assert.ok(files.includes("js/firebase-environment.js"), "le résolveur d’environnement doit être inclus");
@@ -190,6 +214,14 @@ for (const file of files) {
       ? join("build", pdfJsRelativePath)
       : pdfJsRelativePath;
     source = assertInside(PDFJS_PACKAGE, join(PDFJS_PACKAGE, packageRelativePath), "Ressource PDF.js");
+  } else if (file.startsWith(JSZIP_OUTPUT_PREFIX)) {
+    const packageRelativePath = file.slice(JSZIP_OUTPUT_PREFIX.length);
+    const packagePath = packageRelativePath === "jszip.min.js" ? join("dist", packageRelativePath) : "LICENSE.markdown";
+    source = assertInside(JSZIP_PACKAGE, join(JSZIP_PACKAGE, packagePath), "Ressource JSZip");
+  } else if (file.startsWith(ZIPJS_OUTPUT_PREFIX)) {
+    const packageRelativePath = file.slice(ZIPJS_OUTPUT_PREFIX.length);
+    const packagePath = packageRelativePath === "zip.min.js" ? join("dist", packageRelativePath) : "LICENSE";
+    source = assertInside(ZIPJS_PACKAGE, join(ZIPJS_PACKAGE, packagePath), "Ressource zip.js");
   } else source = assertInside(ROOT, join(ROOT, file), "Source frontend");
   const target = assertInside(OUTPUT, join(OUTPUT, file), "Destination frontend");
   await mkdir(dirname(target), { recursive: true });

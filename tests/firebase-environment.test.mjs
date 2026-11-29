@@ -89,7 +89,7 @@ test("localhost et 127.0.0.1 utilisent exclusivement le projet fictif et l’hô
     const local = resolveFirebaseEnvironment({ protocol: "http:", hostname, pathname: "/" });
     assert.equal(local.allowed, true);
     assert.equal(local.environment, "local");
-    assert.equal(local.firebaseConfig.projectId, "family-tree-emulator-test");
+    assert.equal(local.firebaseConfig.projectId, "demo-b3b-local");
     assert.equal(firebaseConfigurationMatchesEnvironment("local", local.firebaseConfig), true);
     assert.equal(local.emulators.auth.host, configuredHost, "hôte d’émulateur piloté par la constante locale");
     assert.equal(local.emulators.auth.port, 9099);
@@ -104,7 +104,7 @@ test("les IP privées du LAN résolvent l'environnement local, jamais la Product
   const lan = resolveFirebaseEnvironment({ protocol: "http:", hostname: "192.168.1.14", pathname: "/" });
   assert.equal(lan.allowed, true, "IP privée HTTP acceptée pour les tests locaux");
   assert.equal(lan.environment, "local");
-  assert.equal(lan.firebaseConfig.projectId, "family-tree-emulator-test", "jamais la configuration Production");
+  assert.equal(lan.firebaseConfig.projectId, "demo-b3b-local", "jamais la configuration Production");
   assert.equal(firebaseConfigurationMatchesEnvironment("local", lan.firebaseConfig), true);
   assert.equal(lan.emulators.auth.host, "192.168.1.14", "émulateurs atteignables depuis le LAN via l'IP du poste");
   assert.equal(lan.emulators.firestore.host, "192.168.1.14");

@@ -1,0 +1,26 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /backupRestore/{uid}/{operationId}/archive.zip {
+      function isApprovedAdministrator() {
+        let userPath = /databases/(default)/documents/users/$(request.auth.uid);
+        let accessPath = /databases/(default)/documents/settings/access;
+        return request.auth != null
+          && ((firestore.exists(userPath)
+              && firestore.get(userPath).data.status == 'approved'
+              && firestore.get(userPath).data.role == 'admin')
+            || (firestore.exists(accessPath)
+              && firestore.get(accessPath).data.primaryAdminUid == request.auth.uid));
+      }
+
+      allow read: if false;
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && operationId.matches('^[0-9a-f-]{36}$')
+        && isApprovedAdministrator()
+        && request.resource.size <= 104857600
+        && request.resource.contentType == 'application/zip';
+      allow delete: if false;
+    }
+  }
+}

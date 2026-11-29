@@ -1,3 +1,6 @@
+async function expandCollectedSections(page) {
+  await page.evaluate(() => document.querySelectorAll("details[data-collected-section]").forEach(details => { details.open = true; }));
+}
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium, webkit } from "playwright";
@@ -31,10 +34,11 @@ window.__personPageTest = {
       genealogyProofs: [{ id: "person-page-proof", data: { id: "person-page-proof", factId: "fact~person~person-page-a~birth", factType: "birth", personIds: ["person-page-a"], documentId: "person-page-document", relation: "supports", technicalStatus: "active", sourceValue: "1890" } }],
       genealogyProofRevisions: [],
       factConclusions: [{ id: "person-page-conclusion", data: { id: "person-page-conclusion", factId: "fact~person~person-page-a~birth", factType: "birth", revision: { status: "established", retainedValue: "1890" } } }],
-      conclusionRevisions: [], genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
+      conclusionRevisions: [], genealogyAssertions: [], genealogyAssertionRevisions: [], genealogyFacts: [], genealogyFactRevisions: [],
+      genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
     };
     genealogyLoaded = true;
-    genealogyCollectionsLoaded = new Set(["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyEvents", "genealogyNotifications"]);
+    genealogyCollectionsLoaded = new Set(["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"]);
     currentUserProfile = { role: "admin", displayName: "Archiviste" };
     syncProofEntryPoints();
     treeCatalogState = "ready";
@@ -42,6 +46,75 @@ window.__personPageTest = {
     $("topbar").hidden = false;
     renderTree();
     setView("directory");
+  },
+  /* GF08 : deux affirmations — l'une entièrement représentée par un
+     justificatif qui la cite (lien explicite assertionId), l'autre sans lien.
+     Aucune déduplication textuelle : seules les relations explicites comptent. */
+  seedGrouping() {
+    const subject = { personId: "person-page-a", role: "subject", identification: "identified", label: "", identificationUncertainty: "certain" };
+    const reference = { documentId: "person-page-document", pageId: null, passageId: null, photographId: null, zone: null, transcriptionRevisionId: null, citation: "", referenceUncertainty: "certain" };
+    const data = (literalValue, normalizedValue) => ({
+      schemaVersion: 1, documentId: "person-page-document", sourceId: null, kind: "occupation", infoLabel: null,
+      literalValue, normalizedValue, translation: null, interpretation: null,
+      subjects: [subject], subjectPersonIds: ["person-page-a"], references: [reference],
+      eventDateInfo: null, referenceDateInfo: null, actDateInfo: null, collectionDateInfo: null, attestedPeriod: null,
+      readingUncertainty: "certain", identificationUncertainty: "certain", interpretationUncertainty: "certain", comments: ""
+    });
+    genealogyRecords.genealogyAssertions = [
+      { id: "gf08-assertion-covered", documentId: "person-page-document", sourceId: null, subjectPersonIds: ["person-page-a"], revisionId: "gf08-rev-covered", version: 1, schemaVersion: 1, state: "active" },
+      { id: "gf08-assertion-lonely", documentId: "person-page-document", sourceId: null, subjectPersonIds: ["person-page-a"], revisionId: "gf08-rev-lonely", version: 1, schemaVersion: 1, state: "active" }
+    ];
+    genealogyRecords.genealogyAssertionRevisions = [
+      { id: "gf08-rev-covered", objectId: "gf08-assertion-covered", revisionNumber: 1, previousRevisionId: null, data: data("muratore", "maçon") },
+      { id: "gf08-rev-lonely", objectId: "gf08-assertion-lonely", revisionNumber: 1, previousRevisionId: null, data: data("cultivateur", "cultivateur") }
+    ];
+    const proof = (id, extra) => ({
+      id, factId: "fact~person~person-page-a~profession", factType: "person.profession.label",
+      personIds: ["person-page-a"], documentId: "person-page-document", relation: "supports",
+      technicalStatus: "active", sourceValue: "maçon", ...extra
+    });
+    genealogyRecords.genealogyProofs = [
+      proof("gf08-proof-covering", { assertionId: "gf08-assertion-covered" }),
+      proof("gf08-proof-lonely", { assertionId: null, sourceValue: "cultivateur" })
+    ];
+    const target = people.find(item => item.id === "person-page-a");
+    try { openPerson(target, "directory"); } catch (error) { /* rendu explicite ci-dessous */ }
+    renderPersonPage(target, null, true);
+    return {
+      proofs: genealogyRecords.genealogyProofs.length,
+      assertions: genealogyRecords.genealogyAssertions.length,
+      research: document.getElementById("personPageContent")?.innerText.includes("maçon") || false
+    };
+  },
+  /* Diagnostic GF08 : raisons pour lesquelles la règle de couverture
+     s'applique (ou non) à chaque couple preuve/affirmation. */
+  debugGrouping() {
+    const linked = (genealogyRecords.genealogyProofs || [])
+      .filter(proof => (genealogyRecordData(proof).personIds || []).includes("person-page-a"));
+    const revisionIndex = new Map((genealogyRecords.genealogyAssertionRevisions || [])
+      .map(revision => [revision.id, genealogyRecordData(revision)]));
+    return (genealogyRecords.genealogyAssertions || []).map(head => {
+      const headData = genealogyRecordData(head);
+      const data = (revisionIndex.get(headData.revisionId) || {}).data || {};
+      return {
+        id: head.id,
+        revisionId: headData.revisionId,
+        revisionFound: revisionIndex.has(headData.revisionId),
+        references: (data.references || []).length,
+        documentId: data.documentId,
+        referenceDocumentId: (data.references || [{}])[0]?.documentId ?? null,
+        subjectPersonIds: data.subjectPersonIds,
+        normalizedValue: data.normalizedValue,
+        covers: linked.map(proof => ({
+          id: proof.id,
+          assertionId: genealogyRecordData(proof).assertionId || null,
+          documentId: genealogyRecordData(proof).documentId,
+          personIds: genealogyRecordData(proof).personIds,
+          sourceValue: genealogyRecordData(proof).sourceValue,
+          result: proofCoversAssertion(genealogyRecordData(proof), data)
+        }))
+      };
+    });
   },
   update(id, data) {
     window.__personPageUpdates = [...(window.__personPageUpdates || []), { id, firstName: data.firstName, place: data.place, birthDate: data.birthDate, birthDateInfo: data.birthDateInfo, deathDate: data.deathDate, deathDateInfo: data.deathDateInfo }];
@@ -146,6 +219,19 @@ async function seedAfterAuthSettles(page) {
   await page.evaluate(() => window.__personPageTest.seed());
 }
 
+/* GF12 : une géométrie n'est mesurée qu'une fois le redimensionnement
+   réellement appliqué — mesurer juste après `setViewportSize` comparait parfois
+   deux viewports différents et produisait un écart d'un pixel. */
+async function resizeSettled(page, width, height) {
+  await page.setViewportSize({ width, height });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+  const settled = await page.waitForFunction(
+    ([w, h]) => Math.abs(window.innerWidth - w) <= 1 && Math.abs(window.innerHeight - h) <= 1,
+    [width, height], { timeout: 3000 }
+  ).then(() => true).catch(() => false);
+  if (!settled) throw new Error(`viewport non stabilisé à ${width}×${height}`);
+}
+
 async function readAttestationFieldPaint(page) {
   return page.evaluate(() => {
     const paint = selector => {
@@ -180,6 +266,9 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   await context.route("**/*", async route => {
     const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/genealogyBusinessCommand")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { ok: true } }) });
+    }
     if (url.startsWith("https://family-tree-geonames.giovannoni-f.workers.dev/")) {
       const query = new URL(url).searchParams.get("q")?.toLocaleLowerCase("fr-FR") || "";
       const geoname = query.startsWith("var")
@@ -194,6 +283,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     if (new URL(url).pathname.endsWith("/js/app.js")) {
       const response = await route.fetch();
       let source = await response.text();
+      source = source.replace('payload => callGenealogyBusiness(payload)', 'payload => { window.__businessCommandWrites = (window.__businessCommandWrites || 0) + 1; return callGenealogyBusiness(payload); }');
       const update = 'await updateDoc(doc(db, "people", id), data);';
       assert.ok(source.includes(update), "les points de sauvegarde people passent par le hook du harnais");
       source = source.split(update).join("await window.__personPageTest.update(id, data);");
@@ -243,8 +333,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       const textOf = title => groups.find(group => group.querySelector("h4")?.textContent === title)?.innerText || "";
       return { parents: textOf("Parents"), partners: textOf("Partenaires et unions"), children: textOf("Enfants") };
     });
-    assert.match(earlyFamilyCounters.children, /2 attestations/, "compteur de naissance de l’enfant dans Famille");
-    assert.match(earlyFamilyCounters.partners, /0 attestation/, "compteur zéro visible avant l’attestation de mariage");
+    assert.match(earlyFamilyCounters.children, /2 justificatifs/, "compteur de naissance de l’enfant dans Famille");
+    assert.match(earlyFamilyCounters.partners, /0 justificatif/, "compteur zéro visible avant l’attestation de mariage");
     assert.doesNotMatch(earlyFamilyCounters.parents, /attestation/, "aucun compteur d’attestation dans Parents");
     const desktopJourneyPresentation = await page.evaluate(() => {
       const journey = document.getElementById("personPageDetailedJourney");
@@ -898,7 +988,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(journey.residences[0].attestations.length, 0, "résidence valide sans attestation");
     assert.match(await page.locator("#personPageDetailedJourney").innerText(), /Orino/);
     const zeroResidenceSummary = page.locator('#personPageDetailedJourney [data-journey-kind="residence"] > summary');
-    assert.match(await zeroResidenceSummary.innerText(), /0 attestation/, "compteur discret visible en modification");
+    assert.match(await zeroResidenceSummary.innerText(), /0 justificatif/, "compteur discret visible en modification");
     assert.doesNotMatch(await zeroResidenceSummary.innerText(), /résidence|profession|naissance/i, "compteur sans précision du type d’attestation");
     assert.equal(await zeroResidenceSummary.locator(".life-entry-attestation-count .ui-icon use").getAttribute("href"), "#icon-document", "icône document devant le compteur détaillé");
 
@@ -913,8 +1003,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       const trash = footer.querySelector(".life-delete-icon").getBoundingClientRect();
       return { height: Math.round(box.height), addRightGap: Math.round(box.right - add.right), trashWidth: Math.round(trash.width), footerLast: footer === footer.parentElement.lastElementChild };
     });
-    assert.ok(desktopFooterLayout.height <= 60, "desktop : Modifier, poubelle et Ajouter une attestation sur une seule ligne");
-    assert.ok(desktopFooterLayout.addRightGap <= 2, "desktop : Ajouter une attestation aligné à droite dans la carte");
+    assert.ok(desktopFooterLayout.height <= 60, "desktop : Modifier, poubelle et Ajouter un justificatif sur une seule ligne");
+    assert.ok(desktopFooterLayout.addRightGap <= 2, "desktop : Ajouter un justificatif aligné à droite dans la carte");
     assert.ok(desktopFooterLayout.trashWidth >= 42, "desktop : poubelle sans compression");
     assert.equal(desktopFooterLayout.footerLast, true, "pied d’actions en dernier, à l’intérieur de la bordure");
     await page.locator('#personPageDetailedJourney [data-journey-kind="residence"] > summary').click();
@@ -925,7 +1015,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.locator('#personPageEditHost [data-close="personDialog"]').click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     const emptyResidenceAttestations = page.locator('#personPageDetailedJourney [data-journey-kind="residence"]');
-    assert.match(await emptyResidenceAttestations.innerText(), /0 attestation/, "compteur 0 attestation visible en consultation");
+    assert.match(await emptyResidenceAttestations.innerText(), /0 justificatif/, "compteur 0 attestation visible en consultation");
     assert.equal(await emptyResidenceAttestations.locator(".life-entry-attestation-count .ui-icon use").getAttribute("href"), "#icon-document", "icône document devant le compteur en consultation");
     assert.equal(await emptyResidenceAttestations.locator(".life-attestation").count(), 0, "aucune attestation vide affichée en consultation");
     await page.locator("#personPageEditBtn").click();
@@ -933,7 +1023,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
 
     /* Attestations : date obligatoire, justificatif source, nombre affiché. */
     const addAttestation = page.locator('#personPageDetailedJourney [data-journey-attestation-add]');
-    assert.equal(await addAttestation.innerText(), "Ajouter une attestation", "le CTA conserve le terme attestation");
+    assert.equal(await addAttestation.innerText(), "Ajouter un justificatif", "le CTA conserve le terme justificatif");
     assert.ok(await addAttestation.evaluate(button => button.classList.contains("tertiary") && button.classList.contains("small")), "CTA d’attestation compact et secondaire");
     assert.equal(await addAttestation.locator(".ui-icon use").getAttribute("href"), "#icon-plus", "icône + présente sur le CTA d’attestation");
     assert.equal(await addAttestation.evaluate(button => getComputedStyle(button).color), "rgb(40, 75, 63)", "icône et libellé d’attestation verts");
@@ -949,13 +1039,22 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const scrollBeforeAttestation = await page.evaluate(() => window.scrollY);
     await addAttestation.click();
     assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true, "ajout d’attestation ouvert dans une modale");
+    /* F-C02 : un document étant présélectionné, la section Documents naît
+       repliée ; le test la déplie comme le ferait l'utilisateur pour mesurer
+       le sélecteur et la sélection. */
+    await page.evaluate(() => {
+      const summary = document.querySelector('[data-collected-section-summary="documents"]');
+      if (summary && !summary.closest("details").open) summary.click();
+    });
+    await page.waitForTimeout(120);
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif");
     assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeAttestation, "l’ouverture de la modale conserve le défilement de la fiche");
     assert.equal(await page.locator("#personJourneyEntryDialog [data-journey-form]").count(), 0, "le formulaire n’est pas déployé dans la page sous-jacente");
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter une attestation");
-    assert.deepEqual(await page.locator("#personAttestationDialog [data-journey-form] .attestation-section-head h4").allTextContents(), ["Documents justificatifs", "Informations concernées", "Commentaire (facultatif)"], "trois rubriques hiérarchisées dans le formulaire d’attestation");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif");
+    assert.deepEqual(await page.locator("#personAttestationDialog [data-journey-form] .attestation-section-head h4").allTextContents(), ["Documents", "Informations relevées", "Rapprochements généalogiques", "Commentaire (facultatif)"], "quatre rubriques hiérarchisées dans le formulaire de justificatif");
     assert.equal(await page.locator("#journeyQuickDocsTitle").innerText(), "Documents de Adélaïde Rossi", "titre du raccourci basé sur le prénom et le nom structurés, sans deuxième prénom");
     assert.equal(await page.locator("#personAttestationDialog .attestation-doc-panel .attestation-section-desc").count(), 0, "descriptions redondantes des panneaux supprimées");
-    assert.equal(await page.locator("#personAttestationDialog .attestation-form-panel").count(), 2, "le commentaire est intégré sans conteneur intermédiaire");
+    assert.equal(await page.locator("#personAttestationDialog .attestation-form-panel").count(), 3, "le commentaire est intégré sans conteneur intermédiaire");
     const mobileAttestationFieldPaint = await readAttestationFieldPaint(page);
     assert.deepEqual(mobileAttestationFieldPaint.comment, mobileAttestationFieldPaint.deathPlace, "mobile : Commentaire reprend le fond et la bordure du Lieu de décès");
     await page.locator("#journeyAttComment").focus();
@@ -989,15 +1088,23 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden, undefined, { timeout: 10000 });
     await page.locator("#documentMobileBackBtn").click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+      await expandCollectedSections(page);
     assert.equal(await page.locator("#journeyAttComment").inputValue(), "Saisie à préserver pendant la consultation", "retour de visionneuse sans perte de commentaire");
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, "retour de visionneuse sans perte de document sélectionné");
-    await page.locator("#journeyDocumentSelection .attestation-document-open").first().click();
+    /* Clic via la délégation réelle : la stabilité géométrique du chip ne
+       fait pas partie du comportement testé ici (retour de visionneuse). */
+    await page.evaluate(() => document.querySelector("#journeyDocumentSelection .attestation-document-open")?.click());
     await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden, undefined, { timeout: 10000 });
     await page.locator("#documentMobileBackBtn").click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+      await expandCollectedSections(page);
     assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true, "retour depuis la tuile sans fermeture durable de la modale");
     assert.equal(await page.locator("#journeyPanelActions [data-journey-attestation-panel-open]").count(), 1, "une seule action d’ajout pour un administrateur");
-    await page.locator("[data-journey-document-remove]").first().click();
+    await page.evaluate(() => {
+      const summary = document.querySelector('[data-collected-section-summary="documents"]');
+      if (summary && !summary.closest("details").open) summary.click();
+    });
+    await page.evaluate(() => document.querySelector("[data-journey-document-remove]")?.click());
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 0, "retrait de la sélection sans suppression physique");
     assert.equal(await page.locator('[data-journey-attestation-panel-open="info"]').isDisabled(), true, "ajout d’information redevient bloqué sans document");
     assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true, "le document original reste présent");
@@ -1006,7 +1113,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       sections: dialog.querySelectorAll(".attestation-form-section").length,
       panelOverflow: [...dialog.querySelectorAll(".attestation-form-panel")].filter(panel => panel.scrollWidth > panel.clientWidth + 1).length
     }));
-    assert.equal(mobileAttestationLayout.sections, 3, "trois rubriques affichées sur mobile");
+    assert.equal(mobileAttestationLayout.sections, 4, "quatre rubriques affichées sur mobile");
     assert.ok(mobileAttestationLayout.overflow <= 1, "formulaire d’attestation sans débordement horizontal");
     assert.equal(mobileAttestationLayout.panelOverflow, 0, "aucun conteneur de rubrique ne déborde");
     const mobileAttestationTouch = await page.locator("#personAttestationDialog [data-journey-attestation-panel-open], #personAttestationDialog [data-journey-document-create]").evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().height)));
@@ -1036,7 +1143,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     });
     assert.ok(documentCopyWraps.scrollWidth <= documentCopyWraps.width + 1, "l’intitulé de document ne déborde pas horizontalement");
     assert.ok(documentCopyWraps.height >= documentCopyWraps.lineHeight, "l’intitulé de document reste lisible sur sa ligne");
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeSettled(page, 390, 844);
     const mobileAttestationDialog = await page.locator("#personAttestationDialog").evaluate(dialog => {
       const box = dialog.getBoundingClientRect();
       const head = dialog.querySelector(":scope > .modal-head").getBoundingClientRect();
@@ -1048,13 +1155,13 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.ok(mobileAttestationDialog.head.height > 0 && mobileAttestationDialog.body.height > 0 && mobileAttestationDialog.actions.height > 0, "en-tête, corps défilant et pied de page fixes visibles sur mobile");
     assert.ok(Math.abs(mobileAttestationDialog.box.bottom - mobileAttestationDialog.viewportHeight) < 2, "modale mobile ancrée au bas de la surface disponible");
     assert.ok(mobileAttestationDialog.documentWidth <= 391, "modale mobile sans débordement horizontal");
-    await page.setViewportSize({ width: 850, height: 850 });
+    await resizeSettled(page, 850, 850);
     const narrowDesktopAttestation = await page.locator("#personAttestationDialog").evaluate(dialog => ({
       sectionTitles: [...dialog.querySelectorAll(".attestation-section-head h4")].map(title => title.textContent.trim()),
       buttons: [...dialog.querySelectorAll(".attestation-form-panel button")].map(button => ({ label: button.textContent.trim(), width: Math.round(button.getBoundingClientRect().width) })),
       pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
     }));
-    assert.deepEqual(narrowDesktopAttestation.sectionTitles, ["Documents justificatifs", "Informations concernées", "Commentaire (facultatif)"], "les trois rubriques visibles dans une colonne desktop étroite");
+    assert.deepEqual(narrowDesktopAttestation.sectionTitles, ["Documents", "Informations relevées", "Rapprochements généalogiques", "Commentaire (facultatif)"], "les quatre rubriques visibles dans une colonne desktop étroite");
     assert.ok(narrowDesktopAttestation.buttons.every(button => button.width > 0 && button.label.length > 0), "tous les contrôles restent affichés et libellés");
     assert.ok(narrowDesktopAttestation.pageOverflow <= 1, "formulaire desktop étroit sans débordement horizontal");
     const desktopAttestationDialog = await page.locator("#personAttestationDialog").evaluate(dialog => ({
@@ -1072,7 +1179,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(desktopAttestationDialog.bodyOverflow, "auto", "défilement interne disponible si le contenu dépasse sur desktop");
     const desktopAttestationFieldPaint = await readAttestationFieldPaint(page);
     assert.deepEqual(desktopAttestationFieldPaint.comment, desktopAttestationFieldPaint.deathPlace, "desktop : Commentaire reprend le fond et la bordure du Lieu de décès");
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeSettled(page, 390, 844);
     /* La date n'est plus exigée : le formulaire s'enregistre sans elle. */
     await openAttestationDocumentPicker(page);
     await page.locator('[data-journey-document-pick="person-page-document"]').click();
@@ -1086,9 +1193,9 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.deepEqual(journey.residences[0].attestations[0].documentIds, ["person-page-document", "person-page-pdf"], "sélection de plusieurs documents enregistrée sans fusionner leurs références");
     assert.deepEqual(journey.residences[0].attestations[0].sourceIds, [], "aucune sélection de source dans le nouveau formulaire");
     assert.deepEqual(journey.residences[0].attestations[0].proofIds, [], "aucune pré-sélection de preuve dans le nouveau formulaire");
-    assert.match(await page.locator("#personPageDetailedJourney").innerText(), /1 attestation/);
+    assert.match(await page.locator("#personPageDetailedJourney").innerText(), /1 justificatif/);
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-kind="residence"] [data-view-document]').count(), 2, "les documents associés sont consultables depuis l'attestation");
-    await page.setViewportSize({ width: 850, height: 850 });
+    await resizeSettled(page, 850, 850);
     const desktopAttestationButtonStyle = await page.locator(".life-attestation-add").first().evaluate(button => {
       const style = getComputedStyle(button);
       return { borderStyle: style.borderTopStyle, borderColor: style.borderTopColor, background: style.backgroundColor };
@@ -1096,13 +1203,14 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(desktopAttestationButtonStyle.borderStyle, "solid", "bordure visible sur le bouton d’attestation desktop");
     assert.notEqual(desktopAttestationButtonStyle.borderColor, "rgba(0, 0, 0, 0)", "bordure non transparente sur desktop");
     assert.notEqual(desktopAttestationButtonStyle.background, "rgba(0, 0, 0, 0)", "fond clair visible sur desktop");
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeSettled(page, 390, 844);
 
     /* Réouverture : le commentaire et les documents sont restaurés ; retirer
        un lien ne supprime pas le document. */
     await page.locator('[data-journey-attestation-edit^="residence:"]').first().click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier une attestation", "le mode Modification utilise le titre dédié");
+     await expandCollectedSections(page);
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif", "le mode Modification utilise le titre dédié");
     const editMobileFieldPaint = await readAttestationFieldPaint(page);
     assert.deepEqual(editMobileFieldPaint.comment, editMobileFieldPaint.deathPlace, "modification mobile : Commentaire conserve le fond et la bordure de Nouvelle personne");
     assert.ok((await page.locator("#personAttestationDialogContext").innerText()).trim(), "le contexte de la résidence est conservé");
@@ -1112,10 +1220,10 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.locator('[data-journey-document-remove="person-page-pdf"]').click();
     const editMobileGeometry = await page.locator("#personAttestationDialog").evaluate(dialog => { const box = dialog.getBoundingClientRect(); return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) }; });
     assert.deepEqual(editMobileGeometry, { x: Math.round(mobileAttestationDialog.box.x), y: Math.round(mobileAttestationDialog.box.y), width: Math.round(mobileAttestationDialog.box.width), height: Math.round(mobileAttestationDialog.box.height) }, "dimensions extérieures identiques entre Ajout et Modification sur mobile");
-    await page.setViewportSize({ width: 850, height: 850 });
+    await resizeSettled(page, 850, 850);
     const editDesktopGeometry = await page.locator("#personAttestationDialog").evaluate(dialog => { const box = dialog.getBoundingClientRect(); return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) }; });
     assert.deepEqual(editDesktopGeometry, desktopAttestationDialog.box, "dimensions extérieures identiques entre Ajout et Modification sur desktop");
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeSettled(page, 390, 844);
     await page.fill("#journeyAttComment", "Attestation corrigée");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
@@ -1126,6 +1234,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-pdf")), true, "le document source reste présent après désassociation");
     await page.locator('[data-journey-attestation-edit^="residence:"]').first().click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+     await expandCollectedSections(page);
     await page.fill("#journeyAttComment", "Modification abandonnée");
     const editCancelIndex = dialogMessages.length;
     await page.locator("#closePersonAttestationDialogBtn").click();
@@ -1143,7 +1252,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.residences[0].attestations.length, 2, "deux attestations distinctes coexistent");
-    assert.match(await page.locator("#personPageDetailedJourney").innerText(), /2 attestations/);
+    assert.match(await page.locator("#personPageDetailedJourney").innerText(), /2 justificatifs/);
 
     await page.locator('#personPageDetailedJourney [data-journey-attestation-add]').click();
     await page.fill("#journeyAttComment", "Brouillon à annuler");
@@ -1198,7 +1307,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(titleColors.titleColor, titleColors.referenceColor, "titre aligné sur la couleur des noms Parents");
     const consultedAttestations = page.locator('#personPageDetailedJourney [data-journey-kind="residence"]');
     assert.equal(await consultedAttestations.locator(".life-attestation").count(), 2, "attestations existantes toujours consultables");
-    assert.match(await consultedAttestations.innerText(), /2 attestations/, "compteur visible en consultation");
+    assert.match(await consultedAttestations.innerText(), /2 justificatifs/, "compteur visible en consultation");
 
     /* Consultation du justificatif : la fiche Document reste accessible depuis
        l'attestation, puis retour. */
@@ -1376,7 +1485,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
         };
       });
       assert.ok(narrow.footerHeight <= 60, `${narrowWidth} px : les trois actions tiennent sur une seule ligne`);
-      assert.ok(narrow.addRightGap <= 2, `${narrowWidth} px : Ajouter une attestation aligné à droite`);
+      assert.ok(narrow.addRightGap <= 2, `${narrowWidth} px : Ajouter un justificatif aligné à droite`);
       assert.equal(narrow.addUnclipped, true, `${narrowWidth} px : libellé entier, sans troncature ni rognage`);
       assert.ok(narrow.trashWidth >= 44, `${narrowWidth} px : poubelle conservée à 44 px`);
       assert.ok(narrow.headSameLine && narrow.headRightGap <= 2, `${narrowWidth} px : CTA de catégorie sur la ligne du sous-titre, à droite`);
@@ -1456,7 +1565,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     }));
     assert.ok(mobileCardFooters.length >= 3 && mobileCardFooters.every(card => card.footerInside && card.footerLast), "les trois catégories ont un pied d’actions en dernier dans la bordure de carte");
     assert.ok(mobileCardFooters.every(card => !card.footer || card.actionOrder.join(",") === "edit,delete,attestation"), "ordre commun des actions dans les trois catégories");
-    assert.ok(mobileCardFooters.length >= 3 && mobileCardFooters.every(card => card.footerHeight <= 60 && card.addRightGap <= 2), "Résidences, Professions et Événements : une seule ligne, Ajouter une attestation à droite");
+    assert.ok(mobileCardFooters.length >= 3 && mobileCardFooters.every(card => card.footerHeight <= 60 && card.addRightGap <= 2), "Résidences, Professions et Événements : une seule ligne, Ajouter un justificatif à droite");
     await eventRow.locator("summary").click();
     assert.equal(await eventRow.evaluate(details => details.open), false, "panneau événement replié sans retirer son pied d’actions");
     assert.equal(await eventCard.locator("[data-journey-attestation-add]").count(), 1, "ajout d’attestation reste accessible carte fermée");
@@ -1471,6 +1580,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await eventRow.locator(".life-attestation").count(), 1, "détails de l’attestation consultables");
     await eventRow.locator('[data-journey-attestation-edit^="event:"]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+     await expandCollectedSections(page);
     await page.fill("#journeyAttComment", "Commentaire modifié");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
@@ -1478,7 +1588,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const eventAttestationDeleteIndex = dialogMessages.length;
     await eventRow.locator('[data-journey-attestation-delete]').click();
     for (let i = 0; i < 60 && dialogMessages.length === eventAttestationDeleteIndex; i++) await page.waitForTimeout(50);
-    assert.match(dialogMessages[eventAttestationDeleteIndex] || "", /Supprimer cette attestation/, "confirmation de suppression d’attestation événementielle");
+    assert.match(dialogMessages[eventAttestationDeleteIndex] || "", /Supprimer ce justificatif/, "confirmation de suppression d’attestation événementielle");
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.lifeEvents[0].attestations.length, 0, "suppression individuelle de l’attestation événementielle");
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -1551,18 +1661,19 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const attestationIndex = dialogMessages.length;
     await page.locator('#personPageDetailedJourney [data-journey-attestation-delete]').first().click();
     for (let i = 0; i < 60 && dialogMessages.length === attestationIndex; i++) await page.waitForTimeout(50);
-    assert.match(dialogMessages[attestationIndex] || "", /Supprimer cette attestation/, "confirmation de suppression d'attestation");
+    assert.match(dialogMessages[attestationIndex] || "", /Supprimer ce justificatif/, "confirmation de suppression d'attestation");
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.residences[0].attestations.length, 1, "attestation retirée seule");
 
-    /* Suppression de la résidence avec ses attestations : message avec le nombre. */
+    /* Une résidence avec attestation n'est pas supprimée : expliquer et conserver l'historique. */
     const residenceIndex = dialogMessages.length;
     await page.locator('[data-journey-delete^="residence:"]').click();
-    for (let i = 0; i < 60 && dialogMessages.length === residenceIndex; i++) await page.waitForTimeout(50);
-    assert.match(dialogMessages[residenceIndex] || "", /Cette résidence contient 1 attestation\. Supprimer la résidence et ses attestations \?/, "confirmation avec le nombre d'attestations");
-    await page.waitForFunction(() => !document.querySelector('#personPageDetailedJourney [data-journey-delete^="residence:"]'), undefined, { timeout: 5000 });
+    await page.waitForFunction(() => document.getElementById("toastMessage")?.textContent.includes("Suppression bloquée"));
+    assert.equal(dialogMessages.length, residenceIndex, "aucune confirmation ne propose de supprimer les attestations avec la résidence");
+    assert.match(await page.locator("#toastMessage").innerText(), /contient des attestations qui ne peuvent pas encore être conservées séparément/);
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
-    assert.equal(journey.residences.length, 0, "résidence et attestations supprimées");
+    assert.equal(journey.residences.length, 1, "la résidence est conservée après le refus");
+    assert.equal(journey.residences[0].attestations.length, 1, "l'attestation restante est conservée après le refus");
 
     /* Suppression indépendante de l'événement. */
     const eventIndex = dialogMessages.length;
@@ -1573,7 +1684,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.lifeEvents.length, 0, "événement supprimé seul");
     assert.equal(journey.professions.length, 1, "profession intacte après suppressions");
-    assert.match(await page.locator("#personPageDetailedJourney").innerText(), /Aucune résidence renseignée/, "état vide restauré");
+    assert.match(await page.locator("#personPageDetailedJourney").innerText(), /Varese \(VA\)/, "la résidence est toujours visible après le refus");
     await page.fill("#notes", "Note après parcours");
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
@@ -1601,7 +1712,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     });
     assert.equal(consultationJourneyData.distinctColumns, 3, "trois colonnes desktop avec données");
     assert.deepEqual(consultationJourneyData.borders, ["0px", "1px", "1px"], "séparateurs desktop avec données");
-    assert.match(consultationJourneyData.texts[0], /Aucune résidence renseignée/, "colonne résidences avec état vide");
+    assert.match(consultationJourneyData.texts[0], /Varese \(VA\)/, "colonne résidences conserve l'entrée avec attestation");
     assert.match(consultationJourneyData.texts[1], /Agriculteur/, "colonne professions avec donnée");
     assert.match(consultationJourneyData.texts[2], /Aucun événement renseigné/, "colonne événements avec état vide");
     assert.equal(consultationJourneyData.actionCount, 0, "aucune action en consultation malgré les données");
@@ -2534,7 +2645,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden, undefined, { timeout: 10000 });
     assert.equal(await page.locator("#personLifeTimeline").isHidden(), true, "frise toujours masquée en Modification");
     const birthAdd = page.locator("#birthAttestationControl [data-journey-attestation-add]");
-    assert.equal(await birthAdd.innerText(), "Ajouter une attestation");
+    assert.equal(await birthAdd.innerText(), "Ajouter un justificatif");
     const desktopBirthLayout = await page.evaluate(() => {
       const place = document.querySelector("#place").getBoundingClientRect();
       const button = document.querySelector("#birthAttestationControl .life-attestation-add").getBoundingClientRect();
@@ -2545,7 +2656,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true, "Naissance : le formulaire s’ouvre dans la modale");
     assert.equal(await page.locator("#birthAttestationList [data-journey-form]").count(), 0, "Naissance : formulaire absent de la fiche sous-jacente");
     /* La date n'est plus exigée : le formulaire s'enregistre sans elle. */
-    assert.deepEqual(await page.locator("#personAttestationDialog .attestation-section-head h4").allTextContents(), ["Documents justificatifs", "Informations concernées", "Commentaire (facultatif)"], "rubriques d’attestation conservées dans le formulaire de naissance");
+    assert.deepEqual(await page.locator("#personAttestationDialog .attestation-section-head h4").allTextContents(), ["Documents", "Informations relevées", "Rapprochements généalogiques", "Commentaire (facultatif)"], "rubriques du justificatif conservées dans le formulaire de naissance");
     await openAttestationDocumentPicker(page);
     assert.equal(await page.locator("[data-journey-document-pick]").count(), 4, "documents rattachés proposés dans la rubrique");
     assert.equal(await page.locator('[data-journey-document-pick="person-page-unlinked"]').count(), 0, "document non associé exclu par défaut");
@@ -2572,6 +2683,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       assert.ok(narrow.controlRight <= narrow.groupRight + 1, `${narrowWidth}px : CTA contenu dans le groupe Naissance`);
       await page.locator("#birthAttestationControl [data-journey-attestation-add]").click();
       await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+       await expandCollectedSections(page);
       await page.waitForTimeout(180);
       const modal = await page.locator("#personAttestationDialog").evaluate(dialog => {
         const box = dialog.getBoundingClientRect();
@@ -2597,7 +2709,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     await page.locator('#birthAttestationList [data-journey-attestation-edit^="birth:"]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier une attestation", "Naissance : modification dans la même modale");
+     await expandCollectedSections(page);
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif", "Naissance : modification dans la même modale");
     await page.fill("#journeyAttComment", "Acte de naissance retrouvé");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
@@ -2605,7 +2718,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const deleteAttestationIndex = dialogMessages.length;
     await page.locator('#birthAttestationList [data-journey-attestation-delete^="birth:"]').click();
     for (let i = 0; i < 60 && dialogMessages.length === deleteAttestationIndex; i++) await page.waitForTimeout(50);
-    assert.match(dialogMessages[deleteAttestationIndex] || "", /Supprimer cette attestation/);
+    assert.match(dialogMessages[deleteAttestationIndex] || "", /Supprimer ce justificatif/);
     await page.waitForFunction(() => window.__personPageTest.journeyState().birthAttestations.length === 0, undefined, { timeout: 5000 });
     assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true, "suppression sans supprimer le document original");
 
@@ -2632,7 +2745,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await familyEdit.click();
     await page.waitForFunction(() => document.getElementById("familyDetailsDialog").open, undefined, { timeout: 5000 });
     const marriageAdd = page.locator("#familyMarriageAttestationControl [data-journey-attestation-add]");
-    assert.equal(await marriageAdd.innerText(), "Ajouter une attestation");
+    assert.equal(await marriageAdd.innerText(), "Ajouter un justificatif");
     for (const width of [320, 375, 390]) {
       await page.setViewportSize({ width, height: 844 });
       const unionCta = await page.evaluate(() => {
@@ -2666,6 +2779,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.setViewportSize({ width: 1280, height: 850 });
     await marriageAdd.click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+     await expandCollectedSections(page);
     await page.fill("#journeyAttComment", "Acte de mariage partagé");
     await openAttestationDocumentPicker(page);
     await page.locator('[data-journey-document-pick="person-page-document"]').click();
@@ -2684,7 +2798,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       const groups = [...document.querySelectorAll("#personPageFamily .relation-group")];
       return groups.find(group => group.querySelector("h4")?.textContent === "Partenaires et unions")?.innerText || "";
     });
-    assert.match(partnerCounterText, /1 attestation/, "compteur de mariage issu de l’union concernée");
+    assert.match(partnerCounterText, /1 justificatif/, "compteur de mariage issu de l’union concernée");
     const desktopIndicatorAxis = await page.evaluate(() => {
       const indicator = document.querySelector("#personPageTimeline .timeline-attestation-indicator");
       if (!indicator) return null;
@@ -2692,7 +2806,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     });
     assert.ok(desktopIndicatorAxis, "indicateur d’attestation présent dans la frise desktop");
     assert.equal(desktopIndicatorAxis.marginLeft, 0, "desktop : décalage du compteur inchangé (règle mobile non appliquée)");
-    assert.equal(await page.locator('#personPageFamily [data-family-card="partner:person-page-family"] .relation-person-attestation-count').innerText(), "1 attestation", "compteur sans précision du type d’attestation");
+    assert.equal(await page.locator('#personPageFamily [data-family-card="partner:person-page-family"] .relation-person-attestation-count').innerText(), "1 justificatif", "compteur sans précision du type d’attestation");
     await page.evaluate(() => window.__personPageTest.openDirectory());
     await page.locator('#directoryList [data-directory-person="person-page-b"]').click();
     await page.waitForFunction(() => document.getElementById("personPageTitle").textContent.includes("Carlo"));
@@ -2701,7 +2815,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await unionPanel.locator(":scope > h4").innerText(), "Mariage", "panneau d’union ouvert");
     assert.equal(await unionPanel.locator(".life-attestation").count(), 1, "attestation de mariage visible");
     assert.match(await unionPanel.locator(".life-attestation").innerText(), /Acte de mariage partagé/, "attestation partagée consultable");
-    assert.equal(await unionPanel.locator(".life-event-attestations h4").innerText(), "Attestation", "titre au singulier pour une seule attestation");
+    assert.equal(await unionPanel.locator(".life-event-attestations h4").innerText(), "Justificatif", "titre au singulier pour une seule attestation");
     assert.equal(await page.locator('#lifeEventDialog').count(), 0, "union sans volet latéral");
     assert.equal(await page.locator('#personPageEditHost').isHidden(), true, "union sans activation de Modification");
     await page.locator('#personPageTimeline [data-life-event="union-person-page-family"]').click();
@@ -2762,7 +2876,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const consultChevron = await consultPartnerToggle.locator("svg").evaluate(svg => getComputedStyle(svg).transform);
     assert.ok(!consultChevron.includes("-1"), "chevron consultation orienté vers le bas");
     const consultPartnerCounter = consultPartnerCard.locator(".relation-person-copy .relation-person-attestation-count");
-    assert.equal(await consultPartnerCounter.innerText(), "1 attestation", "compteur de mariage au format commun");
+    assert.equal(await consultPartnerCounter.innerText(), "1 justificatif", "compteur de mariage au format commun");
     assert.equal(await consultPartnerCounter.evaluate(element => element.tagName), "SPAN", "compteur strictement informatif");
     const counterStyle = await consultPartnerCounter.evaluate(element => {
       const style = getComputedStyle(element);
@@ -2825,7 +2939,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const consultChildCard = page.locator('#personPageFamily [data-family-card="child:person-page-family"]');
     const consultChildToggle = consultChildCard.locator("[data-family-card-toggle]");
     const consultChildCounter = consultChildCard.locator(".relation-person-copy .relation-person-attestation-count");
-    assert.equal(await consultChildCounter.innerText(), "2 attestations", "compteur de naissance sans précision du type");
+    assert.equal(await consultChildCounter.innerText(), "2 justificatifs", "compteur de naissance sans précision du type");
     assert.equal(await consultChildCounter.evaluate(element => element.tagName), "SPAN", "compteur enfant non cliquable");
     assert.equal(await consultChildCounter.locator(".ui-icon use").getAttribute("href"), "#icon-document", "icône document devant le compteur enfant");
     assert.equal(await consultChildCard.locator(".family-card-panel").isHidden(), true, "panneau enfant replié par défaut");
@@ -3065,7 +3179,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       const svg = document.querySelector('#relationsList [data-family-card="child:person-page-family"] [data-family-card-toggle] svg');
       return svg && getComputedStyle(svg).transform.includes("-1");
     });
-    assert.equal(await modChildCard.locator(".family-card-aside .relation-person-attestation-count").innerText(), "2 attestations", "compteur dans l’en-tête en modification");
+    assert.equal(await modChildCard.locator(".family-card-aside .relation-person-attestation-count").innerText(), "2 justificatifs", "compteur dans l’en-tête en modification");
     const modChildPanel = modChildCard.locator(".family-card-panel");
     assert.equal(await modChildPanel.locator('[data-edit-family="person-page-family"]').innerText(), "Modifier", "Modifier enfant dans le panneau");
     const childDesktopModifierStyle = await modChildPanel.locator('[data-edit-family="person-page-family"]').evaluate(button => {
@@ -3314,7 +3428,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       assert.ok(longCard.columns[1] >= 43 && longCard.columns[1] <= 45, `${width}px : colonne chevron réservée à 44 px (${longCard.columns[1]}px)`);
       assert.ok(Math.abs(longCard.titleLeft - longCard.counterLeft) <= 1, `${width}px : compteur sur l’axe du titre`);
       assert.ok(longCard.counterTop >= longCard.titleBottom, `${width}px : compteur sous le titre`);
-      assert.equal(longCard.counterText, "2 attestations", `${width}px : format du compteur conservé`);
+      assert.equal(longCard.counterText, "2 justificatifs", `${width}px : format du compteur conservé`);
       assert.equal(longCard.counterTag, "SPAN", `${width}px : compteur non cliquable`);
       assert.equal(longCard.counterDecoration, "none", `${width}px : compteur sans soulignement`);
       assert.ok(longCard.chevron && longCard.chevron.width === 44, `${width}px : chevron tactile 44 px`);
@@ -3342,7 +3456,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       assert.ok(staticCard.titleText.length < longCard.titleText.length, `${width}px : titre court plus court que le titre long`);
       assert.equal(staticCard.chevron, null, `${width}px : aucun chevron sans contenu dépliable`);
       assert.ok(staticCard.columns[1] <= 1, `${width}px : aucune colonne réservée au chevron absent (${staticCard.columns[1]}px)`);
-      assert.equal(staticCard.counterText, "0 attestation", `${width}px : compteur zéro conservé`);
+      assert.equal(staticCard.counterText, "0 justificatif", `${width}px : compteur zéro conservé`);
       assert.ok(Math.abs(staticCard.titleLeft - staticCard.counterLeft) <= 1, `${width}px : compteur zéro sur l’axe du titre`);
     }
     await page.setViewportSize({ width: 1280, height: 850 });
@@ -3369,15 +3483,19 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
   });
   await context.route("**/*", async route => {
     const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/genealogyBusinessCommand")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { ok: true } }) });
+    }
     if (new URL(url).pathname.endsWith("/js/app.js")) {
       const response = await route.fetch();
       let source = await response.text();
+      source = source.replace('payload => callGenealogyBusiness(payload)', 'payload => { window.__businessCommandWrites = (window.__businessCommandWrites || 0) + 1; return callGenealogyBusiness(payload); }');
       const update = 'await updateDoc(doc(db, "people", id), data);';
       assert.ok(source.includes(update), "sauvegarde personne interceptable sans Firestore distant");
       source = source.split(update).join("await window.__personPageTest.update(id, data);");
       return route.fulfill({
         response,
-        body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}\nwindow.__personPageWebkitHarness = { openEdit() { const item = people.find(value => value.id === "person-page-a"); item.birthDateInfo = { type: "exact", value: "1904-08-25" }; item.deathDateInfo = { type: "exact", value: "1931-07-28" }; people = people.map(value => value.id === item.id ? item : value); window.__personPageWebkitFixture = { ...item }; $("authScreen").hidden = true; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, savedDates() { const data = window.__personPageUpdates.at(-1) || {}; return { birth: data.birthDateInfo || null, death: data.deathDateInfo || null }; }, reopenSaved() { const data = window.__personPageUpdates.at(-1) || {}; const item = { ...window.__personPageWebkitFixture, ...data }; window.__personPageWebkitFixture = item; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, journeyLists() { const item = activePersonPageItem || {}; return { residences: item.residences || [], professions: item.professions || [], lifeEvents: item.lifeEvents || [] }; }, writeCount() { return (window.__personPageUpdates || []).length; }, addLegacyEvent() { const item = activePersonPageItem; const event = { id: "webkit-legacy-event", kind: "studies", label: "Études historiques", dateInfo: { type: "before", value: "1912-05-01" }, attestations: [] }; item.lifeEvents = [...(item.lifeEvents || []), event]; people = people.map(value => value.id === item.id ? item : value); renderJourneySection({ preserveForm: false }); } };`
+        body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}\nwindow.__personPageWebkitHarness = { openEdit() { const item = people.find(value => value.id === "person-page-a"); item.birthDateInfo = { type: "exact", value: "1904-08-25" }; item.deathDateInfo = { type: "exact", value: "1931-07-28" }; people = people.map(value => value.id === item.id ? item : value); window.__personPageWebkitFixture = { ...item }; $("authScreen").hidden = true; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, savedDates() { const data = window.__personPageUpdates.at(-1) || {}; return { birth: data.birthDateInfo || null, death: data.deathDateInfo || null }; }, reopenSaved() { const data = window.__personPageUpdates.at(-1) || {}; const item = { ...window.__personPageWebkitFixture, ...data }; window.__personPageWebkitFixture = item; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, journeyLists() { const item = activePersonPageItem || {}; return { residences: item.residences || [], professions: item.professions || [], lifeEvents: item.lifeEvents || [] }; }, writeCount() { return (window.__personPageUpdates || []).length + (window.__businessCommandWrites || 0); }, addLegacyEvent() { const item = activePersonPageItem; const event = { id: "webkit-legacy-event", kind: "studies", label: "Études historiques", dateInfo: { type: "before", value: "1912-05-01" }, attestations: [] }; item.lifeEvents = [...(item.lifeEvents || []), event]; people = people.map(value => value.id === item.id ? item : value); renderJourneySection({ preserveForm: false }); } };`
       });
     }
     if (new URL(url).pathname.endsWith("/js/firebase-environment.js")) {
@@ -3689,7 +3807,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.deepEqual(timelineTitles, ["Naissance", "Mariage", "Baptême d’Ada", "Décès"], "événement inséré selon sa date entre les jalons connus");
     assert.equal(await page.locator(`#personPageTimeline [data-life-event="${detailedTimelineId}"] .timeline-date`).innerText(), "1908", "la frise reflète la date modifiée");
     assert.equal(await page.locator("#personPageTimeline .timeline-attestation-indicator").count(), 1, "indicateur d’attestation affiché");
-    assert.match(await page.locator("#personPageTimeline .timeline-attestation-indicator").innerText(), /2 attestations/, "nombre d’attestations réel");
+    assert.match(await page.locator("#personPageTimeline .timeline-attestation-indicator").innerText(), /2 justificatifs/, "nombre d’attestations réel");
     const webkitIndicatorAxis = await page.evaluate(() => {
       const indicator = document.querySelector("#personPageTimeline .timeline-attestation-indicator");
       if (!indicator) return null;
@@ -3769,7 +3887,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       assert.equal(mobileDetailed.expanded, "true", `${width}px : accordéon ouvert annoncé`);
       assert.ok(mobileDetailed.contentId && mobileDetailed.labelledBy === detailedButtonId, `${width}px : contenu associé au déclencheur`);
       assert.equal(mobileDetailed.attestations, 2, `${width}px : attestations affichées`);
-      assert.equal(mobileDetailed.attestationHeading, "Attestations", `${width}px : titre au pluriel`);
+      assert.equal(mobileDetailed.attestationHeading, "Justificatifs", `${width}px : titre au pluriel`);
       assert.equal(mobileDetailed.documentLinks, 1, `${width}px : document accessible`);
       assert.ok(mobileDetailed.chevronTransform.startsWith("matrix(-1"), `${width}px : chevron bas vers haut à l’ouverture`);
       assert.equal(mobileDetailed.iconBg, "rgba(0, 0, 0, 0)", `${width}px : icône sans carré plein`);
@@ -3840,7 +3958,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.equal(desktopMetrics.attestations, 2, "attestations affichées dans le panneau");
     assert.equal(desktopMetrics.documentLinks, 1, "document accessible depuis le panneau");
     assert.equal(desktopMetrics.primaryFactsDisplay, "flex", "date et lieu sur une ligne souple");
-    assert.equal(desktopMetrics.attestationHeading, "Attestations", "titre au pluriel pour deux attestations");
+    assert.equal(desktopMetrics.attestationHeading, "Justificatifs", "titre au pluriel pour deux attestations");
     assert.ok(desktopMetrics.icon, "1280px : icône de l’événement de vie présente");
     assert.equal(desktopMetrics.icon.bg, "rgba(0, 0, 0, 0)", "1280px : icône sans carré plein");
     assert.equal(desktopMetrics.icon.color, "rgb(70, 98, 122)", "1280px : icône en bleu source");
@@ -3864,6 +3982,14 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     await page.locator('#personPageEditHost [data-journey-edit^="event:"]').evaluate(button => {
       button.closest(".life-entry-card").scrollIntoView({ block: "start", behavior: "instant" });
     });
+    /* Le défilement « instant » peut être appliqué après la mesure sur WebKit :
+       on attend la position visée avant de mesurer (l'assertion reste inchangée). */
+    await page.waitForFunction(() => {
+      const card = document.querySelector('#personPageEditHost [data-journey-edit^="event:"]')?.closest(".life-entry-card");
+      if (!card) return false;
+      const offset = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--person-page-anchor-offset")) || 0;
+      return card.getBoundingClientRect().top < offset;
+    }, undefined, { timeout: 3000 }).catch(() => {});
     const beforeFormOpen = await page.evaluate(() => {
       const card = document.querySelector('#personPageEditHost [data-journey-edit^="event:"]').closest(".life-entry-card");
       const offset = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--person-page-anchor-offset")) || 0;
@@ -3895,6 +4021,35 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.equal(journeyLists.lifeEvents.length, 1, "masquer de la frise ne supprime pas l'élément détaillé");
     assert.equal(journeyLists.lifeEvents[0].attestations.length, 2, "masquer de la frise conserve ses attestations");
 
+    /* Arbitrage validé : une entrée de parcours portant des attestations n'est pas
+       supprimée au prix d'une perte documentaire — protection identique aux
+       scénarios résidence et profession de ce fichier. */
+    const blockedDeleteIndex = webkitDialogs.length;
+    const writesBeforeBlockedDelete = await page.evaluate(() => window.__personPageWebkitHarness.writeCount());
+    await page.locator('#personPageEditHost [data-journey-delete^="event:"]').evaluate(button => button.click());
+    await page.waitForFunction(() => document.getElementById("toastMessage")?.textContent.includes("Suppression bloquée"));
+    assert.equal(webkitDialogs.length, blockedDeleteIndex, "aucune confirmation destructive ne s'ouvre pour une entrée porteuse d'attestations");
+    assert.match(await page.locator("#toastMessage").innerText(), /contient des attestations qui ne peuvent pas encore être conservées séparément/, "le refus est expliqué à l'utilisateur");
+    journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
+    assert.equal(journeyLists.lifeEvents.length, 1, "l'événement à attestations est conservé après le refus");
+    assert.equal(journeyLists.lifeEvents[0].attestations.length, 2, "les deux attestations de l'événement sont conservées après le refus");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), writesBeforeBlockedDelete, "le refus n'émet aucune écriture");
+    assert.equal(await page.locator('#personPageEditHost [data-journey-delete^="event:"]').count(), 1, "le bouton de suppression reste proposé après le refus");
+
+    /* Opérations légitimes toujours disponibles : retrait individuel des
+       attestations (avec sa propre confirmation), puis suppression de l'entrée
+       une fois vidée de ses attestations. */
+    for (let remaining = 2; remaining >= 1; remaining--) {
+      const attestationDeleteIndex = webkitDialogs.length;
+      await page.locator(`#personPageDetailedJourney [data-journey-attestation-delete^="event:${detailedEntryId}"]`).first().click();
+      for (let attempt = 0; attempt < 60 && webkitDialogs.length === attestationDeleteIndex; attempt++) await page.waitForTimeout(50);
+      assert.match(webkitDialogs[attestationDeleteIndex] || "", /Supprimer ce justificatif/, `confirmation de retrait de l'attestation restante (${remaining})`);
+      await page.waitForFunction(expected => window.__personPageWebkitHarness.journeyLists().lifeEvents[0]?.attestations.length === expected, remaining - 1);
+    }
+    journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
+    assert.equal(journeyLists.lifeEvents[0].attestations.length, 0, "les attestations de l'événement restent retirables une à une");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), writesBeforeBlockedDelete + 2, "chaque retrait d'attestation reste une écriture distincte");
+
     const deleteEventIndex = webkitDialogs.length;
     await page.locator('#personPageEditHost [data-journey-delete^="event:"]').evaluate(button => button.click());
     await page.waitForFunction(() => window.__personPageWebkitHarness.journeyLists().lifeEvents.length === 0);
@@ -3907,7 +4062,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       const textOf = title => groups.find(group => group.querySelector("h4")?.textContent === title)?.innerText || "";
       return { partners: textOf("Partenaires et unions"), children: textOf("Enfants") };
     });
-    assert.match(webkitFamilyCounters.children, /2 attestations/, "compteur de naissance de l’enfant visible en mobile");
+    assert.match(webkitFamilyCounters.children, /2 justificatifs/, "compteur de naissance de l’enfant visible en mobile");
 
     await page.evaluate(() => document.querySelector('[data-person-page-section="family"]').click());
     const webkitChildCard = page.locator('#personPageFamily [data-family-card="child:person-page-family"]');
@@ -3947,7 +4102,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.ok(webkitMilitaryIcon.width >= 16 && webkitMilitaryIcon.width <= 18, `bouclier à 18 px en mobile (${webkitMilitaryIcon.width}px)`);
     assert.equal(webkitMilitaryIcon.color, "rgb(70, 98, 122)", "bouclier bleu source en mobile");
     assert.equal(webkitMilitaryIcon.bg, "rgba(0, 0, 0, 0)", "bouclier sans fond en mobile");
-    assert.equal(await page.locator('#personPageFamily [data-family-card="partner:person-page-family"] .relation-person-attestation-count').innerText(), "0 attestation", "compteur zéro affiché sans document en mobile");
+    assert.equal(await page.locator('#personPageFamily [data-family-card="partner:person-page-family"] .relation-person-attestation-count').innerText(), "0 justificatif", "compteur zéro affiché sans document en mobile");
 
     await page.locator("#personPageEditBtn").evaluate(button => button.click());
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
@@ -3960,6 +4115,70 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     await tap('#personJourneyEntryDialog [data-journey-save="event"]');
     await page.waitForFunction(() => window.__personPageWebkitHarness.journeyLists().lifeEvents.some(event => event.id === "webkit-legacy-event" && event.kind === "studies" && event.dateInfo?.type === "before" && event.dateInfo?.value === "1912-05-01"));
 
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+/* ── GF08 : regroupement affirmation + justificatif sur liens explicites ─── */
+test("GF08 : le regroupement s’appuie sur assertionId et ne perd aucune connaissance", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/genealogyBusinessCommand")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { ok: true } }) });
+    }
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      const source = await response.text();
+      return route.fulfill({ response, body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}` });
+    }
+    return isAllowedRequest(url, server.baseURL) || url.includes("gstatic.com")
+      ? route.continue().catch(() => {})
+      : route.abort("blockedbyclient").catch(() => {});
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__personPageTest === "object");
+    await seedAfterAuthSettles(page);
+    await page.waitForFunction(() => {
+      const entry = document.querySelector('#directoryList [data-directory-person="person-page-a"]');
+      return Boolean(entry) && entry.getBoundingClientRect().height > 0;
+    });
+    await page.locator('#directoryList [data-directory-person="person-page-a"]').click();
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden, { timeout: 10000 });
+    const seeding = await page.evaluate(() => window.__personPageTest.seedGrouping());
+    const debug = await page.evaluate(() => window.__personPageTest.debugGrouping());
+    assert.deepEqual(seeding, { proofs: 2, assertions: 2, research: true },
+      `état injecté avant la relecture (${JSON.stringify(seeding)}) — ${JSON.stringify(debug)}`);
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
+    await page.waitForTimeout(300);
+    const html = await page.locator("#personPageContent").evaluate(element => element.innerHTML);
+    const text = await page.locator("#personPageContent").innerText();
+
+    /* Le justificatif lié reste consultable : aucune connaissance perdue. */
+    const research = text.split("Recherches")[1] || "section absente";
+    assert.ok(text.includes("maçon"),
+      `le justificatif couvrant reste listé dans Recherches — section : ${research.replace(/\s+/g, " ").slice(0, 500)}`);
+    /* L'affirmation entièrement représentée par ce justificatif n'est pas
+       présentée une seconde fois — seule la relation explicite a servi. */
+    const muratoreAt = text.indexOf("muratore");
+    assert.equal(muratoreAt, -1,
+      `l’affirmation couverte n’est pas dupliquée — contexte : ${text.slice(Math.max(0, muratoreAt - 300), muratoreAt + 150).replace(/\s+/g, " ")}`);
+    /* L'affirmation sans lien explicite reste affichée. */
+    assert.ok(text.includes("cultivateur"), "l’affirmation sans justificatif couvrant reste visible");
+    assert.ok(html.includes("gf08-proof-covering") || text.includes("Profession"),
+      "les objets métier restent exposés par leurs relations");
+    assert.deepEqual(errors, [], `erreurs de page : ${errors.join(" | ")}`);
   } finally {
     await context.close();
     await browser.close();

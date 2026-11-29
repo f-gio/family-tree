@@ -6,7 +6,7 @@ import { buildRecetteOnlyEnvironment } from "../scripts/build-recette-environmen
 test("le résolveur de l'artefact Recette exclut Production, les émulateurs et les adresses LAN", async () => {
   const source = await readFile(new URL("../js/firebase-environment.js", import.meta.url), "utf8");
   const recipeSource = buildRecetteOnlyEnvironment(source);
-  for (const forbidden of ["family-tree-c2fe2", "family-tree-c2fe2.firebaseapp.com", "lanostrastoria.web.app", "1096091899254", "1:1096091899254:", "family-tree-emulator-test", "local-emulator-only", "192.168.1.14", "127.0.0.1", "9099", "8080"]) {
+  for (const forbidden of ["family-tree-c2fe2", "family-tree-c2fe2.firebaseapp.com", "lanostrastoria.web.app", "1096091899254", "1:1096091899254:", "family-tree-emulator-test", "demo-b3b-local", "local-emulator-only", "192.168.1.14", "127.0.0.1", "9099", "8080"]) {
     assert.ok(!recipeSource.includes(forbidden), `référence d'environnement non Recette exclue : ${forbidden}`);
   }
   assert.ok(recipeSource.includes('projectId: "la-nostra-storia-recette"'));
@@ -40,18 +40,13 @@ test("le transform accepte aussi un clone propre dépourvu des réglages locaux"
   // valeur configurée localement.
   const clean = source
     .replace(/\/\*(?:[^*]|\*(?!\/))*\*\/\nconst localEmulatorHost = "[^"]*";[^\n]*\n\n/, "")
-    .replace(`  if (environment === "local") {
-    result.emulators = Object.freeze({
-      auth: Object.freeze({ host: localEmulatorHost, port: 9099 }),
-      firestore: Object.freeze({ host: localEmulatorHost, port: 8080 })
-    });
-  }
-`, `  if (environment === "local") {
-    result.emulators = Object.freeze({
-      auth: Object.freeze({ host: "127.0.0.1", port: 9099 }),
-      firestore: Object.freeze({ host: "127.0.0.1", port: 8080 })
-    });
-  }
+    .replace('      functions: Object.freeze({ host: localEmulatorHost, port: 5001 })\n', "")
+    .replace(/  if \(environment === "local"\) \{\n    result\.emulators = Object\.freeze\(\{\n[\s\S]*?\n    \}\);\n  \}\n/, `  if (environment === "local") {
+     result.emulators = Object.freeze({
+       auth: Object.freeze({ host: "127.0.0.1", port: 9099 }),
+       firestore: Object.freeze({ host: "127.0.0.1", port: 8080 })
+     });
+   }
 `)
     .replace(/\/\* IP privées RFC1918[\s\S]*?export function resolveFirebaseEnvironment/, "export function resolveFirebaseEnvironment")
     .replace(/ {2}if \(isPrivateIpv4Hostname\(hostname\)\) \{[\s\S]*? {2}return denied\("unrecognized-hostname"\);/, '  return denied("unrecognized-hostname");');
@@ -62,7 +57,7 @@ test("le transform accepte aussi un clone propre dépourvu des réglages locaux"
   assert.equal(clean.includes('auth: Object.freeze({ host: "127.0.0.1", port: 9099 })'), true, "branche d’émulateurs historique présente");
 
   const recipeSource = buildRecetteOnlyEnvironment(clean);
-  for (const forbidden of ["family-tree-c2fe2", "family-tree-c2fe2.firebaseapp.com", "family-tree-emulator-test", "local-emulator-only", "192.168.1.14", "127.0.0.1", "9099", "8080", "isPrivateIpv4Hostname", "localEmulatorHost"]) {
+  for (const forbidden of ["family-tree-c2fe2", "family-tree-c2fe2.firebaseapp.com", "family-tree-emulator-test", "demo-b3b-local", "local-emulator-only", "192.168.1.14", "127.0.0.1", "9099", "8080", "isPrivateIpv4Hostname", "localEmulatorHost"]) {
     assert.ok(!recipeSource.includes(forbidden), `référence non Recette subsistant depuis un clone propre : ${forbidden}`);
   }
   assert.ok(recipeSource.includes('projectId: "la-nostra-storia-recette"'));

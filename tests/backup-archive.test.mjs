@@ -40,6 +40,10 @@ function completeCollections() {
       genealogyProofRevisions: [{ id: "proof-rev-1", objectId: "proof-1", previousRevisionId: null, data: { technicalStatus: "active" } }],
       factConclusions: [{ id: "conclusion-1", factId: "fact-1", revisionId: "conclusion-rev-1" }],
       conclusionRevisions: [{ id: "conclusion-rev-1", objectId: "conclusion-1", previousRevisionId: null, examinedProofIds: ["proof-1"], data: { retainedValue: null } }],
+      genealogyAssertions: [],
+      genealogyAssertionRevisions: [],
+      genealogyFacts: [],
+      genealogyFactRevisions: [],
       genealogyProposals: [{ id: "proposal-1", authorUid: "uid-history", status: "accepted", resolvedBy: "uid-admin" }],
       genealogyEvents: [{ id: "event-1", actorUid: "uid-former-contributor" }],
       genealogyNotifications: [{ id: "notif-1", recipientUid: "uid-absent" }]
@@ -52,7 +56,7 @@ function completeCollections() {
   };
 }
 
-test("v5 décrit inventaire, IDs, binaires distincts, SHA-256 et auteurs sans droits", async () => {
+test("v6 décrit inventaire, IDs, binaires distincts, SHA-256 et auteurs sans droits", async () => {
   const input = completeCollections();
   const result = await createBackupArchiveManifest({ ...input, capture: { consistent: true, strategy: "test-coherent" }, cryptoProvider: webcrypto });
   const { manifest, entries } = result;
@@ -78,6 +82,36 @@ test("une capture multi-collection non atomique ou une ressource absente ne se d
   assert.equal(result.manifest.missingResources.length, 1);
   assert.ok(result.manifest.completeness.warnings.some(item => item.code === "SNAPSHOT_NOT_ATOMIC"));
   assert.equal((await verifyBackupArchive(result.manifest, result.entries, { cryptoProvider: webcrypto, requireComplete: true })).valid, false);
+});
+
+test("une référence historique d'original vers un WebP reste liée sans le déclarer original", async () => {
+  const stored = bytes([7, 6, 5]);
+  const resourceRef = "legacy-document:legacy-doc";
+  const archive = await createBackupArchiveManifest({
+    collections: {
+      documents: [{
+        id: "legacy-doc",
+        pages: [{ id: "page-1", photographs: [{
+          id: "photo-1",
+          original: { resourceRef, sizeBytes: 12, sha256: await hash(stored), originalFileName: "acte.jpg" },
+          preview: null
+        }] }]
+      }]
+    },
+    assets: [{
+      documentId: "legacy-doc", pageId: "page-1", photographId: "photo-1",
+      rendition: "legacy-optimized", assetId: "legacy-doc", resourceRef,
+      sizeBytes: stored.byteLength, sha256: await hash(stored), mimeType: "image/webp"
+    }],
+    assetBytes: new Map([[resourceRef, stored]]),
+    capture: { consistent: true },
+    cryptoProvider: webcrypto
+  });
+  const verified = await verifyBackupArchive(archive.manifest, archive.entries, { cryptoProvider: webcrypto });
+  assert.equal(archive.manifest.assets[0].isOriginal, false);
+  assert.equal(archive.manifest.assets[0].sizeBytes, stored.byteLength);
+  assert.equal(verified.valid, true);
+  assert.ok(verified.warnings.some(warning => warning.code === "LEGACY_ORIGINAL_OPTIMIZED"));
 });
 
 test("les marqueurs de collections détectent une écriture concurrente pendant la capture", () => {
@@ -136,6 +170,105 @@ test("les révisions cassées et les références conclusion-preuve invalide son
   assert.equal(result.manifest.completeness.status, "partial");
 });
 
+test("v6 archive les faits autonomes, leurs révisions et leurs liens", async () => {
+  const input = completeCollections();
+  const factData = {
+    schemaVersion: 1, factType: "profession", label: "cultivateur",
+    dateInfo: { type: "between", from: 1900, to: 1920 }, place: null, attributes: {}
+  };
+  input.collections.genealogyFacts = [{
+    id: "fact-1", subjectKind: "person", subjectId: "person-1", factType: "profession",
+    revisionId: "fact-rev-1", version: 1, schemaVersion: 1, state: "active", eventId: "event-fact-1",
+    legacyOrigin: {
+      kind: "people.professions", personId: "person-1", entryId: "profession-1",
+      entryIndex: 0, entryFingerprint: "{\"id\":\"profession-1\",\"label\":\"cultivateur\"}"
+    }
+  }];
+  input.collections.genealogyFactRevisions = [{
+    id: "fact-rev-1", objectId: "fact-1", revisionNumber: 1, schemaVersion: 1,
+    previousRevisionId: null, data: factData, eventId: "event-fact-1"
+  }];
+  input.collections.genealogyEvents.push({
+    id: "event-fact-1", eventType: "fact.created", objectType: "fact", objectId: "fact-1",
+    newVersionId: "fact-rev-1", previousVersionId: null
+  });
+  input.collections.genealogyProofs[0].factRevisionId = "fact-rev-1";
+  input.collections.genealogyProofRevisions[0].data = { technicalStatus: "active", factRevisionId: "fact-rev-1" };
+  input.collections.factConclusions[0].factId = "fact-1";
+  input.collections.conclusionRevisions[0].data = {
+    factId: "fact-1", factRevisionId: "fact-rev-1", retainedValue: "cultivateur",
+    examinedProofRevisions: [{ proofId: "proof-1", revisionId: "proof-rev-1" }]
+  };
+  const { manifest, entries } = await createBackupArchiveManifest({
+    ...input, capture: { consistent: true }, cryptoProvider: webcrypto
+  });
+  assert.equal(manifest.completeness.status, "complete");
+  assert.equal(manifest.collections.genealogyFacts[0].legacyOrigin.entryId, "profession-1");
+  assert.equal((await verifyBackupArchive(manifest, entries, { cryptoProvider: webcrypto, requireComplete: true })).valid, true);
+
+  const orphanRevision = structuredClone(manifest.collections);
+  delete orphanRevision.genealogyFactRevisions;
+  assert.ok((await verifyBackupArchive({ ...manifest, collections: orphanRevision }, entries, { cryptoProvider: webcrypto })).errors
+    .some(error => error.code === "REVISION_MISSING" && error.objectId === "fact-1"));
+
+  const wrongSubject = structuredClone(manifest.collections);
+  wrongSubject.genealogyFacts[0].legacyOrigin.personId = "person-autre";
+  assert.ok((await verifyBackupArchive({ ...manifest, collections: wrongSubject }, entries, { cryptoProvider: webcrypto })).errors
+    .some(error => error.code === "LEGACY_ORIGIN_MISMATCH"));
+
+  const brokenProof = structuredClone(manifest.collections);
+  brokenProof.genealogyProofs[0].factRevisionId = "fact-rev-absente";
+  assert.ok((await verifyBackupArchive({ ...manifest, collections: brokenProof }, entries, { cryptoProvider: webcrypto })).errors
+    .some(error => error.code === "REVISION_MISSING" && error.objectId === "proof-1"));
+});
+
+test("v6 archive les affirmations, leur historique, leurs sujets et leur événement", async () => {
+  const input = completeCollections();
+  const data = {
+    schemaVersion: 1, documentId: "doc-1", sourceId: "source-1", kind: "occupation",
+    literalValue: "bracciante", normalizedValue: null, translation: null, interpretation: null,
+    subjects: [{ personId: "person-1", role: "subject" }], subjectPersonIds: ["person-1"],
+    references: [{ documentId: "doc-1", pageId: "page-1", passageId: null, photographId: null, zone: null, transcriptionRevisionId: null, citation: "", referenceUncertainty: "certain" }],
+    eventDateInfo: null, referenceDateInfo: null, actDateInfo: null,
+    collectionDateInfo: null, attestedPeriod: null,
+    readingUncertainty: "certain", identificationUncertainty: "certain",
+    interpretationUncertainty: "certain", comments: ""
+  };
+  input.collections.genealogyAssertions = [{
+    id: "assertion-1", documentId: "doc-1", sourceId: "source-1",
+    subjectPersonIds: ["person-1"], revisionId: "assertion-rev-1",
+    version: 1, eventId: "assertion-event-1"
+  }];
+  input.collections.genealogyAssertionRevisions = [{
+    id: "assertion-rev-1", objectId: "assertion-1", revisionNumber: 1,
+    schemaVersion: 1, previousRevisionId: null, data, eventId: "assertion-event-1"
+  }];
+  input.collections.genealogyEvents.push({
+    id: "assertion-event-1", eventType: "assertion.created", objectType: "assertion",
+    objectId: "assertion-1", newVersionId: "assertion-rev-1", previousVersionId: null
+  });
+  const archive = await createBackupArchiveManifest({ ...input, capture: { consistent: true }, cryptoProvider: webcrypto });
+  assert.equal(archive.manifest.version, 6);
+  assert.equal(archive.manifest.collections.genealogyAssertions[0].revisionId, "assertion-rev-1");
+  assert.equal(archive.manifest.completeness.status, "complete");
+  const corrupt = structuredClone(archive.manifest);
+  corrupt.collections.genealogyAssertions[0].subjectPersonIds = [];
+  const verified = await verifyBackupArchive(corrupt, archive.entries, { cryptoProvider: webcrypto });
+  assert.ok(verified.errors.some(error => error.code === "ASSERTION_SUBJECT_INDEX_MISMATCH"));
+});
+
+test("le lecteur v6 conserve la compatibilité du manifeste v5 sans le déclarer enrichi", () => {
+  const oldV5 = {
+    format: BACKUP_FORMAT, version: 5, archiveSchemaVersion: 5,
+    people: [], families: [],
+    collections: { people: [], families: [], documents: [] },
+    inventory: {}, assets: [], completeness: { status: "partial", warnings: [] }
+  };
+  const parsed = parseBackupArchiveManifestText(JSON.stringify(oldV5));
+  assert.equal(parsed.version, 5);
+  assert.equal(parsed.collections.genealogyAssertions, undefined);
+});
+
 test("une boucle de révisions est une incohérence explicite", async () => {
   const input = completeCollections();
   input.collections.sourceRevisions.push({ id: "source-rev-2", objectId: "source-1", previousRevisionId: "source-rev-1", data: {} });
@@ -190,7 +323,7 @@ test("le plan de restauration est en lecture seule, exige une politique et ne re
   assert.ok(keepPlan.warnings.some(warning => warning.code === "HISTORICAL_AUTHORS_NOT_ACTIVE"));
 });
 
-test("l'adaptateur JSZip reçoit uniquement les octets et le manifeste v5", async () => {
+test("l'adaptateur JSZip reçoit uniquement les octets et le manifeste v6", async () => {
   const input = completeCollections();
   const archive = await createBackupArchiveManifest({ ...input, capture: { consistent: true }, cryptoProvider: webcrypto });
   const files = new Map();
@@ -198,7 +331,7 @@ test("l'adaptateur JSZip reçoit uniquement les octets et le manifeste v5", asyn
   addBackupEntriesToZip(zip, archive);
   assert.ok(files.has(BACKUP_MANIFEST_PATH));
   assert.ok(files.has(archive.manifest.assets[0].archivePath));
-  assert.equal(JSON.parse(files.get(BACKUP_MANIFEST_PATH)).version, 5);
+  assert.equal(JSON.parse(files.get(BACKUP_MANIFEST_PATH)).version, 6);
 });
 
 test("l'assembleur ZIP utilise JSZip injecté et le lecteur vérifie son contenu", async () => {
@@ -220,7 +353,7 @@ test("l'assembleur ZIP utilise JSZip injecté et le lecteur vérifie son contenu
   const zip = new FakeZip();
   addBackupEntriesToZip(zip, archive);
   const read = await readBackupZip(zip, { cryptoProvider: webcrypto });
-  assert.equal(read.manifest.version, 5);
+  assert.equal(read.manifest.version, 6);
   assert.equal(read.integrity.valid, true);
   assert.equal(read.entries.size, 2);
 });

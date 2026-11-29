@@ -1,0 +1,518 @@
+import { HttpsError } from "firebase-functions/v2/https";
+
+const ID = value => typeof value === "string" && value.trim().length > 0
+  && value.length <= 128 && !value.includes("/");
+const object = value => value && typeof value === "object" && !Array.isArray(value);
+
+function invalid(message) { throw new HttpsError("invalid-argument", message); }
+function precondition(message) { throw new HttpsError("failed-precondition", message); }
+function ref(db, collection, id) {
+  if (!ID(id)) invalid(`Identifiant invalide pour ${collection}.`);
+  return db.doc(`${collection}/${id}`);
+}
+function exactKeys(value, allowed, label) {
+  if (!object(value) || Object.keys(value).some(key => !allowed.includes(key))) {
+    invalid(`${label} contient des champs inattendus.`);
+  }
+}
+function validateReason(reason) {
+  if (typeof reason !== "string" || !reason.trim() || reason.length > 2000) invalid("Un motif valide est requis.");
+  return reason.trim();
+}
+function timestamp() { return new Date(); }
+function eventData({ eventId, eventType, objectType, objectId, actorUid, previousVersionId = null, newVersionId, reason }) {
+  return {
+    eventType, objectType, objectId, actorUid, previousVersionId, newVersionId,
+    reason, createdAt: timestamp()
+  };
+}
+
+export async function requireBusinessAdministrator(db, auth) {
+  if (!auth?.uid) throw new HttpsError("unauthenticated", "Connectez-vous pour cette opération.");
+  const [user, access] = await Promise.all([
+    db.doc(`users/${auth.uid}`).get(), db.doc("settings/access").get()
+  ]);
+  const approvedAdmin = user.exists && user.data().status === "approved" && user.data().role === "admin";
+  const primaryAdmin = access.exists && access.data().primaryAdminUid === auth.uid;
+  if (!approvedAdmin && !primaryAdmin) {
+    throw new HttpsError("permission-denied", "Un compte administrateur approuvé est requis.");
+  }
+  return auth.uid;
+}
+
+function validateAssertion(data) {
+  exactKeys(data, [
+    "schemaVersion", "documentId", "sourceId", "kind", "infoLabel", "literalValue", "normalizedValue",
+    "translation", "interpretation", "subjects", "subjectPersonIds", "references",
+    "eventDateInfo", "referenceDateInfo", "actDateInfo", "collectionDateInfo",
+    "attestedPeriod", "readingUncertainty", "identificationUncertainty",
+    "interpretationUncertainty", "comments"
+  ], "L’affirmation");
+  if (!ID(data.documentId) || (data.sourceId !== null && data.sourceId !== undefined && !ID(data.sourceId))) invalid("Document ou source invalide.");
+  const kinds = ["person-name", "date", "place", "occupation", "event", "relationship", "administrative-reference", "free-text"];
+  const uncertainties = ["certain", "uncertain", "unknown", "partial", "illegible"];
+  const roles = ["subject", "parent", "child", "partner", "witness", "informant", "official", "mentioned", "other"];
+  if (!kinds.includes(data.kind) || !Array.isArray(data.subjects) || data.subjects.length > 20
+    || !Array.isArray(data.references) || data.references.length > 20) invalid("Structure de l’affirmation invalide.");
+  const seen = new Set(), subjects = [];
+  for (const subject of data.subjects) {
+    exactKeys(subject, ["personId", "role", "identification", "label", "identificationUncertainty"], "Un sujet");
+    const personId = subject.personId ?? null;
+    if (personId !== null && !ID(personId)) invalid("Identifiant de sujet invalide.");
+    if (personId && seen.has(personId)) invalid("Une personne ne peut apparaître deux fois dans les sujets.");
+    if (personId) seen.add(personId);
+    const role = subject.role ?? "subject";
+    const identification = subject.identification ?? (personId ? "identified" : "unidentified");
+    const identificationUncertainty = subject.identificationUncertainty ?? "certain";
+    if (!roles.includes(role) || !["identified", "unidentified", "uncertain"].includes(identification)
+      || !uncertainties.includes(identificationUncertainty) || (personId && identification === "unidentified")) {
+      invalid("Rôle ou identification de sujet invalide.");
+    }
+    if (typeof (subject.label ?? "") !== "string" || (subject.label ?? "").length > 500) invalid("Libellé de sujet invalide.");
+    subjects.push({ personId, role, identification, label: subject.label ?? "", identificationUncertainty });
+  }
+  const subjectPersonIds = [...new Set(subjects.map(subject => subject.personId).filter(Boolean))].sort();
+  const references = data.references.map(reference => {
+    exactKeys(reference, ["documentId", "pageId", "passageId", "photographId", "zone", "transcriptionRevisionId", "citation", "referenceUncertainty"], "Une référence");
+    const documentId = reference.documentId ?? data.documentId;
+    if (documentId !== data.documentId) invalid("Une référence doit appartenir au document d’origine.");
+    if (reference.referenceUncertainty !== undefined && !uncertainties.includes(reference.referenceUncertainty)) invalid("Incertitude de référence invalide.");
+    if (reference.citation !== undefined && (typeof reference.citation !== "string" || reference.citation.length > 2000)) invalid("Citation trop longue.");
+    if ((reference.passageId || reference.transcriptionRevisionId) && (!ID(reference.pageId) || !ID(reference.transcriptionRevisionId))) invalid("Un passage exige une page et une révision de transcription exacte.");
+    return { documentId, pageId: reference.pageId ?? null, passageId: reference.passageId ?? null,
+      photographId: reference.photographId ?? null, zone: reference.zone ?? null,
+      transcriptionRevisionId: reference.transcriptionRevisionId ?? null, citation: reference.citation ?? "",
+      referenceUncertainty: reference.referenceUncertainty ?? "certain" };
+  });
+  const textFields = ["literalValue", "normalizedValue", "translation", "interpretation", "comments"];
+  for (const key of textFields) {
+    const max = key === "normalizedValue" ? 1000 : key === "comments" ? 4000 : 5000;
+    if (data[key] !== null && data[key] !== undefined && (typeof data[key] !== "string" || data[key].length > max)) invalid(`${key} invalide.`);
+  }
+  /* Intitulé documentaire libre (lot 01-F finalisation) : facultatif, non vide,
+     borné — il nomme l'information quand le type générique ne suffit pas. */
+  if (data.infoLabel !== null && data.infoLabel !== undefined
+    && (typeof data.infoLabel !== "string" || !data.infoLabel.trim() || data.infoLabel.length > 200)) {
+    invalid("Intitulé documentaire invalide.");
+  }
+  for (const key of ["readingUncertainty", "identificationUncertainty", "interpretationUncertainty"]) {
+    if (data[key] !== undefined && !uncertainties.includes(data[key])) invalid(`${key} invalide.`);
+  }
+  return {
+    schemaVersion: 1, documentId: data.documentId, sourceId: data.sourceId ?? null,
+    kind: data.kind, infoLabel: data.infoLabel ?? null,
+    literalValue: data.literalValue ?? null, normalizedValue: data.normalizedValue ?? null,
+    translation: data.translation ?? null, interpretation: data.interpretation ?? null,
+    subjects, subjectPersonIds, references,
+    eventDateInfo: data.eventDateInfo ?? null, referenceDateInfo: data.referenceDateInfo ?? null,
+    actDateInfo: data.actDateInfo ?? null, collectionDateInfo: data.collectionDateInfo ?? null,
+    attestedPeriod: data.attestedPeriod ?? null,
+    readingUncertainty: data.readingUncertainty ?? "certain",
+    identificationUncertainty: data.identificationUncertainty ?? "certain",
+    interpretationUncertainty: data.interpretationUncertainty ?? "certain",
+    comments: data.comments ?? ""
+  };
+}
+
+async function validateAssertionReferences(tx, db, data) {
+  const paths = new Set([`documents/${data.documentId}`]);
+  if (data.sourceId) paths.add(`sourceDocuments/${data.sourceId}`);
+  for (const id of data.subjectPersonIds) paths.add(`people/${id}`);
+  for (const item of data.references) if (item.transcriptionRevisionId) paths.add(`transcriptionRevisions/${item.transcriptionRevisionId}`);
+  const refs = [...paths].map(path => db.doc(path));
+  const snaps = await Promise.all(refs.map(item => tx.get(item)));
+  const byPath = new Map(refs.map((item, index) => [item.path, snaps[index]]));
+  if (snaps.some(snapshot => !snapshot.exists)) precondition("Une référence de l’affirmation n’existe plus.");
+  if (data.sourceId) {
+    const sourceData = byPath.get(`sourceDocuments/${data.sourceId}`).data()?.data;
+    if (!Array.isArray(sourceData?.documentIds) || !sourceData.documentIds.includes(data.documentId)) precondition("La source n’est pas liée au document.");
+  }
+  for (const item of data.references) {
+    if (!item.transcriptionRevisionId) continue;
+    const revision = byPath.get(`transcriptionRevisions/${item.transcriptionRevisionId}`).data();
+    if (item.passageId && !revision?.data?.passages?.some(passage => passage.id === item.passageId)) {
+      precondition("Le passage n’appartient pas à la révision citée.");
+    }
+  }
+}
+
+async function createAssertion({ db, uid, payload }) {
+  exactKeys(payload, ["id", "revisionId", "eventId", "data", "reason"], "La commande");
+  const { id, revisionId, eventId } = payload;
+  const data = validateAssertion(payload.data), reason = validateReason(payload.reason);
+  const headRef = ref(db, "genealogyAssertions", id), revisionRef = ref(db, "genealogyAssertionRevisions", revisionId);
+  const eventRef = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [head, revision, event] = await Promise.all([tx.get(headRef), tx.get(revisionRef), tx.get(eventRef)]);
+    if (head.exists || revision.exists || event.exists) {
+      if (head.exists && head.data().eventId === eventId && head.data().revisionId === revisionId) return { id, revisionId, version: 1, idempotent: true };
+      precondition("Identifiant déjà utilisé.");
+    }
+    await validateAssertionReferences(tx, db, data);
+    const now = timestamp();
+    tx.create(headRef, { documentId: data.documentId, sourceId: data.sourceId, subjectPersonIds: data.subjectPersonIds,
+      revisionId, version: 1, schemaVersion: 1, state: "active", createdAt: now, createdBy: uid,
+      updatedAt: now, updatedBy: uid, eventId });
+    tx.create(revisionRef, { objectId: id, revisionNumber: 1, schemaVersion: 1, previousRevisionId: null,
+      authorUid: uid, createdAt: now, data, eventId });
+    tx.create(eventRef, eventData({ eventId, eventType: "assertion.created", objectType: "assertion", objectId: id,
+      actorUid: uid, newVersionId: revisionId, reason }));
+    return { id, revisionId, version: 1 };
+  });
+}
+
+async function reviseAssertion({ db, uid, payload }) {
+  exactKeys(payload, ["id", "expectedRevisionId", "revisionId", "eventId", "data", "reason"], "La commande");
+  const { id, expectedRevisionId, revisionId, eventId } = payload;
+  const data = validateAssertion(payload.data), reason = validateReason(payload.reason);
+  const headRef = ref(db, "genealogyAssertions", id), revisionRef = ref(db, "genealogyAssertionRevisions", revisionId);
+  const previousRef = ref(db, "genealogyAssertionRevisions", expectedRevisionId), eventRef = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [headSnap, previous, next, event] = await Promise.all([tx.get(headRef), tx.get(previousRef), tx.get(revisionRef), tx.get(eventRef)]);
+    if (headSnap.exists && headSnap.data().revisionId === revisionId && headSnap.data().eventId === eventId) {
+      return { id, revisionId, version: headSnap.data().version, idempotent: true };
+    }
+    if (!headSnap.exists || headSnap.data().revisionId !== expectedRevisionId || !previous.exists
+      || previous.data().objectId !== id) precondition("L’affirmation a changé : la version attendue n’est plus la version courante.");
+    if (headSnap.data().documentId !== data.documentId || (headSnap.data().sourceId ?? null) !== data.sourceId) precondition("Le document et la source sont immuables.");
+    if (next.exists || event.exists) {
+      if (headSnap.data().revisionId === revisionId && headSnap.data().eventId === eventId) return { id, revisionId, version: headSnap.data().version, idempotent: true };
+      precondition("Identifiant de révision ou d’événement déjà utilisé.");
+    }
+    await validateAssertionReferences(tx, db, data);
+    const version = headSnap.data().version + 1, now = timestamp();
+    tx.update(headRef, { subjectPersonIds: data.subjectPersonIds, revisionId, version, updatedAt: now, updatedBy: uid, eventId });
+    tx.create(revisionRef, { objectId: id, revisionNumber: version, schemaVersion: 1, previousRevisionId: expectedRevisionId, authorUid: uid, createdAt: now, data, eventId });
+    tx.create(eventRef, eventData({ eventId, eventType: "assertion.revised", objectType: "assertion", objectId: id,
+      actorUid: uid, previousVersionId: expectedRevisionId, newVersionId: revisionId, reason }));
+    return { id, revisionId, version };
+  });
+}
+
+function validateFactData(data) {
+  exactKeys(data, ["schemaVersion", "factType", "label", "dateInfo", "place", "attributes"], "Le fait");
+  if ((data.factType !== undefined && data.factType !== "profession")
+    || typeof data.label !== "string" || !data.label.trim() || data.label.length > 300) invalid("Fait invalide.");
+  if (data.place != null && (typeof data.place !== "string" || data.place.length > 500)) invalid("Lieu invalide.");
+  if (!object(data.attributes ?? {})) invalid("Attributs invalides.");
+  const attributes = data.attributes ?? {};
+  if (Object.keys(attributes).length > 16 || Object.entries(attributes).some(([key, value]) => !key.trim() || key.length > 40 || (value !== null && (typeof value !== "string" || value.length > 500)))) invalid("Attributs invalides.");
+  return { schemaVersion: 1, factType: "profession", label: data.label, dateInfo: data.dateInfo ?? null, place: data.place ?? null, attributes };
+}
+async function createFact({ db, uid, payload }) {
+  exactKeys(payload, ["id", "subjectId", "revisionId", "eventId", "data", "reason"], "La commande");
+  const { id, subjectId, revisionId, eventId } = payload, data = validateFactData(payload.data), reason = validateReason(payload.reason);
+  const head = ref(db, "genealogyFacts", id), rev = ref(db, "genealogyFactRevisions", revisionId), event = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [oldHead, oldRev, oldEvent, person] = await Promise.all([tx.get(head), tx.get(rev), tx.get(event), tx.get(ref(db, "people", subjectId))]);
+    if (!person.exists) precondition("La personne n’existe plus.");
+    if (oldHead.exists || oldRev.exists || oldEvent.exists) {
+      if (oldHead.exists && oldHead.data().eventId === eventId) return { id, revisionId: oldHead.data().revisionId, version: oldHead.data().version, idempotent: true };
+      precondition("Identifiant déjà utilisé.");
+    }
+    const now = timestamp();
+    tx.create(head, { subjectKind: "person", subjectId, factType: data.factType, revisionId, version: 1, schemaVersion: 1,
+      state: "active", legacyOrigin: null, createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid, eventId });
+    tx.create(rev, { objectId: id, revisionNumber: 1, schemaVersion: 1, previousRevisionId: null, authorUid: uid, createdAt: now, data, eventId });
+    tx.create(event, eventData({ eventId, eventType: "fact.created", objectType: "fact", objectId: id, actorUid: uid, newVersionId: revisionId, reason }));
+    return { id, revisionId, version: 1 };
+  });
+}
+async function reviseFact({ db, uid, payload }) {
+  exactKeys(payload, ["id", "expectedRevisionId", "revisionId", "eventId", "data", "reason"], "La commande");
+  const { id, expectedRevisionId, revisionId, eventId } = payload, data = validateFactData(payload.data), reason = validateReason(payload.reason);
+  const head = ref(db, "genealogyFacts", id), previous = ref(db, "genealogyFactRevisions", expectedRevisionId), next = ref(db, "genealogyFactRevisions", revisionId), event = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [h, p, n, e] = await Promise.all([tx.get(head), tx.get(previous), tx.get(next), tx.get(event)]);
+    if (h.exists && h.data().revisionId === revisionId && h.data().eventId === eventId) {
+      return { id, revisionId, version: h.data().version, idempotent: true };
+    }
+    if (!h.exists || h.data().revisionId !== expectedRevisionId || !p.exists || p.data().objectId !== id) precondition("Le fait a changé : la révision attendue n’est plus courante.");
+    if (n.exists || e.exists) precondition("Identifiant déjà utilisé.");
+    const now = timestamp(), version = h.data().version + 1;
+    tx.update(head, { revisionId, version, updatedAt: now, updatedBy: uid, eventId });
+    tx.create(next, { objectId: id, revisionNumber: version, schemaVersion: 1, previousRevisionId: expectedRevisionId, authorUid: uid, createdAt: now, data, eventId });
+    tx.create(event, eventData({ eventId, eventType: "fact.revised", objectType: "fact", objectId: id, actorUid: uid, previousVersionId: expectedRevisionId, newVersionId: revisionId, reason }));
+    return { id, revisionId, version };
+  });
+}
+
+function legacyCore(entry) {
+  const keys = ["id", "label", "dateInfo", "year", "place", "kind", "source", "comment"];
+  return Object.fromEntries(keys.filter(key => Object.hasOwn(entry, key)).sort().map(key => [key, entry[key]]));
+}
+function stableStringify(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
+}
+async function convertProfession({ db, uid, payload }) {
+  exactKeys(payload, ["personId", "entryIndex", "entryId", "expectedFingerprint", "factId", "revisionId", "eventId", "reason"], "La commande");
+  const { personId, entryIndex, entryId, expectedFingerprint, factId, revisionId, eventId } = payload;
+  const reason = validateReason(payload.reason);
+  const personRef = ref(db, "people", personId), headRef = ref(db, "genealogyFacts", factId);
+  const revRef = ref(db, "genealogyFactRevisions", revisionId), eventRef = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [person, existingHead, existingRev, existingEvent] = await Promise.all([tx.get(personRef), tx.get(headRef), tx.get(revRef), tx.get(eventRef)]);
+    if (!person.exists) precondition("La personne n’existe plus.");
+    if (existingHead.exists && existingHead.data().eventId === eventId
+      && existingHead.data().revisionId === revisionId
+      && existingHead.data().legacyOrigin?.personId === personId
+      && existingHead.data().legacyOrigin?.entryFingerprint === expectedFingerprint) {
+      return { id: factId, revisionId: existingHead.data().revisionId, version: existingHead.data().version, idempotent: true, alreadyConverted: true };
+    }
+    const professions = person.data().professions;
+    if (!Array.isArray(professions)) precondition("Aucune liste legacy de professions disponible.");
+    let index = Number.isInteger(entryIndex) ? entryIndex : -1;
+    if (entryId) {
+      const matches = professions.map((entry, i) => entry?.id === entryId ? i : -1).filter(i => i >= 0);
+      if (matches.length !== 1) precondition("L’entrée legacy est absente ou ambiguë.");
+      index = matches[0];
+    }
+    const entry = professions[index];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) precondition("L’entrée legacy n’existe plus.");
+    const core = legacyCore(entry), fingerprint = stableStringify(core);
+    if (fingerprint !== expectedFingerprint) precondition("L’entrée legacy a changé; actualisez avant conversion.");
+    if (!entryId && professions.filter(item => stableStringify(legacyCore(item)) === fingerprint).length !== 1) precondition("Entrées identiques ambiguës : conversion désactivée.");
+    const links = person.data().professionFactLinks ?? {};
+    if (!object(links)) precondition("Marqueur de conversion incohérent.");
+    if (Object.values(links).includes(entry.id || fingerprint)) precondition("Cette entrée historique est déjà convertie par un autre fait.");
+    if (Object.keys(links).length >= 100) precondition("Limite de conversions atteinte.");
+    if (existingHead.exists || existingRev.exists || existingEvent.exists) precondition("Identifiant déjà utilisé ou conversion concurrente.");
+    const data = validateFactData({ factType: "profession", label: entry.label, dateInfo: entry.dateInfo ?? (Number.isInteger(entry.year) ? { type: "year", year: entry.year } : null), place: entry.place ?? null, attributes: {} });
+    const origin = { kind: "people.professions", personId, entryId: entry.id ?? null, entryIndex: index, entryFingerprint: fingerprint };
+    const now = timestamp();
+    tx.update(personRef, { professionFactLinks: { ...links, [factId]: entry.id || fingerprint }, updatedBy: uid });
+    tx.create(headRef, { subjectKind: "person", subjectId: personId, factType: "profession", revisionId, version: 1, schemaVersion: 1,
+      state: "active", legacyOrigin: origin, createdAt: now, createdBy: uid, updatedAt: now, updatedBy: uid, eventId });
+    tx.create(revRef, { objectId: factId, revisionNumber: 1, schemaVersion: 1, previousRevisionId: null, authorUid: uid, createdAt: now, data, eventId });
+    tx.create(eventRef, eventData({ eventId, eventType: "fact.created", objectType: "fact", objectId: factId, actorUid: uid, newVersionId: revisionId, reason }));
+    return { id: factId, revisionId, version: 1, legacyOrigin: origin, convertedEntryIndex: index };
+  });
+}
+
+async function editLegacyProfession({ db, uid, payload }) {
+  exactKeys(payload, ["action", "personId", "entryId", "expectedFingerprint", "entry", "attestation", "attestationsToAdd", "eventId", "reason"], "La commande");
+  const { action, personId, entryId, expectedFingerprint, eventId } = payload;
+  const reason = validateReason(payload.reason);
+  if (!["add", "revise", "add-attestation"].includes(action)) invalid("Opération legacy invalide.");
+  const personRef = ref(db, "people", personId);
+  const eventRef = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [person, event] = await Promise.all([tx.get(personRef), tx.get(eventRef)]);
+    if (!person.exists) precondition("La personne n’existe plus.");
+    if (event.exists) precondition("Identifiant d’événement déjà utilisé.");
+    const source = person.data().professions;
+    if (!Array.isArray(source)) precondition("Aucune liste legacy de professions disponible.");
+    const professions = structuredClone(source);
+    if (action === "add") {
+      const entry = payload.entry;
+      exactKeys(entry, ["id", "label", "dateInfo", "year", "place", "region", "country", "notes", "kind", "source", "comment", "attestations"], "La profession");
+      if (!ID(entry.id) || professions.some(item => item?.id === entry.id)
+        || typeof entry.label !== "string" || !entry.label.trim() || entry.label.length > 300) invalid("Nouvelle profession invalide.");
+      const attestations = entry.attestations ?? [];
+      if (!Array.isArray(attestations) || attestations.length > 50
+        || attestations.some(item => !object(item) || !ID(item.id))
+        || new Set(attestations.map(item => item.id)).size !== attestations.length) invalid("Attestations de profession invalides.");
+      professions.push({ ...entry, attestations: structuredClone(attestations) });
+    } else {
+      const matches = professions.map((entry, index) => entry?.id === entryId ? index : -1).filter(index => index >= 0);
+      if (matches.length !== 1) precondition("L’entrée legacy est absente ou ambiguë.");
+      const index = matches[0], current = professions[index];
+      const fingerprint = stableStringify(legacyCore(current));
+      if (fingerprint !== expectedFingerprint) precondition("L’entrée legacy a changé; actualisez avant modification.");
+      if (Object.values(person.data().professionFactLinks ?? {}).includes(current.id || stableStringify(legacyCore(current)))) {
+        precondition("Une profession convertie ne peut plus être modifiée par la voie legacy.");
+      }
+      if (action === "revise") {
+        const entry = payload.entry;
+        exactKeys(entry, ["label", "dateInfo", "year", "place", "region", "country", "notes", "kind", "source", "comment"], "La correction de profession");
+        if (typeof entry.label !== "string" || !entry.label.trim() || entry.label.length > 300) invalid("Profession invalide.");
+        const additions = payload.attestationsToAdd ?? [];
+        const existingAttestations = Array.isArray(current.attestations) ? current.attestations : [];
+        if (!Array.isArray(additions) || additions.length > 50
+          || additions.some(item => !object(item) || !ID(item.id))
+          || new Set([...existingAttestations, ...additions].map(item => item.id)).size !== existingAttestations.length + additions.length) {
+          invalid("Attestations ajoutées invalides ou dupliquées.");
+        }
+        professions[index] = {
+          ...current, ...entry, id: current.id,
+          attestations: [...structuredClone(existingAttestations), ...structuredClone(additions)]
+        };
+      } else {
+        const attestation = payload.attestation;
+        if (!object(attestation) || !ID(attestation.id)) invalid("Attestation invalide.");
+        const attestations = Array.isArray(current.attestations) ? current.attestations : [];
+        if (attestations.some(item => item?.id === attestation.id)) precondition("Cette attestation existe déjà.");
+        professions[index] = { ...current, attestations: [...attestations, structuredClone(attestation)] };
+      }
+    }
+    tx.update(personRef, { professions, updatedBy: uid });
+    tx.create(eventRef, eventData({
+      eventId, eventType: `legacy.profession.${action}`, objectType: "person", objectId: personId,
+      actorUid: uid, newVersionId: eventId, reason
+    }));
+    return { personId, entryId: action === "add" ? payload.entry.id : entryId, action, eventId, updated: true };
+  });
+}
+
+async function validateConclusionReferences(tx, db, data) {
+  const all = [];
+  if (data.factRevisionId) all.push(["genealogyFactRevisions", data.factRevisionId, data.factId]);
+  for (const item of data.examinedProofRevisions || []) all.push(["genealogyProofRevisions", item.revisionId, item.proofId]);
+  for (const item of data.examinedAssertionRevisions || []) all.push(["genealogyAssertionRevisions", item.revisionId, item.assertionId]);
+  for (const item of data.examinedProofIds || []) if (!(data.examinedProofRevisions || []).some(ref => ref.proofId === item)) precondition("Chaque justificatif examiné doit avoir une référence exacte de révision.");
+  const unique = new Set();
+  const refs = all.map(([collection, revisionId, objectId]) => {
+    const key = `${collection}/${revisionId}`;
+    if (unique.has(key)) invalid("Référence de révision dupliquée.");
+    unique.add(key);
+    return { collection, objectId, ref: ref(db, collection, revisionId) };
+  });
+  const snaps = await Promise.all(refs.map(item => tx.get(item.ref)));
+  if (snaps.some((snap, i) => !snap.exists || snap.data().objectId !== refs[i].objectId)) {
+    precondition("Une révision citée n’existe pas ou appartient à un autre objet.");
+  }
+  const factHead = await tx.get(ref(db, "genealogyFacts", data.factId));
+  if (!factHead.exists || factHead.data().subjectId !== data.subject?.id || factHead.data().factType !== data.factType) {
+    precondition("Le fait cible n’existe pas ou ne correspond pas au sujet/type de conclusion.");
+  }
+  if ((data.examinedAssertionRevisions || []).length) {
+    const heads = await Promise.all(data.examinedAssertionRevisions.map(item => tx.get(ref(db, "genealogyAssertions", item.assertionId))));
+    if (heads.some((head, index) => !head.exists || head.data().documentId == null
+      || head.data().revisionId == null || !refs.some(item => item.collection === "genealogyAssertionRevisions"
+        && item.objectId === data.examinedAssertionRevisions[index].assertionId))) {
+      precondition("Une affirmation examinée n’a pas de tête cohérente.");
+    }
+  }
+}
+function validateConclusion(data) {
+  if (!object(data) || !ID(data.factId) || !ID(data.factType) || !object(data.subject)
+    || !ID(data.subject.id) || !ID(data.subject.kind) || !Array.isArray(data.examinedProofIds)
+    || !Array.isArray(data.examinedProofRevisions) || !Array.isArray(data.examinedAssertionRevisions)
+    || !Array.isArray(data.examinedAssertionIds ?? [])) invalid("Conclusion invalide.");
+  if (data.examinedProofRevisions.length > 50 || data.examinedAssertionRevisions.length > 50) invalid("Trop de références historiques.");
+  for (const [items, key] of [[data.examinedProofRevisions, "proofId"], [data.examinedAssertionRevisions, "assertionId"]]) {
+    const ids = items.map(item => item?.[key]);
+    if (items.some(item => !object(item) || !ID(item[key]) || !ID(item.revisionId)) || new Set(ids).size !== ids.length) invalid("Références examinées invalides ou dupliquées.");
+  }
+  return structuredClone(data);
+}
+async function writeConclusion({ db, uid, payload }, revise) {
+  exactKeys(payload, ["id", "factId", "factType", "expectedRevisionId", "revisionId", "eventId", "data", "reason"], "La commande");
+  const { id, factId, factType, expectedRevisionId, revisionId, eventId } = payload;
+  const data = validateConclusion(payload.data), reason = validateReason(payload.reason);
+  if (data.conclusionId !== id || data.factId !== factId || data.factType !== factType) invalid("La conclusion ne correspond pas aux paramètres.");
+  await db.runTransaction(async tx => {
+    const headRef = ref(db, "factConclusions", id), revRef = ref(db, "conclusionRevisions", revisionId), eventRef = ref(db, "genealogyEvents", eventId);
+    const [headSnap, revSnap, eventSnap] = await Promise.all([tx.get(headRef), tx.get(revRef), tx.get(eventRef)]);
+    if (revise && headSnap.exists && headSnap.data().data?.currentRevisionId === revisionId && headSnap.data().eventId === eventId) {
+      return { id, revisionId, version: headSnap.data().version, idempotent: true };
+    }
+    let previousId = null, version = 1;
+    if (revise) {
+      if (!headSnap.exists || headSnap.data().data?.factId !== factId
+        || headSnap.data().data?.currentRevisionId !== expectedRevisionId) precondition("La conclusion a changé; rechargez-la avant correction.");
+      const oldRef = ref(db, "conclusionRevisions", expectedRevisionId), oldSnap = await tx.get(oldRef);
+      if (!oldSnap.exists || oldSnap.data().objectId !== id || oldSnap.data().data?.factId !== factId) precondition("Révision précédente invalide.");
+      previousId = expectedRevisionId;
+      version = (headSnap.data().version || 1) + 1;
+    } else if (headSnap.exists) precondition("Une conclusion existe déjà pour ce fait.");
+    if (revSnap.exists || eventSnap.exists) precondition("Identifiant de révision ou d’événement déjà utilisé.");
+    await validateConclusionReferences(tx, db, data);
+    const now = timestamp();
+    const canonicalRevision = { ...data, id: revisionId, conclusionId: id, previousRevisionId: previousId, authorUid: uid, createdAt: now.toISOString() };
+    const headData = {
+      id, factId, factType, currentRevisionId: revisionId, revision: canonicalRevision
+    };
+    if (revise) {
+      tx.update(headRef, {
+        data: headData, revisionId, version, updatedAt: now, updatedBy: uid, eventId
+      });
+    } else {
+      tx.create(headRef, {
+        data: headData, revisionId, version, createdAt: now, createdBy: uid,
+        updatedAt: now, updatedBy: uid, eventId
+      });
+    }
+    tx.create(revRef, { objectId: id, authorUid: uid, createdAt: now, previousRevisionId: previousId, data: canonicalRevision, eventId });
+    tx.create(eventRef, eventData({ eventId, eventType: revise ? "conclusion.revised" : "conclusion.created", objectType: "conclusion", objectId: id,
+      actorUid: uid, previousVersionId: previousId, newVersionId: revisionId, reason }));
+  });
+  return { id, revisionId, version: 1 };
+}
+const createConclusion = context => writeConclusion(context, false);
+const reviseConclusion = context => writeConclusion(context, true);
+
+async function deleteOfficial({ db, uid, payload }) {
+  exactKeys(payload, ["type", "id", "lockToken"], "La suppression officielle");
+  const { type, id, lockToken } = payload;
+  if (!["proof", "source"].includes(type) || !ID(id) || typeof lockToken !== "string" || !lockToken.trim()) {
+    invalid("Paramètres de suppression officielle invalides.");
+  }
+  const headCollection = type === "proof" ? "genealogyProofs" : "sourceDocuments";
+  const revisionCollection = type === "proof" ? "genealogyProofRevisions" : "sourceRevisions";
+  const headRef = db.doc(`${headCollection}/${id}`);
+  const lockRef = db.doc(`officialDeletionLocks/${type}/objects/${id}`);
+  const [head, lock, revisions, events, notifications] = await Promise.all([
+    headRef.get(), lockRef.get(),
+    db.collection(revisionCollection).where("objectId", "==", id).get(),
+    db.collection("genealogyEvents").where("objectId", "==", id).get(),
+    db.collection("genealogyNotifications").where("objectId", "==", id).where("recipientUid", "==", uid).get()
+  ]);
+  if (!head.exists) precondition("Cette fiche n'existe plus.");
+  if (!lock.exists || lock.data().objectType !== type || lock.data().objectId !== id
+    || lock.data().actorUid !== uid || lock.data().token !== lockToken) {
+    throw new HttpsError("permission-denied", "Le verrou de suppression est invalide ou a changé.");
+  }
+  if (!revisions.docs.some(snapshot => snapshot.id === head.data().revisionId)) {
+    precondition("La révision officielle est introuvable ; aucune donnée n'a été supprimée.");
+  }
+  if (type === "source") {
+    const proofs = await db.collection("genealogyProofs").where("data.documentId", "==", id).limit(1).get();
+    if (!proofs.empty) precondition("Suppression impossible : une preuve référence encore cette source.");
+  }
+  if (1 + revisions.size + events.size + notifications.size + 1 > 450) {
+    precondition("Suppression refusée : le volume dépasse le plafond transactionnel sécurisé.");
+  }
+  await db.runTransaction(async transaction => {
+    const [currentHead, currentLock] = await Promise.all([transaction.get(headRef), transaction.get(lockRef)]);
+    if (!currentHead.exists || currentHead.data().revisionId !== head.data().revisionId
+      || !currentLock.exists || currentLock.data().token !== lockToken || currentLock.data().actorUid !== uid) {
+      precondition("La fiche ou son verrou a changé pendant la suppression ; recommencez.");
+    }
+    transaction.delete(headRef);
+    for (const snapshot of [...revisions.docs, ...events.docs, ...notifications.docs]) transaction.delete(snapshot.ref);
+    transaction.delete(lockRef);
+  });
+  return { deleted: true, revisions: revisions.size, events: events.size, notifications: notifications.size };
+}
+
+export async function executeBusinessCommand({ db, uid, request }) {
+  const commands = {
+    "assertion.create": createAssertion,
+    "assertion.revise": reviseAssertion,
+    "fact.create": createFact,
+    "fact.revise": reviseFact,
+    "fact.convert-profession": convertProfession,
+    "profession.legacy-edit": editLegacyProfession,
+    "conclusion.create": createConclusion,
+    "conclusion.revise": reviseConclusion,
+    "official.delete": deleteOfficial
+  };
+  if (!object(request)) invalid("Commande invalide.");
+  exactKeys(request, ["name", "requestId", "payload"], "La commande");
+  if (typeof request.name !== "string" || !Object.hasOwn(commands, request.name)) {
+    throw new HttpsError("unimplemented", "Commande métier inconnue.");
+  }
+  if (!ID(request.requestId)) invalid("Identifiant de commande invalide.");
+  if (!object(request.payload)) invalid("Paramètres de commande invalides.");
+  const handler = commands[request.name];
+  return handler({ db, uid, payload: request.payload });
+}
+
+export const BUSINESS_COMMAND_NAMES = Object.freeze([
+  "assertion.create", "assertion.revise", "fact.create", "fact.revise",
+  "fact.convert-profession", "profession.legacy-edit", "conclusion.create", "conclusion.revise",
+  "official.delete"
+]);

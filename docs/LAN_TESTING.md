@@ -13,8 +13,8 @@ La sélection de l'environnement est déterminée par l'origine de la page
 | --- | --- | --- | --- |
 | `https://lanostrastoria.web.app`, `https://family-tree-c2fe2.web.app`, `https://f-gio.github.io/family-tree` | Production | `family-tree-c2fe2` | — |
 | `https://la-nostra-storia-recette.web.app` | Recette | `la-nostra-storia-recette` | — |
-| `http(s)://localhost`, `http(s)://127.0.0.1` | local | `family-tree-emulator-test` | hôte de `localEmulatorHost` (boucle locale par défaut) |
-| `http(s)://<IP privée RFC1918>` | local | `family-tree-emulator-test` | **l'adresse IP de la page elle-même** |
+| `http(s)://localhost`, `http(s)://127.0.0.1` | local | `demo-b3b-local` | hôte de `localEmulatorHost` (boucle locale par défaut) |
+| `http(s)://<IP privée RFC1918>` | local | `demo-b3b-local` | **l'adresse IP de la page elle-même** |
 | toute autre origine | refusée | aucune | — |
 
 Conséquences :
@@ -26,7 +26,7 @@ Conséquences :
   `localEmulatorHost` est la boucle locale (`127.0.0.1`).
 - **La reconnaissance LAN ne peut jamais rejoindre un environnement publié** :
   une adresse privée donne toujours le projet fictif
-  `family-tree-emulator-test`, jamais la Production ni la Recette (testé par
+  `demo-b3b-local`, jamais la Production ni la Recette (testé par
   `tests/firebase-environment.test.mjs`).
 
 ## Prérequis pour ouvrir l'application depuis un autre appareil

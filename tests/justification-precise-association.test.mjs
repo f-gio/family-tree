@@ -1,3 +1,6 @@
+async function expandCollectedSections(page) {
+  await page.evaluate(() => document.querySelectorAll("details[data-collected-section]").forEach(details => { details.open = true; }));
+}
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
@@ -6,7 +9,7 @@ import { AUTH_BOOTSTRAP_PATCH, isAllowedRequest, ROOT, startStaticServer } from 
 /* Reproduction de la maquette interactive du formulaire d'attestation :
    deux accès documentaires (raccourci de la personne + bibliothèque),
    récapitulatif des documents, tableau des associations, panneau unique
-   « Nouvelle information » avec ordre de champs imposé, relation familiale
+   « Nouveau rapprochement » avec ordre de champs imposé, relation familiale
    précisée à deux personnes, état de vie avec date de référence, et cycle de
    vie des Preuves rattaché à l'événement parent. */
 
@@ -146,6 +149,7 @@ async function openAttestation(page) {
   }
   await page.locator("#birthAttestationControl [data-journey-attestation-add]").click();
   await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+      await expandCollectedSections(page);
 }
 
 async function pickDocument(page, id) {
@@ -204,7 +208,7 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     await openAttestation(page);
 
     /* Modale : titre, sous-titre contextuel, pied Annuler / Enregistrer. */
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter une attestation");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif");
     assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Personne concernée : Ada Rossi/, "sous-titre nommant la personne concernée");
     assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Naissance/, "contexte réel de l’attestation conservé");
     assert.equal(await page.locator("#personAttestationDialog .modal-actions [data-journey-attestation-cancel]").count(), 1, "Annuler dans le pied");
@@ -213,11 +217,11 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     /* Trois sections numérotées, sans section supplémentaire. */
     assert.deepEqual(
       await page.locator("#personAttestationDialog .attestation-form-section > .attestation-section-head h4").allTextContents(),
-      ["Documents justificatifs", "Informations concernées", "Commentaire (facultatif)"],
-      "trois sections numérotées"
+      ["Documents", "Informations relevées", "Rapprochements généalogiques", "Commentaire (facultatif)"],
+      "quatre sections numérotées"
     );
-    assert.equal(await page.locator("#personAttestationDialog .attestation-section-number").count(), 3, "trois pastilles de section");
-    assert.equal(await page.locator("#personAttestationDialog .attestation-form-section").count(), 3, "aucune section supplémentaire");
+    assert.equal(await page.locator("#personAttestationDialog .attestation-section-number").count(), 4, "quatre pastilles de section");
+    assert.equal(await page.locator("#personAttestationDialog .attestation-form-section").count(), 4, "aucune section supplémentaire");
     assert.equal(await page.locator("#personAttestationDialog [data-journey-date]").count(), 0, "champ Date supprimé");
     assert.equal(await page.locator("#personAttestationDialog [data-journey-source-check]").count(), 0, "sélection de Sources supprimée");
     assert.equal(await page.locator("#personAttestationDialog [data-journey-attestation-panel-open=\"person\"]").count(), 0,
@@ -275,7 +279,7 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     await pickDocument(page, "precise-doc-1");
 
     /* CTA d'ajout : désactivé sans document, actif avec un document. */
-    assert.match(await page.locator("#journeyPanelActions").innerText(), /Ajouter une information/, "CTA d'information présent");
+    assert.match(await page.locator("#journeyPanelActions").innerText(), /Ajouter un rapprochement/, "CTA d'information présent");
     assert.equal(await page.locator('[data-journey-attestation-panel-open="info"]').isDisabled(), false, "ajout possible");
     assert.ok(await page.locator("[data-journey-document-create]").isVisible(), "CTA « Ajouter un nouveau document » visible");
     assert.match(await page.locator(".attestation-or").innerText(), /OU/, "séparateur discret");
@@ -287,13 +291,13 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.equal(await page.locator("#journeyPersonPanel").count(), 0, "aucune modale ni panneau secondaire pour ajouter une personne");
     const labels = await page.locator("#journeyInfoPanel .attestation-field-label").allTextContents();
     assert.ok(labels.includes("Qui est concerné ?"), "champ 1");
-    assert.ok(labels.includes("Quelle information est attestée ?"), "champ 2");
+    assert.ok(labels.includes("Quel fait est rapproché ?"), "champ 2");
     assert.ok(labels.includes("Par quel document ?"), "champ 3");
     assert.ok(labels.includes("Comment le document se rapporte-t-il au fait ?"), "champ 4");
     assert.match(await page.locator("#journeyInfoPanel .attestation-field").first().innerText(), /1\./, "numéro du champ 1");
     assert.match(await page.locator("#journeyInfoPanel").innerText(), /Recherchez une personne dans l'arbre/, "aide de recherche globale");
     assert.equal(await page.locator("#journeyInfoPanel [data-journey-panel-close]").count(), 1, "une seule croix annule la saisie interne");
-    assert.match(await page.locator("[data-journey-association-add]").innerText(), /Ajouter l’information/, "CTA secondaire d’ajout");
+    assert.match(await page.locator("[data-journey-association-add]").innerText(), /Ajouter le rapprochement/, "CTA secondaire d’ajout");
     assert.equal(await page.locator("#journeyInfoPanel [data-journey-panel-close] + button").count(), 0, "aucun CTA secondaire concurrent dans le pied du formulaire");
 
     /* Champ 1 : personne présélectionnée, suggestions réelles, recherche globale. */
@@ -501,6 +505,7 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     /* Modification : documents et associations rechargés sans duplication. */
     await page.locator("#birthAttestationList [data-journey-attestation-edit]").last().click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+      await expandCollectedSections(page);
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 3, "documents restaurés");
     assert.equal(await page.locator("#journeyAssociationList tr[data-journey-association]").count(), 8,
       "les huit associations réellement persistées sont rechargées, jamais dupliquées");
@@ -531,6 +536,7 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.ok(!placeRevisions[1].data.sourceValue?.placeInfo, "révision du lieu sans métadonnée géographique");
     await page.locator("#birthAttestationList [data-journey-attestation-edit]").last().click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+      await expandCollectedSections(page);
     assert.equal(await page.locator("#journeyAssociationList tr[data-journey-association]").count(), 8, "associations rechargées après révision sans duplication");
     assert.match(await page.locator("#journeyAssociationList").innerText(), /Hameau de la Fontaine/, "lieu libre modifié rechargé à la réouverture");
 
@@ -582,6 +588,7 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), false, "le parcours de consultation existant est ouvert");
     await page.locator("#documentMobileBackBtn").click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog")?.open, undefined, { timeout: 10000 });
+     await expandCollectedSections(page);
     assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true, "formulaire rouvert au retour");
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, "état conservé");
 

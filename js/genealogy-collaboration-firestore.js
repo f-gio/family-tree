@@ -178,29 +178,10 @@ export function createGenealogyCollaborationStore(db, sdk) {
           sdk.getDocs(sdk.query(sdk.collection(db, "genealogyNotifications"),
             sdk.where("objectId", "==", id), sdk.where("recipientUid", "==", actorUid)))
         ]);
-        const result = await sdk.runTransaction(db, async transaction => {
-          const headSnapshot = await transaction.get(headRef);
-          const lockSnapshot = await transaction.get(lockRef);
-          if (!headSnapshot.exists()) throw new Error("Cette fiche n'existe plus.");
-          if (!lockSnapshot.exists() || lockSnapshot.data().token !== lockToken) {
-            throw new Error("Le verrou de suppression a changé ; aucune donnée n'a été supprimée.");
-          }
-          const revisionIds = new Set(revisionsSnapshot.docs.map(documentSnapshot => documentSnapshot.id));
-          if (!revisionIds.has(headSnapshot.data().revisionId)) {
-            throw new Error("La révision officielle a changé pendant la suppression ; recommencez l'opération.");
-          }
-          transaction.delete(headRef);
-          revisionsSnapshot.docs.forEach(documentSnapshot => transaction.delete(documentSnapshot.ref));
-          eventsSnapshot.docs.forEach(documentSnapshot => transaction.delete(documentSnapshot.ref));
-          notificationsSnapshot.docs.forEach(documentSnapshot => transaction.delete(documentSnapshot.ref));
-          transaction.delete(lockRef);
-          return {
-            deleted: true,
-            revisions: revisionsSnapshot.size,
-            events: eventsSnapshot.size,
-            notifications: notificationsSnapshot.size
-          };
-        });
+        if (typeof sdk.businessCommand !== "function") {
+          throw new Error("La suppression officielle exige la commande métier serveur.");
+        }
+        const result = await sdk.businessCommand("official.delete", { type, id, lockToken });
         lockMayExist = false;
         return result;
       } catch (error) {
@@ -267,6 +248,13 @@ export function createGenealogyCollaborationStore(db, sdk) {
     async createOfficial({ type, id, revisionId, eventId, data, reason = "Création officielle", actorUid }) {
       const spec = OFFICIAL[type];
       if (!spec) throw new TypeError("Type de donnée officielle non reconnu");
+      if (type === "conclusion") {
+        if (typeof sdk.businessCommand !== "function") throw new TypeError("La callable métier est obligatoire pour les conclusions");
+        const revisionData = data?.revision || data;
+        return sdk.businessCommand("conclusion.create", {
+          id, factId: revisionData.factId, factType: revisionData.factType, revisionId, eventId, data: revisionData, reason
+        });
+      }
       return sdk.runTransaction(db, async transaction => {
         const headRef = sdk.doc(db, spec.heads, id);
         const revisionRef = sdk.doc(db, spec.revisions, revisionId);
@@ -286,6 +274,15 @@ export function createGenealogyCollaborationStore(db, sdk) {
     async reviseOfficial({ type, id, revisionId, eventId, data, reason, eventType, actorUid, expectedRevisionId = null }) {
       const spec = OFFICIAL[type];
       if (!spec) throw new TypeError("Type de donnée officielle non reconnu");
+      if (type === "conclusion") {
+        if (typeof sdk.businessCommand !== "function") throw new TypeError("La callable métier est obligatoire pour les conclusions");
+        const revisionData = data?.revision || data;
+        return sdk.businessCommand("conclusion.revise", {
+          id, factId: revisionData.factId, factType: revisionData.factType,
+          expectedRevisionId: expectedRevisionId || revisionData.previousRevisionId,
+          revisionId, eventId, data: revisionData, reason
+        });
+      }
       const effectiveEventType = eventType ?? spec.revised;
       if (!REVISION_EVENT_TYPES[type].includes(effectiveEventType)) throw new TypeError("Type d'événement incompatible avec cette donnée officielle");
       if (typeof reason !== "string" || !reason.trim()) throw new TypeError("Une justification est requise");

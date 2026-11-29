@@ -7,6 +7,14 @@
 
 export const PROOF_RELATIONS = Object.freeze(["supports", "contradicts", "mentions", "ambiguous"]);
 export const PROOF_STATUSES = Object.freeze(["active", "suspended", "historical"]);
+/* Portée de la justification (lot 01-D). Une justification peut ne couvrir
+   qu'un attribut ou une mention ponctuelle : elle n'habille jamais toute la
+   période officialisée dans un fait. Les justificatifs historiques sans
+   portée déclarée restent "indéterminée" sans réécriture. */
+export const PROOF_SCOPES = Object.freeze([
+  "whole-fact", "attribute", "punctual-mention", "attested-period", "partial", "indeterminate"
+]);
+export const PROOF_LINK_STATES = Object.freeze(["attached", "detached"]);
 
 import { GENEALOGY_DATE_TYPES } from "./genealogy-date.js";
 
@@ -84,7 +92,18 @@ export function createGenealogyProof({
   interpretation = "",
   authorUid = null,
   createdAt = null,
-  referenceDateInfo = null
+  referenceDateInfo = null,
+  assertionId = null,
+  assertionRevisionId = null,
+  factRevisionId = null,
+  /* GF02 : propriétaire persisté du fait visé (Personne ou Foyer). Permet aux
+     Rules de vérifier le sujet sur les données réelles au lieu de faire
+     confiance aux seules valeurs déclarées. Null sur les justificatifs qui ne
+     citent aucune affirmation. */
+  factOwnerPersonId = null,
+  scope = null,
+  linkState = "attached",
+  detachment = null
 } = {}) {
   nonEmpty(id, "proof.id");
   nonEmpty(factId, "proof.factId");
@@ -121,6 +140,28 @@ export function createGenealogyProof({
   }
   if (!PROOF_RELATIONS.includes(relation)) throw new TypeError("Relation entre la source et le fait non reconnue");
   if (typeof interpretation !== "string") throw new TypeError("interpretation doit être une chaîne");
+  optionalString(assertionId, "assertionId");
+  optionalString(assertionRevisionId, "assertionRevisionId");
+  optionalString(factRevisionId, "factRevisionId");
+  optionalString(factOwnerPersonId, "factOwnerPersonId");
+  if (assertionId !== null && assertionRevisionId === null) {
+    throw new TypeError("Une affirmation référencée impose sa révision exacte");
+  }
+  if (assertionRevisionId !== null && assertionId === null) {
+    throw new TypeError("Une révision d'affirmation exige l'identifiant de l'affirmation");
+  }
+  if (factRevisionId !== null && (typeof factId !== "string" || !factId.trim())) {
+    throw new TypeError("Une révision de fait exige le fait concerné");
+  }
+  if (scope !== null && !PROOF_SCOPES.includes(scope)) throw new TypeError("scope de justification non reconnu");
+  if (!PROOF_LINK_STATES.includes(linkState)) throw new TypeError("linkState non reconnu");
+  if (linkState === "detached") {
+    if (!detachment || typeof detachment.reason !== "string" || !detachment.reason.trim()) {
+      throw new TypeError("Un justificatif détaché conserve le motif de retrait");
+    }
+  } else if (detachment !== null) {
+    throw new TypeError("Un lien rattaché ne peut pas porter de motif de retrait");
+  }
   optionalString(authorUid, "authorUid");
   if (createdAt !== null && typeof createdAt !== "string" && !(createdAt instanceof Date)) throw new TypeError("createdAt doit être une chaîne, une date ou null");
   if (createdAt instanceof Date && !Number.isFinite(createdAt.getTime())) throw new TypeError("createdAt doit être une date valide");
@@ -147,7 +188,14 @@ export function createGenealogyProof({
     createdAt: createdAt instanceof Date ? createdAt.toISOString() : createdAt,
     technicalStatus: "active",
     suspension: null,
-    statusHistory: []
+    statusHistory: [],
+    assertionId,
+    assertionRevisionId,
+    factRevisionId,
+    factOwnerPersonId,
+    scope,
+    linkState,
+    detachment: detachment === null ? null : cloneValue(detachment)
   });
 }
 
@@ -173,6 +221,21 @@ export function validateGenealogyProof(proof) {
   if (!Object.prototype.hasOwnProperty.call(proof, "sourceValue")) errors.push("sourceValue doit être présent ; null représente une valeur inconnue");
   if (!validReferenceDateInfo(proof.referenceDateInfo ?? null)) errors.push("referenceDateInfo doit être une date structurée reconnue ou null");
   if (!PROOF_RELATIONS.includes(proof.relation)) errors.push("relation non reconnue");
+  if (proof.assertionId != null && (typeof proof.assertionId !== "string" || !proof.assertionId.trim())) errors.push("assertionId invalide");
+  if (proof.assertionId != null && proof.assertionRevisionId == null) errors.push("Une affirmation référencée impose sa révision exacte");
+  if (proof.assertionRevisionId != null && (typeof proof.assertionRevisionId !== "string" || !proof.assertionRevisionId.trim())) errors.push("assertionRevisionId invalide");
+  if (proof.assertionRevisionId != null && proof.assertionId == null) errors.push("assertionRevisionId exige assertionId");
+  if (proof.factRevisionId != null && (typeof proof.factRevisionId !== "string" || !proof.factRevisionId.trim())) errors.push("factRevisionId invalide");
+  if (proof.factRevisionId != null && !(typeof proof.factId === "string" && proof.factId.trim())) errors.push("factRevisionId exige factId");
+  if (proof.factOwnerPersonId != null && (typeof proof.factOwnerPersonId !== "string" || !proof.factOwnerPersonId.trim() || proof.factOwnerPersonId.includes("/"))) {
+    errors.push("factOwnerPersonId doit être un identifiant ou null");
+  }
+  if (proof.scope != null && !PROOF_SCOPES.includes(proof.scope)) errors.push("scope non reconnu");
+  if (proof.linkState != null && !PROOF_LINK_STATES.includes(proof.linkState)) errors.push("linkState non reconnu");
+  if (proof.linkState === "detached" && (!proof.detachment || typeof proof.detachment.reason !== "string" || !proof.detachment.reason.trim())) {
+    errors.push("Un justificatif détaché conserve le motif de retrait");
+  }
+  if (proof.linkState !== "detached" && proof.detachment != null) errors.push("Un lien rattaché ne porte pas de motif de retrait");
   if (!PROOF_STATUSES.includes(proof.technicalStatus)) errors.push("technicalStatus non reconnu");
   if (typeof proof.interpretation !== "string") errors.push("interpretation doit être une chaîne");
   if (!proof.citation || typeof proof.citation !== "object") errors.push("citation doit être présente");
@@ -230,7 +293,10 @@ export function verifyProofReferences(proof, context = {}) {
     passage: proof.passageId == null ? "not_applicable" : "not_checked",
     photograph: proof.photographId == null ? "not_applicable" : "not_checked",
     zone: proof.zone == null ? "not_applicable" : "not_checked",
-    fact: "not_checked", relationship: proof.relationshipId == null ? "not_applicable" : "not_checked"
+    fact: "not_checked", relationship: proof.relationshipId == null ? "not_applicable" : "not_checked",
+    factRevision: proof.factRevisionId == null ? "not_applicable" : "not_checked",
+    assertion: proof.assertionId == null ? "not_applicable" : "not_checked",
+    assertionRevision: proof.assertionRevisionId == null ? "not_applicable" : "not_checked"
   };
   const documentResult = collectionLookup(context.documents, proof.documentId);
   checks.document = documentResult.state;
@@ -267,6 +333,19 @@ export function verifyProofReferences(proof, context = {}) {
   const factResult = collectionLookup(context.facts, proof.factId);
   checks.fact = factResult.state;
   if (checks.fact === "valid" && factResult.value.factType && factResult.value.factType !== proof.factType) checks.fact = "mismatch";
+  if (checks.fact === "valid" && Array.isArray(proof.personIds) && factResult.value.subjectId
+    && !proof.personIds.includes(factResult.value.subjectId)) checks.fact = "mismatch";
+  if (proof.factRevisionId != null) {
+    const result = collectionLookup(context.factRevisions, proof.factRevisionId);
+    checks.factRevision = result.state;
+    if (result.state === "valid" && result.value.objectId !== proof.factId) checks.factRevision = "mismatch";
+  }
+  if (proof.assertionId != null) checks.assertion = collectionLookup(context.assertions, proof.assertionId).state;
+  if (proof.assertionRevisionId != null) {
+    const result = collectionLookup(context.assertionRevisions, proof.assertionRevisionId);
+    checks.assertionRevision = result.state;
+    if (result.state === "valid" && result.value.objectId !== proof.assertionId) checks.assertionRevision = "mismatch";
+  }
   if (proof.relationshipId != null) {
     const relationshipResult = collectionLookup(context.relationships, proof.relationshipId);
     checks.relationship = relationshipResult.state;
@@ -333,4 +412,64 @@ export function prepareProofsForHistoricalRelationship(proofs, relationshipId) {
 export function prepareProofReassessment(proof) {
   if (proof?.technicalStatus !== "suspended") throw new Error("Seule une preuve suspendue peut être proposée à la réévaluation");
   return deepFreeze({ proofId: proof.id, currentStatus: "suspended", proposedStatus: "active", requiresExplicitDecision: true });
+}
+
+/** Portée effective : un justificatif historique sans portée reste indéterminé. */
+export function normalizeProofScope(proof) {
+  if (!proof || typeof proof !== "object") return "indeterminate";
+  return PROOF_SCOPES.includes(proof.scope) ? proof.scope : "indeterminate";
+}
+
+/**
+ * Retire le lien d'un justificatif vers un fait par une NOUVELLE révision.
+ * Ni le justificatif, ni son historique, ni le document, ni l'affirmation
+ * documentaire ne sont supprimés : seule la portée du lien change.
+ */
+export function detachProofFromFact(proof, { reason, eventId = null, actorUid = null, at = null } = {}) {
+  if (!validateGenealogyProof(proof).valid) throw new TypeError("Preuve invalide");
+  nonEmpty(reason, "reason");
+  if (reason.length > 2000) throw new TypeError("reason doit faire 2000 caractères maximum");
+  if (proof.linkState === "detached") throw new Error("Ce justificatif est déjà détaché");
+  optionalString(eventId, "eventId");
+  optionalString(actorUid, "actorUid");
+  if (at !== null && typeof at !== "string" && !(at instanceof Date)) throw new TypeError("at doit être une chaîne, une date ou null");
+  if (at instanceof Date && !Number.isFinite(at.getTime())) throw new TypeError("at doit être une date valide");
+  const next = {
+    ...cloneValue(proof),
+    linkState: "detached",
+    detachment: { reason, eventId, actorUid, at: at instanceof Date ? at.toISOString() : at }
+  };
+  const result = validateGenealogyProof(next);
+  if (!result.valid) throw new TypeError(result.errors.join("; "));
+  return deepFreeze(next);
+}
+
+/* Une différence documentaire n'est une contradiction QUE si elle porte sur le
+   même fait, la même période de référence et une valeur comparable. Deux dates
+   différentes ou deux contextes distincts restent des mentions distinctes. */
+function sameTemporalContext(left, right) {
+  const leftKey = left?.referenceDateInfo ? stableKey(left.referenceDateInfo) : null;
+  const rightKey = right?.referenceDateInfo ? stableKey(right.referenceDateInfo) : null;
+  return leftKey !== null && leftKey === rightKey;
+}
+
+function stableKey(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map(stableKey).join(",")}]`;
+  return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableKey(value[key])}`).join(",")}}`;
+}
+
+export function classifyDocumentaryDifference({ left, right } = {}) {
+  if (!left || !right) throw new TypeError("Deux justificatifs sont requis");
+  if (left.factId !== right.factId) return { kind: "distinct-facts", contradiction: false };
+  const leftValue = left.sourceValue == null ? null : stableKey(left.sourceValue);
+  const rightValue = right.sourceValue == null ? null : stableKey(right.sourceValue);
+  if (leftValue === null || rightValue === null) return { kind: "insufficient-evidence", contradiction: false };
+  if (leftValue === rightValue) return { kind: "same-claim", contradiction: false };
+  if (!sameTemporalContext(left, right)) return { kind: "different-context", contradiction: false };
+  if (normalizeProofScope(left) === "whole-fact" && normalizeProofScope(right) === "whole-fact"
+    && left.relation === "contradicts" && right.relation === "contradicts") {
+    return { kind: "contradiction", contradiction: true };
+  }
+  return { kind: "divergent-partial", contradiction: false };
 }

@@ -2,10 +2,12 @@
    La sécurité réelle reste imposée par Firestore Rules. */
 
 export const PROPOSAL_STATES = Object.freeze(["draft", "pending", "accepted", "rejected", "cancelled"]);
-export const PROPOSAL_TYPES = Object.freeze(["source", "transcription", "correction", "proof"]);
+export const PROPOSAL_TYPES = Object.freeze(["source", "transcription", "correction", "proof", "assertion"]);
 export const GENEALOGY_EVENT_TYPES = Object.freeze([
   "proposal.created", "proposal.updated", "proposal.submitted", "proposal.cancelled", "proposal.accepted", "proposal.rejected",
   "source.created", "source.revised", "transcription.revised", "proof.created", "proof.revised",
+  "assertion.created", "assertion.revised",
+  "fact.created", "fact.revised",
   "proof.suspended", "proof.reassessed", "conclusion.created", "conclusion.revised",
   "proof.reexamination.required", "conclusion.reexamination.required"
 ]);

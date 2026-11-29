@@ -4,7 +4,7 @@
 export const FIREBASE_PROJECT_IDS = Object.freeze({
   production: "family-tree-c2fe2",
   recette: "la-nostra-storia-recette",
-  local: "family-tree-emulator-test"
+  local: "demo-b3b-local"
 });
 
 const firebaseConfigs = Object.freeze({
@@ -25,7 +25,8 @@ const firebaseConfigs = Object.freeze({
   }),
   local: Object.freeze({
     apiKey: "local-emulator-only",
-    projectId: "family-tree-emulator-test"
+    projectId: "demo-b3b-local",
+    storageBucket: "demo-b3b-local.appspot.com"
   })
 });
 
@@ -60,7 +61,9 @@ function allow(environment) {
   if (environment === "local") {
     result.emulators = Object.freeze({
       auth: Object.freeze({ host: localEmulatorHost, port: 9099 }),
-      firestore: Object.freeze({ host: localEmulatorHost, port: 8080 })
+      firestore: Object.freeze({ host: localEmulatorHost, port: 8080 }),
+      functions: Object.freeze({ host: localEmulatorHost, port: 5001 }),
+      storage: Object.freeze({ host: localEmulatorHost, port: 9199 })
     });
   }
   return Object.freeze(result);
@@ -106,7 +109,9 @@ export function resolveFirebaseEnvironment(locationLike) {
       ...local,
       emulators: Object.freeze({
         auth: Object.freeze({ host: hostname, port: local.emulators.auth.port }),
-        firestore: Object.freeze({ host: hostname, port: local.emulators.firestore.port })
+        firestore: Object.freeze({ host: hostname, port: local.emulators.firestore.port }),
+        functions: Object.freeze({ host: hostname, port: local.emulators.functions.port }),
+        storage: Object.freeze({ host: hostname, port: local.emulators.storage.port })
       })
     });
   }

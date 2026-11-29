@@ -10,8 +10,12 @@
     "test:unit": "node scripts/run-tests.mjs unit",
     "test:browser": "node scripts/run-tests.mjs browser",
     "test:responsive": "node tests/responsive-real.mjs",
-    "test:firestore": "firebase emulators:exec --only firestore,auth \"npm run test:firestore:run\"",
+    "test:firestore": "firebase emulators:exec --only firestore,auth --project demo-b3b-local \"npm run test:firestore:run\"",
     "test:firestore:run": "node --test tests/firestore-emulator.mjs",
+    "test:collection": "firebase emulators:exec --only firestore,auth,functions,storage --project demo-b3b-local \"node --test tests/document-collection-emulator.mjs\"",
+    "test:collection-connected": "firebase emulators:exec --only firestore,auth,functions,storage --project demo-b3b-local \"node --test tests/document-collection-connected.test.mjs\"",
+    "test:restore-large": "node scripts/test-restore-large.mjs",
+    "check:functions-shared": "node scripts/check-functions-shared.mjs",
     "check:assets": "node scripts/bump-asset-release.mjs --check",
     "bump:assets": "node scripts/bump-asset-release.mjs"
   },
@@ -20,5 +24,9 @@
     "firebase-tools": "^15.32.1",
     "pdfjs-dist": "^6.4.299",
     "playwright": "^1.63.0"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "2.25.0",
+    "jszip": "3.10.2"
   }
 }

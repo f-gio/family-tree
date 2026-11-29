@@ -138,6 +138,9 @@ export function createConclusionRevision({
   decisiveProofIds = [],
   contradictoryProofIds = [],
   excludedProofs = [],
+  factRevisionId = null,
+  examinedProofRevisions = [],
+  examinedAssertionRevisions = [],
   authorUid = null,
   createdAt = null,
   reason,
@@ -162,6 +165,34 @@ export function createConclusionRevision({
     throw new TypeError("excludedProofs doit contenir des identifiants et justifications");
   }
   if (excludedProofs.some(item => !examinedProofIds.includes(item.proofId))) throw new Error("Les preuves écartées doivent faire partie des preuves examinées");
+  if (factRevisionId !== null && (typeof factRevisionId !== "string" || !factRevisionId.trim())) {
+    throw new TypeError("factRevisionId doit être une chaîne non vide ou null");
+  }
+  if (!Array.isArray(examinedProofRevisions) || !Array.isArray(examinedAssertionRevisions)) {
+    throw new TypeError("Les références exactes de révision doivent être des tableaux");
+  }
+  const examinedRevisionRefs = [
+    ...examinedProofRevisions.map(ref => ({ ref, idField: "proofId" })),
+    ...examinedAssertionRevisions.map(ref => ({ ref, idField: "assertionId" }))
+  ];
+  for (const { ref, idField } of examinedRevisionRefs) {
+    if (!ref || typeof ref !== "object" || Array.isArray(ref)) throw new TypeError("Une référence de révision doit être un objet");
+    const unknown = Object.keys(ref).filter(key => !["proofId", "assertionId", "revisionId"].includes(key));
+    if (unknown.length) throw new TypeError(`Référence de révision inattendue : ${unknown[0]}`);
+    if (typeof ref.revisionId !== "string" || !ref.revisionId.trim()) throw new TypeError("Une référence examinée exige sa révision exacte");
+    if (typeof ref[idField] !== "string" || !ref[idField].trim()) throw new TypeError(`Une référence examinée exige son identifiant ${idField}`);
+  }
+  const referencedProofIds = examinedProofRevisions.map(ref => ref.proofId);
+  if (new Set(referencedProofIds).size !== referencedProofIds.length) {
+    throw new TypeError("examinedProofRevisions ne peut pas référencer deux fois le même justificatif");
+  }
+  if (referencedProofIds.some(proofId => !examinedProofIds.includes(proofId))) {
+    throw new Error("Les justificatifs référencés par révision doivent faire partie des preuves examinées");
+  }
+  const referencedAssertionIds = examinedAssertionRevisions.map(ref => ref.assertionId);
+  if (new Set(referencedAssertionIds).size !== referencedAssertionIds.length) {
+    throw new TypeError("examinedAssertionRevisions ne peut pas référencer deux fois la même affirmation");
+  }
   if (authorUid !== null && (typeof authorUid !== "string" || !authorUid.trim())) throw new TypeError("authorUid doit être une chaîne non vide ou null");
   if (createdAt !== null && typeof createdAt !== "string" && !(createdAt instanceof Date)) throw new TypeError("createdAt doit être une chaîne, une date ou null");
   if (createdAt instanceof Date && !Number.isFinite(createdAt.getTime())) throw new TypeError("createdAt doit être une date valide");
@@ -180,6 +211,9 @@ export function createConclusionRevision({
     decisiveProofIds: [...decisiveProofIds],
     contradictoryProofIds: [...contradictoryProofIds],
     excludedProofs: cloneValue(excludedProofs),
+    factRevisionId,
+    examinedProofRevisions: examinedProofRevisions.map(ref => ({ proofId: ref.proofId, revisionId: ref.revisionId })),
+    examinedAssertionRevisions: examinedAssertionRevisions.map(ref => ({ assertionId: ref.assertionId, revisionId: ref.revisionId })),
     authorUid,
     createdAt: createdAt instanceof Date ? createdAt.toISOString() : createdAt,
     reason
@@ -214,6 +248,21 @@ export function validateConclusionRevision(revision) {
   if (revision.authorUid !== null && (typeof revision.authorUid !== "string" || !revision.authorUid.trim())) errors.push("authorUid invalide");
   if (revision.createdAt !== null && (typeof revision.createdAt !== "string" || !revision.createdAt.trim())) errors.push("createdAt invalide");
   if (!Object.prototype.hasOwnProperty.call(revision, "retainedValue")) errors.push("retainedValue doit être présent ; null représente une valeur inconnue");
+  if ("factRevisionId" in revision && revision.factRevisionId != null
+    && (typeof revision.factRevisionId !== "string" || !revision.factRevisionId.trim())) errors.push("factRevisionId invalide");
+  for (const [key, idField] of [["examinedProofRevisions", "proofId"], ["examinedAssertionRevisions", "assertionId"]]) {
+    const refs = revision[key];
+    if (refs === undefined || refs === null) continue;
+    if (!Array.isArray(refs) || refs.some(ref => !ref || typeof ref[idField] !== "string" || !ref[idField].trim()
+      || typeof ref.revisionId !== "string" || !ref.revisionId.trim())) {
+      errors.push(`${key} invalide`);
+      continue;
+    }
+    if (idField === "proofId" && Array.isArray(revision.examinedProofIds)
+      && refs.some(ref => !revision.examinedProofIds.includes(ref.proofId))) {
+      errors.push("examinedProofRevisions doit être inclus dans examinedProofIds");
+    }
+  }
   return { valid: errors.length === 0, errors };
 }
 
@@ -335,4 +384,80 @@ export function prepareConclusionReexamination({ conclusion, proofs = [], transc
     requiresExplicitAdminDecision: uniqueReasons.length > 0,
     reasons: uniqueReasons
   };
+}
+
+function lookupCurrent(collection, id) {
+  if (!collection || id == null) return undefined;
+  if (collection instanceof Map) return collection.get(id);
+  if (Array.isArray(collection)) return collection.find(item => item?.id === id);
+  return collection[id];
+}
+
+/**
+ * Signal de réexamen CALCULÉ à partir des révisions référencées par la
+ * conclusion et des révisions courantes. Aucun justificatif ni conclusion
+ * n'est réécrit en masse : la conclusion historique reste intacte.
+ */
+export function computeReexaminationSignals({
+  conclusionRevision = null,
+  currentFactRevisionId = null,
+  currentProofRevisionIds = null,
+  currentAssertionRevisionIds = null,
+  proofStates = null
+} = {}) {
+  if (!conclusionRevision || typeof conclusionRevision !== "object") {
+    throw new TypeError("conclusionRevision est requise");
+  }
+  const reasons = [];
+  const factRevisionId = conclusionRevision.factRevisionId ?? null;
+  if (factRevisionId && currentFactRevisionId && factRevisionId !== currentFactRevisionId) {
+    reasons.push({
+      kind: "fact-revised",
+      factId: conclusionRevision.factId ?? null,
+      examinedRevisionId: factRevisionId,
+      currentRevisionId: currentFactRevisionId
+    });
+  }
+  for (const ref of conclusionRevision.examinedProofRevisions || []) {
+    const current = lookupCurrent(currentProofRevisionIds, ref.proofId);
+    if (current && current !== ref.revisionId) {
+      reasons.push({ kind: "proof-revised", proofId: ref.proofId, examinedRevisionId: ref.revisionId, currentRevisionId: current });
+    }
+    const state = lookupCurrent(proofStates, ref.proofId);
+    if (state === "detached") reasons.push({ kind: "proof-detached", proofId: ref.proofId });
+    else if (state === "suspended") reasons.push({ kind: "proof-suspended", proofId: ref.proofId });
+  }
+  for (const ref of conclusionRevision.examinedAssertionRevisions || []) {
+    const current = lookupCurrent(currentAssertionRevisionIds, ref.assertionId);
+    if (current && current !== ref.revisionId) {
+      reasons.push({ kind: "assertion-revised", assertionId: ref.assertionId, examinedRevisionId: ref.revisionId, currentRevisionId: current });
+    }
+  }
+  const unique = [...new Map(reasons.map(reason => [JSON.stringify(reason), reason])).values()];
+  return freezeDeep({
+    conclusionId: conclusionRevision.conclusionId ?? conclusionRevision.id ?? null,
+    factId: conclusionRevision.factId ?? null,
+    requiresReexamination: unique.length > 0,
+    reasons: unique
+  });
+}
+
+/** Signal de réexamen d'un justificatif, calculé sans écriture automatique. */
+export function computeProofReexaminationSignals({
+  proof = null,
+  currentFactRevisionId = null,
+  currentAssertionRevisionId = null
+} = {}) {
+  if (!proof || typeof proof !== "object") throw new TypeError("proof est requis");
+  const reasons = [];
+  if (proof.factRevisionId && currentFactRevisionId && proof.factRevisionId !== currentFactRevisionId) {
+    reasons.push({ kind: "fact-revised", factId: proof.factId, examinedRevisionId: proof.factRevisionId, currentRevisionId: currentFactRevisionId });
+  }
+  if (proof.assertionRevisionId && currentAssertionRevisionId && proof.assertionRevisionId !== currentAssertionRevisionId) {
+    reasons.push({ kind: "assertion-revised", assertionId: proof.assertionId, examinedRevisionId: proof.assertionRevisionId, currentRevisionId: currentAssertionRevisionId });
+  }
+  if (proof.linkState === "detached") reasons.push({ kind: "proof-detached", proofId: proof.id });
+  if (proof.technicalStatus === "suspended") reasons.push({ kind: "proof-suspended", proofId: proof.id });
+  const unique = [...new Map(reasons.map(reason => [JSON.stringify(reason), reason])).values()];
+  return freezeDeep({ proofId: proof.id ?? null, requiresReexamination: unique.length > 0, reasons: unique });
 }

@@ -27,10 +27,12 @@ window.__documentPageTest = {
       sourceRevisions: [],
       transcriptionHeads: [], transcriptionRevisions: [],
       genealogyProofs: [{ id: proofData.id, data: proofData }],
-      genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [], genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
+      genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [],
+      genealogyAssertions: [], genealogyAssertionRevisions: [], genealogyFacts: [], genealogyFactRevisions: [],
+      genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
     };
     genealogyLoaded = true;
-    genealogyCollectionsLoaded = new Set(["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"]);
+    genealogyCollectionsLoaded = new Set(["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"]);
     currentUserProfile = { role: "admin" };
     renderGenealogyWorkspace();
   },

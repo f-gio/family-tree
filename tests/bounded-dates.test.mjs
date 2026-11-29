@@ -1,3 +1,6 @@
+async function expandCollectedSections(page) {
+  await page.evaluate(() => document.querySelectorAll("details[data-collected-section]").forEach(details => { details.open = true; }));
+}
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium, webkit } from "playwright";
@@ -462,7 +465,7 @@ test("union et parcours détaillé : même rangée de boutons ; attestations inc
     });
     assert.ok(attestation, "formulaire d'attestation ouvert");
     assert.equal(attestation.hasDate, false, "attestation : aucun sélecteur de date");
-    assert.deepEqual(attestation.sections, ["Documents justificatifs", "Informations concernées", "Commentaire (facultatif)"], "attestation : rubriques du nouveau formulaire");
+    assert.deepEqual(attestation.sections, ["Documents", "Informations relevées", "Rapprochements généalogiques", "Commentaire (facultatif)"], "attestation : rubriques du nouveau formulaire");
     assert.equal(attestation.hasSave, true, "attestation : action d’enregistrement conservée");
 
     assert.deepEqual(session.errors, [], `aucune erreur JS : ${session.errors.join(" || ")}`);

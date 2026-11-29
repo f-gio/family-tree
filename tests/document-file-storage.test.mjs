@@ -36,9 +36,15 @@ test("écrit, signale la progression et relit des chunks sans perte d’octets",
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [1, 2, 3, 4, 5]);
 });
 
-test("supprime les chunks écrits si l’envoi échoue et propage l’erreur", async () => {
+test("un échec d’envoi conserve les fragments partiels plutôt que de tenter une purge interdite", async () => {
   const { store, records, deleted } = setup({ failAt: 1 });
   await assert.rejects(store.writeFileChunks("doc", "v2", new Blob([Uint8Array.from([1, 2, 3, 4])])), /échec simulé/);
-  assert.equal(records.size, 0);
-  assert.deepEqual(deleted, ["doc/v2/0"]);
+  assert.equal(records.size, 1);
+  assert.deepEqual(deleted, []);
+});
+
+test("le nettoyage d’une version antérieure est suspendu sans supprimer de fragment", async () => {
+  const { store, deleted } = setup();
+  assert.equal(await store.deleteFileChunks({ id: "doc", chunkVersion: "v1", chunkCount: 2 }), false);
+  assert.deepEqual(deleted, []);
 });

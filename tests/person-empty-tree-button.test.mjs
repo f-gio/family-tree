@@ -70,6 +70,25 @@ const secondaryTrees = [{ id: "tree-giovannoni", name: "Giovannoni Orino" }];
 const emptyPeople = [];
 const peopleWithMain = [{ id: "main-a", firstName: "Anna", lastName: "Rossi" }];
 
+/* `fill()` de Playwright se fait en deux temps : sélection/focus de la cible
+   (`selectText`) puis insertion via `keyboard.insertText`, qui vise l'élément
+   focalisé au moment T. Or `openPerson` déplace le focus sur le premier champ
+   30 ms après l'ouverture de la modale (js/app.js) : si ce focus survient
+   pendant la saisie du second champ, le texte atterrit dans le premier, la
+   validation HTML5 bloque ensuite l'enregistrement (aucun événement submit) et
+   l'attente d'écriture expire au bout de 30 s. On vérifie donc l'état final des
+   deux champs et on ressaisit si la course s'est produite. */
+async function saisirIdentitePersonne(page, prenom, nom) {
+  const champs = async () => [await page.inputValue("#firstName"), await page.inputValue("#lastName")];
+  await page.locator("#firstName").fill(prenom);
+  await page.locator("#lastName").fill(nom);
+  if ((await champs()).join(" | ") !== `${prenom} | ${nom}`) {
+    await page.locator("#firstName").fill(prenom);
+    await page.locator("#lastName").fill(nom);
+  }
+  assert.deepEqual(await champs(), [prenom, nom], `prénom et nom de naissance saisis dans leurs propres champs (${prenom} / ${nom})`);
+}
+
 async function openHarness(t, width = 1024) {
   const server = await startStaticServer(ROOT);
   let browser;
@@ -227,8 +246,7 @@ test("Bug B : la création depuis un arbre secondaire affecte bien cet arbre", a
     assert.match(assignment, /Giovannoni Orino/);
 
     // Remplir et soumettre
-    await page.locator("#firstName").fill("Giuseppe");
-    await page.locator("#lastName").fill("Giovannoni");
+    await saisirIdentitePersonne(page, "Giuseppe", "Giovannoni");
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => window.__personWrites.length === 1 && document.getElementById("personId").value && !window.__btnHarness.state().personFormSaving);
 
@@ -251,8 +269,7 @@ test("Bug B : la création depuis le bouton central d'un arbre secondaire vide a
     assert.equal(state.dialogOpen, true);
     assert.equal(state.creationTreeId, "tree-giovannoni");
 
-    await page.locator("#firstName").fill("Maria");
-    await page.locator("#lastName").fill("Giovannoni");
+    await saisirIdentitePersonne(page, "Maria", "Giovannoni");
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => window.__personWrites.length === 1);
 
@@ -271,8 +288,7 @@ test("Bug B : après édition et fermeture, une nouvelle création garde le bon 
 
     // Créer une première personne
     await page.locator("#addBtn").click();
-    await page.locator("#firstName").fill("Premier");
-    await page.locator("#lastName").fill("Test");
+    await saisirIdentitePersonne(page, "Premier", "Test");
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => window.__personWrites.length === 1 && document.getElementById("personId").value && !window.__btnHarness.state().personFormSaving);
 
@@ -286,8 +302,7 @@ test("Bug B : après édition et fermeture, une nouvelle création garde le bon 
     assert.equal(await page.locator("#personId").inputValue(), "", "le second formulaire est bien en création");
     assert.equal(await page.locator("#savePersonBtn").textContent(), "Continuer");
 
-    await page.locator("#firstName").fill("Second");
-    await page.locator("#lastName").fill("Test");
+    await saisirIdentitePersonne(page, "Second", "Test");
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => window.__personWrites.length === 2 && document.getElementById("personId").value && !window.__btnHarness.state().personFormSaving);
 

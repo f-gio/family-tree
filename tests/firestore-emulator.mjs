@@ -5,14 +5,20 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { deleteApp, initializeApp } from "firebase/app";
 import { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from "firebase/auth";
-import { initializeFirestore, connectFirestoreEmulator, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, deleteField, writeBatch, runTransaction, query, where, Bytes, serverTimestamp } from "firebase/firestore";
+import { initializeFirestore, connectFirestoreEmulator, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, deleteField, writeBatch, runTransaction, query, where, limit, startAfter, Bytes, serverTimestamp } from "firebase/firestore";
 import { FILE_CHUNK_BYTES, splitBytesIntoChunks, concatByteArrays, documentChunkId, sliceIntoBatches, importedDataFields } from "../js/backup-utils.js";
 import { prepareMultipleTreeTransferPlan } from "../js/tree-model.js";
-import { createGenealogyCollaborationStore } from "../js/genealogy-collaboration-firestore.js";
-import { createGenealogyProof, transitionProofStatus } from "../js/genealogy-proofs.js";
+import { createGenealogyCollaborationStore as createCollaborationStore } from "../js/genealogy-collaboration-firestore.js";
+import { createGenealogyAssertionStore as createAssertionStore } from "../js/genealogy-assertions-firestore.js";
+import { createGenealogyFactStore as createFactStore } from "../js/genealogy-facts-firestore.js";
+import { mergeProfessionViews } from "../js/genealogy-facts.js";
+import { createGenealogyProof, transitionProofStatus, detachProofFromFact } from "../js/genealogy-proofs.js";
+import { createProposalDraft } from "../js/genealogy-collaboration.js";
+import { createConclusionRevision } from "../js/fact-conclusions.js";
 import { assertLocalEmulator, assertFictiveProject, EMULATOR_PROJECT_ID } from "./emulator-guard.mjs";
 
 // GARDE ANTI-PRODUCTION : échoue (rouge) si l'émulateur n'est pas démarré ou non local.
@@ -35,6 +41,30 @@ let auth;
 let db;
 let adminUid;
 let memberUid;
+let genealogyBusinessCallable;
+
+async function invokeBusinessCommand(name, payload) {
+  if (!genealogyBusinessCallable) throw new Error("La callable métier n’a pas été initialisée pour l’émulateur.");
+  return genealogyBusinessCallable.run({
+    data: { name, requestId: `test-${randomUUID()}`, payload },
+    auth: { uid: auth.currentUser?.uid || null, token: {} }
+  });
+}
+
+function createGenealogyCollaborationStore(database, sdk) {
+  return createCollaborationStore(database, { ...sdk, businessCommand: invokeBusinessCommand });
+}
+function createGenealogyAssertionStore(database, sdk) {
+  return createAssertionStore(database, { ...sdk, businessCommand: invokeBusinessCommand });
+}
+function createGenealogyFactStore(database, sdk) {
+  return createFactStore(database, { ...sdk, businessCommand: invokeBusinessCommand });
+}
+function stableTestValue(value) {
+  if (Array.isArray(value)) return `[${value.map(stableTestValue).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableTestValue(value[key])}`).join(",")}}`;
+  return JSON.stringify(value ?? null);
+}
 // Vrai si les règles chargées exigent un caractère significatif dans le
 // texte italien officiel (référence firestore.rules publiée) ; faux pour un
 // ancien fichier qui n'exigerait que size() > 0.
@@ -60,6 +90,17 @@ async function expectPermissionDenied(promise) {
     assert.match(error.code || "", /permission-denied|PERMISSION_DENIED/i, `Refus Firestore attendu, reçu : ${error.code} — ${error.message}`);
     return true;
   });
+}
+
+// Nettoyage réservé au banc : l'API owner bypass les Rules dans l'émulateur
+// uniquement. La garde d'initialisation impose un hôte local et un projectId
+// fictif; ce helper ne doit jamais être réutilisé par l'application.
+async function deleteEmulatorFixture(pathSegments) {
+  assertLocalEmulator(process.env);
+  assertFictiveProject(EMULATOR_PROJECT_ID);
+  const url = `http://${HOST}:${EMULATOR_PORT}/v1/projects/${EMULATOR_PROJECT_ID}/databases/(default)/documents/${pathSegments.map(encodeURIComponent).join("/")}`;
+  const response = await fetch(url, { method: "DELETE", headers: { Authorization: "Bearer owner" } });
+  assert.equal(response.ok, true, `fixture supprimée par le banc local : HTTP ${response.status}`);
 }
 
 function deferred() {
@@ -134,9 +175,17 @@ before(async () => {
     role: "member",
     status: "approved"
   });
+  // Les callables sont exercées avec .run() dans ce processus de test (et non
+  // via le processus Functions Emulator). Reproduire les marqueurs uniquement
+  // après avoir connecté Auth/Firestore aux émulateurs locaux fictifs.
+  process.env.GCLOUD_PROJECT = EMULATOR_PROJECT_ID;
+  process.env.FUNCTIONS_EMULATOR = "true";
+  process.env.FIRESTORE_EMULATOR_HOST = `${HOST}:${EMULATOR_PORT}`;
+  process.env.FIREBASE_AUTH_EMULATOR_HOST = `${HOST}:${AUTH_PORT}`;
+  const { genealogyBusinessCommand } = await import("../functions/src/index.js");
+  genealogyBusinessCallable = genealogyBusinessCommand;
   await signOutAll();
 });
-
 after(async () => {
   await signOutAll();
 });
@@ -144,7 +193,7 @@ after(async () => {
 // ─── GARDE ──────────────────────────────────────────────────────────────────
 test("GARDE : la configuration émulateur locale est valide", () => {
   assert.ok(["localhost", "127.0.0.1"].includes(HOST));
-  assert.equal(EMULATOR_PROJECT_ID, "family-tree-emulator-test");
+  assert.equal(EMULATOR_PROJECT_ID, "demo-b3b-local");
   assert.notEqual(EMULATOR_PROJECT_ID, "family-tree-c2fe2");
 });
 
@@ -181,7 +230,7 @@ test("lecture users/{uid} refusée sans utilisateur connecté", async () => {
 });
 
 // ─── PERSONNES ──────────────────────────────────────────────────────────────
-test("personne valide : création, lecture, mise à jour et suppression par un admin", async () => {
+test("personne valide : création et mise à jour; suppression physique refusée", async () => {
   await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
   const ref = doc(db, "people", "person-test-valide");
   await setDoc(ref, {
@@ -198,8 +247,8 @@ test("personne valide : création, lecture, mise à jour et suppression par un a
   assert.equal(snap.data().birthDateInfo.value, "1940-05-10");
   await updateDoc(ref, { notes: "ancêtre" });
   assert.equal((await getDoc(ref)).data().notes, "ancêtre");
-  await deleteDoc(ref);
-  assert.equal((await getDoc(ref)).exists(), false);
+  await expectDenied(deleteDoc(ref));
+  assert.equal((await getDoc(ref)).exists(), true);
 });
 
 test("personne valide : les sept types structurés sont acceptés", async () => {
@@ -217,7 +266,7 @@ test("personne valide : les sept types structurés sont acceptés", async () => 
     const ref = doc(db, "people", `person-type-${nom}`);
     await setDoc(ref, { lastName: "Test", firstName: "X", birthDateInfo: info });
     assert.deepEqual((await getDoc(ref)).data().birthDateInfo, info);
-    await deleteDoc(ref);
+    await expectDenied(deleteDoc(ref));
   }
 });
 
@@ -263,7 +312,7 @@ test("famille valide : création avec parents, enfants, relation et filiations",
   const snap = await getDoc(ref);
   assert.equal(snap.data().partnerIds.length, 2);
   assert.equal(snap.data().childIds.length, 1);
-  await deleteDoc(ref);
+  await expectDenied(deleteDoc(ref));
 });
 
 test("famille refusée : partnerIds se chevauche avec childIds", async () => {
@@ -291,6 +340,675 @@ test("famille refusée : partnerIds est une liste vide", async () => {
   }));
 });
 
+test("LOT 01-C : affirmations autonomes, index sujets, révisions immuables et autorisations", async () => {
+  await signOutAll();
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const ids = ["c-assert-person-1", "c-assert-person-2"];
+  for (const id of ids) await setDoc(doc(db, "people", id), { firstName: id, lastName: "Fictif" });
+  await setDoc(doc(db, "documents", "c-assert-document"), { title: "Document fictif C", type: "Acte de naissance" });
+  const store = createGenealogyAssertionStore(db, {
+    doc, collection, query, where, limit, startAfter, getDoc, getDocs, runTransaction, serverTimestamp
+  });
+  const data = {
+    documentId: "c-assert-document", kind: "occupation", literalValue: "bracciante",
+    normalizedValue: "ouvrier agricole", translation: "travailleur agricole",
+    interpretation: "Lecture probable", sourceId: null,
+    subjects: [
+      { personId: ids[0], role: "subject" },
+      { personId: ids[1], role: "witness" },
+      { personId: null, label: "personne inconnue", role: "mentioned", identification: "unidentified" }
+    ],
+    references: [
+      { pageId: "page-1", passageId: "passage-1", transcriptionRevisionId: "c-assert-transcription-rev" },
+      { pageId: "page-2" }
+    ],
+    eventDateInfo: { type: "year", year: 1901 }, referenceDateInfo: null,
+    actDateInfo: { type: "exact", value: "1901-04-12" }, collectionDateInfo: null,
+    attestedPeriod: null, readingUncertainty: "partial",
+    identificationUncertainty: "uncertain", interpretationUncertainty: "unknown",
+    comments: "Fixture uniquement"
+  };
+  const collaborationStore = createGenealogyCollaborationStore(db, { doc, runTransaction, serverTimestamp, collection, query, where, getDocs });
+  await collaborationStore.createOfficial({
+    type: "transcription", id: "c-assert-transcription", revisionId: "c-assert-transcription-rev",
+    eventId: "c-assert-transcription-event",
+    data: { transcriptionIt: "bracciante", translationFr: null, passages: [{ id: "passage-1", textIt: "bracciante" }] },
+    actorUid: adminUid, reason: "Transcription fictive"
+  });
+  await store.create({
+    id: "c-assertion-1", revisionId: "c-assertion-rev-1", eventId: "c-assertion-event-1",
+    data, actorUid: adminUid, reason: "Création fictive"
+  });
+  const byFirstPerson = await store.listByPerson(ids[0]);
+  const bySecondPerson = await store.listByPerson(ids[1]);
+  const byDocument = await store.listByDocument("c-assert-document");
+  assert.equal(byFirstPerson.items[0].id, "c-assertion-1");
+  assert.equal(bySecondPerson.items[0].id, "c-assertion-1");
+  assert.equal(byDocument.items[0].id, "c-assertion-1");
+  assert.deepEqual(byDocument.items[0].subjectPersonIds, ids);
+  const oldRevision = await getDoc(doc(db, "genealogyAssertionRevisions", "c-assertion-rev-1"));
+  const corrected = { ...data, literalValue: "bracciante (lecture corrigée)", readingUncertainty: "certain" };
+  await store.revise({
+    id: "c-assertion-1", expectedRevisionId: "c-assertion-rev-1",
+    revisionId: "c-assertion-rev-2", eventId: "c-assertion-event-2",
+    data: corrected, actorUid: adminUid, reason: "Correction fictive"
+  });
+  assert.equal((await getDoc(doc(db, "genealogyAssertions", "c-assertion-1"))).data().version, 2);
+  assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", "c-assertion-rev-2"))).data().previousRevisionId, "c-assertion-rev-1");
+  assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", "c-assertion-rev-1"))).data().data.literalValue, "bracciante");
+  assert.equal(oldRevision.data().data.attestedPeriod, null);
+  await expectPermissionDenied(updateDoc(doc(db, "genealogyAssertionRevisions", "c-assertion-rev-1"), { data: corrected }));
+  await expectPermissionDenied(deleteDoc(doc(db, "genealogyAssertionRevisions", "c-assertion-rev-1")));
+  await assert.rejects(store.revise({
+    id: "c-assertion-1", expectedRevisionId: "c-assertion-rev-1",
+    revisionId: "c-assertion-rev-stale", eventId: "c-assertion-event-stale",
+    data: corrected, actorUid: adminUid, reason: "Conflit fictif"
+  }), /a changé/);
+  const concurrentAssertionRevisions = await Promise.allSettled(["a", "b"].map(suffix => store.revise({
+    id: "c-assertion-1", expectedRevisionId: "c-assertion-rev-2",
+    revisionId: `c-assertion-rev-3-${suffix}`, eventId: `c-assertion-event-3-${suffix}`,
+    data: { ...corrected, literalValue: `correction concurrente ${suffix}` },
+    actorUid: adminUid, reason: `Course concurrente ${suffix}`
+  })));
+  assert.equal(concurrentAssertionRevisions.filter(result => result.status === "fulfilled").length, 1,
+    "une seule des deux commandes concurrentes peut publier la révision suivante");
+  assert.equal(concurrentAssertionRevisions.filter(result => result.status === "rejected").length, 1);
+  assert.equal((await getDoc(doc(db, "genealogyAssertions", "c-assertion-1"))).data().version, 3);
+  assert.equal((await store.listHistory("c-assertion-1")).items.length, 3,
+    "aucune révision concurrente orpheline n’est créée");
+  const inconsistentBatch = writeBatch(db);
+  const mismatchedData = { ...data, subjectPersonIds: [] };
+  const mismatchTime = serverTimestamp();
+  inconsistentBatch.set(doc(db, "genealogyAssertions", "c-assertion-mismatched-index"), {
+    documentId: data.documentId, sourceId: null, subjectPersonIds: ids,
+    revisionId: "c-assertion-mismatched-index-rev", version: 1, schemaVersion: 1,
+    state: "active", createdAt: mismatchTime, createdBy: adminUid,
+    updatedAt: mismatchTime, updatedBy: adminUid, eventId: "c-assertion-mismatched-index-event"
+  });
+  inconsistentBatch.set(doc(db, "genealogyAssertionRevisions", "c-assertion-mismatched-index-rev"), {
+    objectId: "c-assertion-mismatched-index", revisionNumber: 1, schemaVersion: 1,
+    previousRevisionId: null, authorUid: adminUid, createdAt: mismatchTime,
+    data: mismatchedData, eventId: "c-assertion-mismatched-index-event"
+  });
+  inconsistentBatch.set(doc(db, "genealogyEvents", "c-assertion-mismatched-index-event"), {
+    eventType: "assertion.created", objectType: "assertion", objectId: "c-assertion-mismatched-index",
+    actorUid: adminUid, createdAt: mismatchTime, previousVersionId: null,
+    newVersionId: "c-assertion-mismatched-index-rev", reason: "Test index incohérent"
+  });
+  await expectPermissionDenied(inconsistentBatch.commit());
+  await store.create({
+    id: "c-assertion-free", revisionId: "c-assertion-free-rev", eventId: "c-assertion-free-event",
+    data: {
+      documentId: "c-assert-document", kind: "free-text", literalValue: "Mention non identifiée",
+      subjects: [{ personId: null, label: "nom illisible", role: "mentioned", identification: "unidentified", identificationUncertainty: "illegible" }]
+    }, actorUid: adminUid
+  });
+  await signOutAll();
+  await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+  assert.equal((await store.listByPerson(ids[0])).items.length, 1);
+  await expectPermissionDenied(store.create({
+    id: "c-assertion-member", revisionId: "c-assertion-member-rev", eventId: "c-assertion-member-event",
+    data, actorUid: memberUid
+  }));
+  await signOutAll();
+});
+
+test("LOT 01-D : faits autonomes, transition individuelle, justificatifs et autorisations", async () => {
+  await signOutAll();
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const factStore = createGenealogyFactStore(db, {
+    doc, collection, query, where, limit, getDoc, getDocs, runTransaction, serverTimestamp
+  });
+  const assertionStore = createGenealogyAssertionStore(db, {
+    doc, collection, query, where, limit, getDoc, getDocs, runTransaction, serverTimestamp
+  });
+  const collaborationStore = createGenealogyCollaborationStore(db, {
+    doc, runTransaction, serverTimestamp, collection, query, where, getDocs
+  });
+  const factData = { label: "cultivateur", dateInfo: { type: "between", from: 1900, to: 1920 } };
+
+  // ── Fixtures fictives (aucune donnée réelle) ──────────────────────────────
+  await setDoc(doc(db, "people", "d-person-fact"), { firstName: "Faits", lastName: "Fictif" });
+  await setDoc(doc(db, "people", "d-person-legacy"), {
+    firstName: "Legacy", lastName: "Fictif",
+    professions: [
+      {
+        id: "d-prof-1", label: "cultivateur", dateInfo: { type: "between", from: 1900, to: 1920 },
+        attestations: [{ id: "d-att-1", documentIds: ["d-doc-1"], sourceIds: [], proofIds: [] }]
+      },
+      { label: "meunier", dateInfo: { type: "year", year: 1899 }, attestations: [] }
+    ]
+  });
+  await setDoc(doc(db, "people", "d-person-ambiguous"), {
+    firstName: "Ambigu", lastName: "Fictif",
+    professions: [
+      { label: "meunier", dateInfo: { type: "year", year: 1900 } },
+      { label: "meunier", dateInfo: { type: "year", year: 1900 } }
+    ]
+  });
+  for (const id of ["d-doc-1", "d-doc-2", "d-doc-3"]) {
+    await setDoc(doc(db, "documents", id), { title: `Document ${id}`, type: "Acte de naissance" });
+  }
+
+  // ── Critère 1 : création d'une profession autonome ────────────────────────
+  await factStore.create({
+    id: "d-fact-1", subjectId: "d-person-fact", factType: "profession",
+    revisionId: "d-fact-rev-1", eventId: "d-fact-ev-1", data: factData,
+    actorUid: adminUid, reason: "Création fictive"
+  });
+  const firstHead = (await getDoc(doc(db, "genealogyFacts", "d-fact-1"))).data();
+  assert.equal(firstHead.version, 1);
+  assert.equal(firstHead.subjectKind, "person");
+  assert.equal(firstHead.subjectId, "d-person-fact");
+  assert.equal(firstHead.factType, "profession");
+  assert.equal(firstHead.revisionId, "d-fact-rev-1");
+  assert.equal(firstHead.legacyOrigin, null);
+  assert.equal(firstHead.state, "active");
+  const listed = await factStore.listBySubject("d-person-fact", { factType: "profession" });
+  assert.equal(listed.items.length, 1);
+  const history = await factStore.listHistory("d-fact-1");
+  assert.equal(history.items.length, 1);
+
+  // ── Critère 2 : correction avec conservation intégrale de l'historique ────
+  await factStore.revise({
+    id: "d-fact-1", expectedRevisionId: "d-fact-rev-1", revisionId: "d-fact-rev-2",
+    eventId: "d-fact-ev-2", data: { ...factData, dateInfo: { type: "between", from: 1900, to: 1904 } },
+    actorUid: adminUid, reason: "Période attestée jusqu'en 1904"
+  });
+  const correctedHead = (await getDoc(doc(db, "genealogyFacts", "d-fact-1"))).data();
+  assert.equal(correctedHead.version, 2);
+  assert.equal(correctedHead.revisionId, "d-fact-rev-2");
+  const oldRevision = (await getDoc(doc(db, "genealogyFactRevisions", "d-fact-rev-1"))).data();
+  assert.equal(oldRevision.data.dateInfo.to, 1920, "l'ancienne révision est intacte");
+  assert.equal(oldRevision.previousRevisionId, null);
+  const newRevision = (await getDoc(doc(db, "genealogyFactRevisions", "d-fact-rev-2"))).data();
+  assert.equal(newRevision.previousRevisionId, "d-fact-rev-1");
+  assert.equal((await factStore.listHistory("d-fact-1")).items.length, 2);
+
+  // ── Critère 3 : concurrence entre deux corrections ────────────────────────
+  await assert.rejects(factStore.revise({
+    id: "d-fact-1", expectedRevisionId: "d-fact-rev-1", revisionId: "d-fact-rev-stale",
+    eventId: "d-fact-ev-stale", data: factData, actorUid: adminUid, reason: "Écriture concurrente"
+  }), /changé/);
+  assert.equal((await getDoc(doc(db, "genealogyFacts", "d-fact-1"))).data().version, 2);
+  assert.equal((await factStore.listHistory("d-fact-1")).items.length, 2, "la concurrence ne crée aucune révision");
+
+  // ── Critère 19 : écritures directes incohérentes refusées ────────────────
+  await expectPermissionDenied(updateDoc(doc(db, "genealogyFactRevisions", "d-fact-rev-1"), {
+    data: { ...oldRevision.data, label: "autre" }
+  }));
+  await expectPermissionDenied(deleteDoc(doc(db, "genealogyFactRevisions", "d-fact-rev-1")));
+  await expectPermissionDenied(deleteDoc(doc(db, "genealogyFacts", "d-fact-1")));
+  const orphanRevision = writeBatch(db);
+  orphanRevision.set(doc(db, "genealogyFactRevisions", "d-fact-orphan-rev"), {
+    objectId: "d-fact-inexistant", revisionNumber: 1, schemaVersion: 1, previousRevisionId: null,
+    authorUid: adminUid, createdAt: serverTimestamp(),
+    data: { schemaVersion: 1, factType: "profession", label: "Orphelin", dateInfo: null, place: null, attributes: {} },
+    eventId: "d-fact-orphan-ev"
+  });
+  await expectPermissionDenied(orphanRevision.commit());
+  const directHead = writeBatch(db);
+  directHead.set(doc(db, "genealogyFacts", "d-fact-direct"), {
+    subjectKind: "person", subjectId: "d-person-fact", factType: "profession",
+    revisionId: "d-fact-direct-rev", version: 1, schemaVersion: 1, state: "active", legacyOrigin: null,
+    createdAt: serverTimestamp(), createdBy: adminUid, updatedAt: serverTimestamp(), updatedBy: adminUid,
+    eventId: "d-fact-direct-ev"
+  });
+  await expectPermissionDenied(directHead.commit());
+
+  // ── Critères 5-8 : transition individuelle, idempotence, écriture concurrente ──
+  const personBefore = (await getDoc(doc(db, "people", "d-person-legacy"))).data();
+  const conversion = await factStore.convertLegacyProfession({
+    personId: "d-person-legacy", entryId: "d-prof-1",
+    factId: "d-fact-converted", revisionId: "d-fact-converted-rev-1",
+    eventId: "d-fact-converted-ev-1", actorUid: adminUid,
+    reason: "Conversion explicite d'une entrée identifiée"
+  });
+  assert.equal(conversion.version, 1);
+  assert.equal(conversion.legacyOrigin.entryId, "d-prof-1");
+  assert.equal(conversion.legacyOrigin.kind, "people.professions");
+  const personAfter = (await getDoc(doc(db, "people", "d-person-legacy"))).data();
+  assert.deepEqual(personAfter.professions, personBefore.professions,
+    "les professions et leurs attestations historiques ne sont pas touchées");
+  assert.equal(personBefore.professionFactLinks, undefined);
+  assert.equal(Object.keys(personAfter.professionFactLinks).length, 1, "une seule revendication de conversion");
+  assert.equal(personAfter.professionFactLinks["d-fact-converted"], "d-prof-1");
+  assert.equal(personAfter.updatedBy, adminUid);
+  const repeat = await factStore.convertLegacyProfession({
+    personId: "d-person-legacy", entryId: "d-prof-1",
+    factId: "d-fact-converted", revisionId: "d-fact-converted-rev-1",
+    eventId: "d-fact-converted-ev-1", actorUid: adminUid, reason: "Conversion rappelée"
+  });
+  assert.equal(repeat.alreadyConverted, true, "l'opération est idempotente");
+  await assert.rejects(factStore.convertLegacyProfession({
+    personId: "d-person-legacy", entryId: "d-prof-1",
+    factId: "d-fact-converted-duplicate", revisionId: "d-fact-duplicate-rev",
+    eventId: "d-fact-duplicate-ev", actorUid: adminUid, reason: "Double conversion"
+  }), /déjà convertie/);
+  await assert.rejects(factStore.convertLegacyProfession({
+    personId: "d-person-ambiguous", entryIndex: 0,
+    factId: "d-fact-ambiguous", revisionId: "d-fact-ambiguous-rev",
+    eventId: "d-fact-ambiguous-ev", actorUid: adminUid, reason: "Conversion ambiguë"
+  }), /identification n'est pas démontrée/);
+  const personStillWhole = (await getDoc(doc(db, "people", "d-person-ambiguous"))).data();
+  assert.equal(personStillWhole.professions.length, 2, "une entrée ambiguë est conservée et non convertie");
+
+  // Un ancien chemin d'écriture ne peut pas modifier l'entrée convertie.
+  const legacySnapshot = (await getDoc(doc(db, "people", "d-person-legacy"))).data();
+  await expectDenied(updateDoc(doc(db, "people", "d-person-legacy"), {
+    professions: legacySnapshot.professions.map(entry => entry.id === "d-prof-1" ? { ...entry, label: " autre" } : entry)
+  }));
+  await expectDenied(updateDoc(doc(db, "people", "d-person-legacy"), {
+    professions: legacySnapshot.professions.slice(1)
+  }));
+  assert.deepEqual((await getDoc(doc(db, "people", "d-person-legacy"))).data(), legacySnapshot);
+
+  // ── Lecture commune : une seule représentation officielle, attestations conservées ──
+  const convertedHead = (await getDoc(doc(db, "genealogyFacts", "d-fact-converted"))).data();
+  const convertedRevision = (await getDoc(doc(db, "genealogyFactRevisions", convertedHead.revisionId))).data();
+  const merged = mergeProfessionViews({
+    legacyEntries: legacySnapshot.professions,
+    facts: [{ ...convertedHead, id: "d-fact-converted", data: convertedRevision.data }],
+    factLinks: legacySnapshot.professionFactLinks
+  });
+  assert.equal(merged.entries.length, 2, "aucun doublon entre représentations");
+  assert.equal(merged.convertedLegacy.length, 1);
+  assert.equal(merged.divergences.length, 0);
+  const autonomousEntry = merged.entries.find(entry => entry.autonomous);
+  assert.deepEqual(autonomousEntry.attestations, legacySnapshot.professions[0].attestations);
+  assert.equal(autonomousEntry.editable, false);
+  // Le champ de correspondance est strictement append-only, même pour un admin.
+  await expectDenied(updateDoc(doc(db, "people", "d-person-legacy"), { professionFactLinks: {} }));
+  await expectDenied(updateDoc(doc(db, "people", "d-person-legacy"), {
+    professionFactLinks: { ...legacySnapshot.professionFactLinks, "d-fact-converted": "autre-cle" }
+  }));
+
+  // ── Critère 22 (E) : correction d'une profession versionnée sans réécriture des attestations ──
+  await factStore.revise({
+    id: "d-fact-converted", expectedRevisionId: "d-fact-converted-rev-1",
+    revisionId: "d-fact-converted-rev-2", eventId: "d-fact-converted-ev-2",
+    data: { label: "cultivateur", dateInfo: { type: "between", from: 1900, to: 1904 } },
+    actorUid: adminUid, reason: "Correction de la période"
+  });
+  const untouchedLegacy = (await getDoc(doc(db, "people", "d-person-legacy"))).data();
+  assert.deepEqual(untouchedLegacy.professions, personBefore.professions, "les attestations et professions historiques sont strictement identiques");
+  assert.equal(Object.keys(untouchedLegacy.professionFactLinks).length, 1);
+  assert.equal((await getDoc(doc(db, "genealogyFactRevisions", "d-fact-converted-rev-1"))).data().data.dateInfo.to, 1920);
+  assert.equal((await getDoc(doc(db, "genealogyFacts", "d-fact-converted"))).data().version, 2);
+
+  // ── Critères 10-11 : plusieurs affirmations par fait, une affirmation pour plusieurs faits ──
+  await factStore.create({
+    id: "d-fact-2", subjectId: "d-person-fact", factType: "profession",
+    revisionId: "d-fact-2-rev-1", eventId: "d-fact-2-ev-1",
+    data: { label: "maçon" }, actorUid: adminUid, reason: "Second fait fictif"
+  });
+  const assertionInput = (year, documentId) => ({
+    documentId, kind: "occupation", literalValue: "cultivateur",
+    subjects: [{ personId: "d-person-fact", role: "subject" }],
+    references: [{ documentId }],
+    referenceDateInfo: { type: "year", year },
+    attestedPeriod: null,
+    readingUncertainty: "certain", identificationUncertainty: "certain", interpretationUncertainty: "certain"
+  });
+  await assertionStore.create({
+    id: "d-assertion-1", revisionId: "d-assertion-rev-1", eventId: "d-assertion-ev-1",
+    data: assertionInput(1904, "d-doc-1"), actorUid: adminUid, reason: "Affirmation 1904"
+  });
+  await assertionStore.create({
+    id: "d-assertion-2", revisionId: "d-assertion-rev-2", eventId: "d-assertion-ev-2",
+    data: assertionInput(1912, "d-doc-2"), actorUid: adminUid, reason: "Affirmation 1912"
+  });
+
+  // ── Critère 9 et 22 (F) : ajout d'un justificatif sans écriture sur le fait ──
+  const buildProof = ({ id, factId, factRevisionId, assertionId, assertionRevisionId, documentId, scope, personIds = ["d-person-fact"] }) => createGenealogyProof({
+    id, factId, factType: "profession", personIds, documentId,
+    sourceValue: "cultivateur", relation: "supports", interpretation: "Rapprochement explicite",
+    assertionId, assertionRevisionId, factRevisionId, scope
+  });
+  const factSnapshotBeforeProof = (await getDoc(doc(db, "genealogyFacts", "d-fact-1"))).data();
+  const proofOne = buildProof({
+    id: "d-proof-1", factId: "d-fact-1", factRevisionId: "d-fact-rev-2",
+    assertionId: "d-assertion-1", assertionRevisionId: "d-assertion-rev-1",
+    documentId: "d-doc-1", scope: "punctual-mention"
+  });
+  await collaborationStore.createOfficial({
+    type: "proof", id: "d-proof-1", revisionId: "d-proof-rev-1", eventId: "d-proof-ev-1",
+    data: proofOne, actorUid: adminUid, reason: "Ajout d'un justificatif"
+  });
+  const proofTwo = buildProof({
+    id: "d-proof-2", factId: "d-fact-1", factRevisionId: "d-fact-rev-2",
+    assertionId: "d-assertion-2", assertionRevisionId: "d-assertion-rev-2",
+    documentId: "d-doc-2", scope: "punctual-mention"
+  });
+  await collaborationStore.createOfficial({
+    type: "proof", id: "d-proof-2", revisionId: "d-proof-rev-2", eventId: "d-proof-ev-2",
+    data: proofTwo, actorUid: adminUid, reason: "Seconde affirmation sur le même fait"
+  });
+  const proofThree = buildProof({
+    id: "d-proof-3", factId: "d-fact-2", factRevisionId: "d-fact-2-rev-1",
+    assertionId: "d-assertion-1", assertionRevisionId: "d-assertion-rev-1",
+    documentId: "d-doc-1", scope: "partial"
+  });
+  await collaborationStore.createOfficial({
+    type: "proof", id: "d-proof-3", revisionId: "d-proof-rev-3", eventId: "d-proof-ev-3",
+    data: proofThree, actorUid: adminUid, reason: "La même affirmation sert un second fait"
+  });
+  assert.deepEqual((await getDoc(doc(db, "genealogyFacts", "d-fact-1"))).data(), factSnapshotBeforeProof,
+    "l'ajout d'un justificatif ne modifie ni la tête ni la version du fait");
+  assert.equal((await factStore.listHistory("d-fact-1")).items.length, 2);
+  const proofByPerson = await factStore.listBySubject("d-person-fact");
+  assert.equal(proofByPerson.items.length, 2);
+
+  // ── Critère 19 : références falsifiées refusées même en batch ─────────────
+  const bogusProofBatch = writeBatch(db);
+  bogusProofBatch.set(doc(db, "genealogyProofs", "d-proof-bogus"), {
+    data: { ...proofOne, factRevisionId: "d-fact-rev-absente" }, version: 1, revisionId: "d-proof-bogus-rev",
+    createdAt: serverTimestamp(), createdBy: adminUid, updatedAt: serverTimestamp(), updatedBy: adminUid,
+    eventId: "d-proof-bogus-ev"
+  });
+  bogusProofBatch.set(doc(db, "genealogyProofRevisions", "d-proof-bogus-rev"), {
+    objectId: "d-proof-bogus", authorUid: adminUid, createdAt: serverTimestamp(), previousRevisionId: null,
+    data: { ...proofOne, factRevisionId: "d-fact-rev-absente" }, eventId: "d-proof-bogus-ev"
+  });
+  bogusProofBatch.set(doc(db, "genealogyEvents", "d-proof-bogus-ev"), {
+    eventType: "proof.created", objectType: "proof", objectId: "d-proof-bogus", actorUid: adminUid,
+    createdAt: serverTimestamp(), previousVersionId: null, newVersionId: "d-proof-bogus-rev",
+    reason: "Révision de fait inexistante"
+  });
+  await expectPermissionDenied(bogusProofBatch.commit());
+
+  const wrongSubjectBatch = writeBatch(db);
+  wrongSubjectBatch.set(doc(db, "genealogyProofs", "d-proof-wrong-subject"), {
+    data: { ...proofOne, personIds: ["d-autre-personne"] }, version: 1, revisionId: "d-proof-wrong-rev",
+    createdAt: serverTimestamp(), createdBy: adminUid, updatedAt: serverTimestamp(), updatedBy: adminUid,
+    eventId: "d-proof-wrong-ev"
+  });
+  wrongSubjectBatch.set(doc(db, "genealogyProofRevisions", "d-proof-wrong-rev"), {
+    objectId: "d-proof-wrong-subject", authorUid: adminUid, createdAt: serverTimestamp(), previousRevisionId: null,
+    data: { ...proofOne, personIds: ["d-autre-personne"] }, eventId: "d-proof-wrong-ev"
+  });
+  wrongSubjectBatch.set(doc(db, "genealogyEvents", "d-proof-wrong-ev"), {
+    eventType: "proof.created", objectType: "proof", objectId: "d-proof-wrong-subject", actorUid: adminUid,
+    createdAt: serverTimestamp(), previousVersionId: null, newVersionId: "d-proof-wrong-rev",
+    reason: "Sujet du fait absent des sujets du justificatif"
+  });
+  await expectPermissionDenied(wrongSubjectBatch.commit());
+
+  // ── Critère 14 : détachement sans perte de connaissance ──────────────────
+  const detached = detachProofFromFact(proofTwo, { reason: "Le lien n'est plus pertinent" });
+  await collaborationStore.reviseOfficial({
+    type: "proof", id: "d-proof-2", revisionId: "d-proof-rev-4", eventId: "d-proof-ev-4",
+    data: detached, reason: "Détachement explicite", actorUid: adminUid,
+    expectedRevisionId: "d-proof-rev-2"
+  });
+  assert.equal((await getDoc(doc(db, "genealogyProofRevisions", "d-proof-rev-2"))).data().data.linkState, "attached");
+  assert.equal((await getDoc(doc(db, "genealogyProofRevisions", "d-proof-rev-4"))).data().data.linkState, "detached");
+  assert.equal((await getDoc(doc(db, "documents", "d-doc-2"))).exists(), true, "le document d'origine est conservé");
+  assert.equal((await getDoc(doc(db, "genealogyAssertions", "d-assertion-2"))).exists(), true, "l'affirmation est conservée");
+  assert.equal((await factStore.listHistory("d-fact-1")).items.length, 2, "le fait n'a pas été réécrit");
+
+  // ── Conclusion référençant exactement les révisions examinées ────────────
+  const conclusionData = createConclusionRevision({
+    id: "d-conclusion-rev-1", conclusionId: "d-conclusion-1", factId: "d-fact-1",
+    factType: "profession", subjectKind: "person", subjectId: "d-person-fact",
+    status: "provisional", retainedValue: "cultivateur",
+    justification: "Deux documents indépendants", reason: "Premier examen", actorRole: "admin",
+    examinedProofIds: ["d-proof-1", "d-proof-2"],
+    decisiveProofIds: ["d-proof-1"],
+    factRevisionId: "d-fact-rev-2",
+    examinedProofRevisions: [
+      { proofId: "d-proof-1", revisionId: "d-proof-rev-1" },
+      { proofId: "d-proof-2", revisionId: "d-proof-rev-2" }
+    ],
+    examinedAssertionRevisions: [
+      { assertionId: "d-assertion-1", revisionId: "d-assertion-rev-1" },
+      { assertionId: "d-assertion-2", revisionId: "d-assertion-rev-2" }
+    ]
+  });
+  await collaborationStore.createOfficial({
+    type: "conclusion", id: "d-conclusion-1", revisionId: "d-conclusion-rev-1",
+    eventId: "d-conclusion-ev-1", data: conclusionData, actorUid: adminUid, reason: "Conclusion fictive"
+  });
+  assert.equal((await getDoc(doc(db, "conclusionRevisions", "d-conclusion-rev-1"))).data().data.factRevisionId, "d-fact-rev-2");
+
+  // ── Les références historiques sont validées par la callable elle-même ────
+  // Les Rules refusent toute écriture SDK de ces collections : le serveur doit
+  // en plus refuser une révision inexistante, un couple preuve/révision
+  // incohérent et un justificatif examiné sans référence exacte.
+  const conclusionPayload = (revisionId, eventId, dataOverrides) => ({
+    id: "d-conclusion-srv", factId: "d-fact-1", factType: "profession",
+    revisionId, eventId,
+    data: { ...conclusionData, id: revisionId, conclusionId: "d-conclusion-srv", ...dataOverrides },
+    reason: "Contrôle serveur des références historiques"
+  });
+  const serverRefusal = error => /failed-precondition|invalid-argument/.test(error?.code || "")
+    && /révision citée n’existe pas|Chaque justificatif examiné/.test(error?.message || "");
+  await assert.rejects(
+    invokeBusinessCommand("conclusion.create",
+      conclusionPayload("d-conclusion-srv-rev", "d-conclusion-srv-ev", { factRevisionId: "d-fact-rev-absente" })),
+    serverRefusal,
+    "la callable refuse une révision de fait inexistante"
+  );
+  await assert.rejects(
+    invokeBusinessCommand("conclusion.create", conclusionPayload("d-conclusion-srv-rev", "d-conclusion-srv-ev", {
+      examinedProofIds: ["d-proof-1"],
+      examinedProofRevisions: [{ proofId: "d-proof-1", revisionId: "d-proof-rev-absente" }]
+    })),
+    serverRefusal,
+    "la callable refuse une révision de preuve inexistante"
+  );
+  await assert.rejects(
+    invokeBusinessCommand("conclusion.create",
+      conclusionPayload("d-conclusion-srv-rev", "d-conclusion-srv-ev", {
+        examinedProofIds: ["d-proof-1", "d-proof-2", "d-proof-3"]
+      })),
+    serverRefusal,
+    "la callable refuse un justificatif examiné sans référence exacte"
+  );
+  assert.equal((await getDoc(doc(db, "factConclusions", "d-conclusion-srv"))).exists(), false,
+    "aucune tête n’est créée après un refus de référence");
+  assert.equal((await getDoc(doc(db, "conclusionRevisions", "d-conclusion-srv-rev"))).exists(), false,
+    "aucune révision n’est créée après un refus de référence");
+  assert.equal((await getDoc(doc(db, "genealogyEvents", "d-conclusion-srv-ev"))).exists(), false,
+    "aucun événement n’est créé après un refus de référence");
+  // La même commande avec des références exactes est acceptée.
+  await invokeBusinessCommand("conclusion.create",
+    conclusionPayload("d-conclusion-srv-ok", "d-conclusion-srv-ok-ev", {}));
+  assert.equal((await getDoc(doc(db, "factConclusions", "d-conclusion-srv"))).exists(), true,
+    "création serveur acceptée avec des références exactes");
+  assert.equal((await getDoc(doc(db, "conclusionRevisions", "d-conclusion-srv-ok"))).data().data.factRevisionId,
+    "d-fact-rev-2", "révision de fait citée exactement conservée");
+  assert.deepEqual((await getDoc(doc(db, "factConclusions", "d-conclusion-srv"))).data().data.currentRevisionId,
+    "d-conclusion-srv-ok", "tête pointant vers la révision serveur créée");
+  assert.equal((await getDoc(doc(db, "genealogyEvents", "d-conclusion-srv-ok-ev"))).exists(), true,
+    "événement métier journalisé pour la création serveur");
+
+  const bogusConclusionBatch = writeBatch(db);
+  bogusConclusionBatch.set(doc(db, "factConclusions", "d-conclusion-bogus"), {
+    data: { ...conclusionData, factRevisionId: "d-fact-rev-absente" }, version: 1,
+    revisionId: "d-conclusion-bogus-rev", createdAt: serverTimestamp(), createdBy: adminUid,
+    updatedAt: serverTimestamp(), updatedBy: adminUid, eventId: "d-conclusion-bogus-ev"
+  });
+  bogusConclusionBatch.set(doc(db, "conclusionRevisions", "d-conclusion-bogus-rev"), {
+    objectId: "d-conclusion-bogus", authorUid: adminUid, createdAt: serverTimestamp(), previousRevisionId: null,
+    data: { ...conclusionData, factRevisionId: "d-fact-rev-absente" }, eventId: "d-conclusion-bogus-ev"
+  });
+  bogusConclusionBatch.set(doc(db, "genealogyEvents", "d-conclusion-bogus-ev"), {
+    eventType: "conclusion.created", objectType: "conclusion", objectId: "d-conclusion-bogus",
+    actorUid: adminUid, createdAt: serverTimestamp(), previousVersionId: null,
+    newVersionId: "d-conclusion-bogus-rev", reason: "Révision de fait inexistante"
+  });
+  await expectPermissionDenied(bogusConclusionBatch.commit());
+
+  // ── Critère 20 : autorisations inchangées ─────────────────────────────────
+  await signOutAll();
+  await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+  assert.equal((await factStore.listBySubject("d-person-fact")).items.length, 2, "lecture approuvée conservée");
+  await expectPermissionDenied(factStore.create({
+    id: "d-fact-member", subjectId: "d-person-fact", factType: "profession",
+    revisionId: "d-fact-member-rev", eventId: "d-fact-member-ev", data: { label: "Membre" },
+    actorUid: memberUid, reason: "Écriture non autorisée"
+  }));
+  await expectPermissionDenied(updateDoc(doc(db, "people", "d-person-legacy"), {
+    professionFactLinks: { "d-fact-member": "d-prof-1" }
+  }));
+  await expectPermissionDenied(factStore.convertLegacyProfession({
+    personId: "d-person-legacy", entryIndex: 1, factId: "d-fact-member-converted",
+    revisionId: "d-fact-member-rev", eventId: "d-fact-member-ev", actorUid: memberUid,
+    reason: "Conversion non autorisée"
+  }));
+  await signOutAll();
+});
+
+test("les règles préservent les éléments relationnels et attestations déjà présents", async () => {
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const personRef = doc(db, "people", "person-history-protected");
+  const familyRef = doc(db, "families", "family-history-protected");
+  await setDoc(personRef, { firstName: "Ancien", lastName: "Fictif", lifeEvents: [{ id: "event-1", attestations: [{ id: "att-1" }] }] });
+  await expectDenied(updateDoc(personRef, { lifeEvents: [] }));
+  await updateDoc(personRef, { notes: "Modification ordinaire conservée" });
+  await setDoc(familyRef, { partnerIds: ["parent-1", "parent-2"], childIds: ["child-1"], marriageAttestations: [{ id: "marriage-att-1" }] });
+  await expectDenied(updateDoc(familyRef, { partnerIds: ["parent-1"], childIds: ["child-1"], marriageAttestations: [] }));
+  await expectDenied(deleteDoc(familyRef));
+  assert.equal((await getDoc(familyRef)).data().partnerIds.length, 2);
+});
+
+test("DIFF R2 — scénarios minimaux A–J pour les règles personne, foyer et arbre", async t => {
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const person = id => doc(db, "people", `diff-r2-${id}`);
+  const family = id => doc(db, "families", `diff-r2-${id}`);
+  const runCase = async (name, id, operation, verify) => {
+    await t.test(`DIFF R2 ${name} — ${id}`, async () => {
+      try {
+        await operation();
+        await verify();
+      } finally {
+        await deleteEmulatorFixture(["people", `diff-r2-${id}`]);
+        await deleteEmulatorFixture(["families", `diff-r2-${id}`]);
+        if (id === "j") await deleteEmulatorFixture(["trees", "diff-r2-tree-j"]);
+      }
+    });
+  };
+
+  await runCase("A création", "a", async () => {
+    await setDoc(person("a"), { firstName: "Fictive", lastName: "A" });
+  }, async () => assert.equal((await getDoc(person("a"))).exists(), true));
+
+  await runCase("B modification sans historique", "b", async () => {
+    await setDoc(person("b"), { firstName: "Fictive", lastName: "B" });
+    await updateDoc(person("b"), { notes: "Note corrigée" });
+  }, async () => assert.equal((await getDoc(person("b"))).data().notes, "Note corrigée"));
+
+  await runCase("C modification avec historique", "c", async () => {
+    await setDoc(person("c"), {
+      firstName: "Fictive", lastName: "C",
+      lifeEvents: [{ id: "event-c", attestations: [{ id: "att-c" }] }]
+    });
+    await updateDoc(person("c"), { notes: "Historique préservé" });
+  }, async () => {
+    const saved = (await getDoc(person("c"))).data();
+    assert.equal(saved.notes, "Historique préservé");
+    assert.equal(saved.lifeEvents[0].attestations[0].id, "att-c");
+  });
+
+  await runCase("D ajout profession", "d", async () => {
+    await setDoc(person("d"), {
+      firstName: "Fictive", lastName: "D", professions: []
+    });
+    await expectPermissionDenied(updateDoc(person("d"), {
+      professions: [{ id: "profession-d", label: "Maçon", attestations: [] }]
+    }));
+    await invokeBusinessCommand("profession.legacy-edit", {
+      action: "add", personId: `diff-r2-d`, entry: { id: "profession-d", label: "Maçon" },
+      eventId: "diff-r2-d-event",
+      reason: "Ajout métier via callable"
+    });
+  }, async () => {
+    assert.equal((await getDoc(person("d"))).data().professions[0].id, "profession-d");
+    assert.equal((await getDoc(doc(db, "genealogyEvents", "diff-r2-d-event"))).data().eventType, "legacy.profession.add");
+  });
+
+  await runCase("E correction profession avec attestations", "e", async () => {
+    await setDoc(person("e"), {
+      firstName: "Fictive", lastName: "E",
+      professions: [{ id: "profession-001", label: "Maçon", year: 1900, attestations: [{ id: "att-e" }] }]
+    });
+    const entry = { id: "profession-001", label: "Maçon", year: 1900, attestations: [{ id: "att-e" }] };
+    await expectPermissionDenied(updateDoc(person("e"), {
+      professions: [{ ...entry, year: 1904 }]
+    }));
+    await invokeBusinessCommand("profession.legacy-edit", {
+      action: "revise", personId: "diff-r2-e", entryId: entry.id,
+      expectedFingerprint: stableTestValue({ id: entry.id, label: entry.label, year: entry.year }), entry: { label: "Maçon", year: 1904 },
+      eventId: "diff-r2-e-event",
+      reason: "Correction métier via callable"
+    });
+  }, async () => {
+    const entry = (await getDoc(person("e"))).data().professions[0];
+    assert.equal(entry.id, "profession-001");
+    assert.equal(entry.year, 1904);
+    assert.equal(entry.attestations[0].id, "att-e");
+    assert.equal((await getDoc(doc(db, "genealogyEvents", "diff-r2-e-event"))).data().eventType, "legacy.profession.revise");
+  });
+
+  await runCase("F ajout attestation", "f", async () => {
+    await setDoc(person("f"), {
+      firstName: "Fictive", lastName: "F",
+      professions: [{ id: "profession-f", label: "Boulanger", attestations: [] }]
+    });
+    const entry = { id: "profession-f", label: "Boulanger", attestations: [] };
+    await expectPermissionDenied(updateDoc(person("f"), {
+      professions: [{ ...entry, attestations: [{ id: "att-f" }] }]
+    }));
+    await invokeBusinessCommand("profession.legacy-edit", {
+      action: "add-attestation", personId: "diff-r2-f", entryId: entry.id,
+      expectedFingerprint: stableTestValue({ id: entry.id, label: entry.label }),
+      attestation: { id: "att-f" }, eventId: "diff-r2-f-event",
+      reason: "Ajout métier d’attestation via callable"
+    });
+  }, async () => {
+    assert.equal((await getDoc(person("f"))).data().professions[0].attestations[0].id, "att-f");
+    assert.equal((await getDoc(doc(db, "genealogyEvents", "diff-r2-f-event"))).data().eventType, "legacy.profession.add-attestation");
+  });
+
+  await runCase("G suppression destructive refusée", "g", async () => {
+    await setDoc(person("g"), {
+      firstName: "Fictive", lastName: "G",
+      professions: [{ id: "profession-g", label: "Tisserand", attestations: [{ id: "att-g" }] }]
+    });
+    await expectPermissionDenied(updateDoc(person("g"), { professions: [] }));
+  }, async () => assert.equal((await getDoc(person("g"))).data().professions[0].attestations[0].id, "att-g"));
+
+  await runCase("H modification légitime foyer", "h", async () => {
+    await setDoc(family("h"), {
+      partnerIds: ["parent-h-1", "parent-h-2"], childIds: ["child-h"],
+      parentChildLinks: [{ parentId: "parent-h-1", childId: "child-h", type: "biological" }],
+      marriageAttestations: [{ id: "marriage-h" }], unionPlace: "Rome"
+    });
+    await updateDoc(family("h"), { unionPlace: "Turin" });
+  }, async () => assert.equal((await getDoc(family("h"))).data().unionPlace, "Turin"));
+
+  await runCase("I suppression relation dangereuse refusée", "i", async () => {
+    await setDoc(family("i"), {
+      partnerIds: ["parent-i-1", "parent-i-2"], childIds: [],
+      marriageAttestations: [{ id: "marriage-i" }]
+    });
+    await expectPermissionDenied(updateDoc(family("i"), {
+      partnerIds: ["parent-i-1"], marriageAttestations: []
+    }));
+  }, async () => {
+    const saved = (await getDoc(family("i"))).data();
+    assert.equal(saved.partnerIds.length, 2);
+    assert.equal(saved.marriageAttestations[0].id, "marriage-i");
+  });
+
+  await runCase("J modification référence arbre", "j", async () => {
+    await setDoc(doc(db, "trees", "diff-r2-tree-j"), validTreeRecord("Arbre différentiel fictif"));
+    await setDoc(person("j"), { firstName: "Fictive", lastName: "J" });
+    await updateDoc(person("j"), { treeId: "diff-r2-tree-j" });
+  }, async () => assert.equal((await getDoc(person("j"))).data().treeId, "diff-r2-tree-j"));
+});
+
 // ─── DOCUMENT CHUNKS (binaire) ──────────────────────────────────────────────
 test("chunks : un bloc de 700 Ko exact est accepté et relu octet pour octet", async () => {
   await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
@@ -305,7 +1023,7 @@ test("chunks : un bloc de 700 Ko exact est accepté et relu octet pour octet", a
   });
   const snap = await getDoc(doc(db, "documentChunks", chunkId));
   assert.deepEqual(snap.data().data.toUint8Array(), bytes);
-  await deleteDoc(doc(db, "documentChunks", chunkId));
+  await expectDenied(deleteDoc(doc(db, "documentChunks", chunkId)));
 });
 
 test("chunks : un bloc de 700 Ko + 1 octet est refusé", async () => {
@@ -340,10 +1058,16 @@ test("chunks : un fichier de 1,5 Mo en 3 blocs relu via le pipeline de lecture (
   const snapshots = await Promise.all(reads);
   const reconstruit = concatByteArrays(snapshots.map(s => s.data().data.toUint8Array()));
   assert.deepEqual(reconstruit, bytes);
-  for (let index = 0; index < parties.length; index++) await deleteDoc(doc(db, "documentChunks", documentChunkId(documentId, version, index)));
+  for (let index = 0; index < parties.length; index++) await expectDenied(deleteDoc(doc(db, "documentChunks", documentChunkId(documentId, version, index))));
+  const afterAttempts = await Promise.all(parties.map((_, index) => getDoc(doc(db, "documentChunks", documentChunkId(documentId, version, index)))));
+  assert.deepEqual(
+    concatByteArrays(afterAttempts.map(snapshot => snapshot.data().data.toUint8Array())),
+    bytes,
+    "l’original complet reste reconstructible octet pour octet après les tentatives de suppression"
+  );
 });
 
-test("chunks : suppression de toutes les versions quand un fichier est remplacé (miroir deleteFileChunks)", async () => {
+test("chunks : remplacement et purge des anciennes versions refusés par les règles", async () => {
   await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
   const documentId = "doc-remplacement";
   const v1 = "v1", v2 = "v2";
@@ -357,26 +1081,91 @@ test("chunks : suppression de toutes les versions quand un fichier est remplacé
   await setDoc(doc(db, "documentChunks", documentChunkId(documentId, v2, 0)), {
     documentId, version: v2, index: 0, data: Bytes.fromUint8Array(new Uint8Array([42]))
   });
-  await setDoc(doc(db, "documents", documentId), { title: "Nouveau", storageMode: "firestore-chunks", chunkVersion: v2, chunkCount: 1, storedSize: 1 });
-  for (let index = 0; index < 3; index++) await deleteDoc(doc(db, "documentChunks", documentChunkId(documentId, v1, index)));
-  // Vérifications.
-  assert.equal((await getDoc(doc(db, "documents", documentId))).data().chunkVersion, v2);
-  assert.equal((await getDoc(doc(db, "documentChunks", documentChunkId(documentId, v1, 0)))).exists(), false);
+  await expectDenied(setDoc(doc(db, "documents", documentId), { title: "Nouveau", storageMode: "firestore-chunks", chunkVersion: v2, chunkCount: 1, storedSize: 1 }));
+  for (const [field, value] of Object.entries({
+    fileName: "remplacement.pdf",
+    fileSize: 99,
+    storedSize: 99,
+    mimeType: "application/octet-stream",
+    compressed: true,
+    storageMode: "external",
+    chunkVersion: v2,
+    chunkCount: 1,
+    fileData: "AA==",
+    fileUrl: "https://example.invalid/autre",
+    storagePath: "autre/fichier"
+  })) {
+    await expectDenied(updateDoc(doc(db, "documents", documentId), { [field]: value }));
+  }
+  await updateDoc(doc(db, "documents", documentId), { title: "Métadonnée indépendante corrigée" });
+  for (let index = 0; index < 3; index++) await expectDenied(deleteDoc(doc(db, "documentChunks", documentChunkId(documentId, v1, index))));
+  const metadata = (await getDoc(doc(db, "documents", documentId))).data();
+  assert.equal(metadata.chunkVersion, v1);
+  assert.equal(metadata.title, "Métadonnée indépendante corrigée");
+  assert.equal((await getDoc(doc(db, "documentChunks", documentChunkId(documentId, v1, 0)))).exists(), true);
   assert.deepEqual((await getDoc(doc(db, "documentChunks", documentChunkId(documentId, v2, 0)))).data().data.toUint8Array(), new Uint8Array([42]));
-  await deleteDoc(doc(db, "documents", documentId));
-  await deleteDoc(doc(db, "documentChunks", documentChunkId(documentId, v2, 0)));
+  await expectDenied(deleteDoc(doc(db, "documents", documentId)));
+  await expectDenied(deleteDoc(doc(db, "documentChunks", documentChunkId(documentId, v2, 0))));
+});
+
+test("chunks : fragment immuable même pour admin et en batch, création distincte autorisée", async () => {
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const ref = doc(db, "documentChunks", documentChunkId("doc-immutable", "v1", 0));
+  const original = {
+    documentId: "doc-immutable",
+    version: "v1",
+    index: 0,
+    data: Bytes.fromUint8Array(new Uint8Array([11, 22, 33]))
+  };
+  await setDoc(ref, original);
+
+  await expectPermissionDenied(updateDoc(ref, {
+    data: Bytes.fromUint8Array(new Uint8Array([99]))
+  }));
+  await expectPermissionDenied(setDoc(ref, {
+    ...original,
+    data: Bytes.fromUint8Array(new Uint8Array([98]))
+  }));
+  await expectPermissionDenied(setDoc(ref, {
+    data: Bytes.fromUint8Array(new Uint8Array([97]))
+  }, { merge: true }));
+  await expectPermissionDenied(updateDoc(ref, { data: deleteField() }));
+  await expectPermissionDenied(updateDoc(ref, {
+    data: Bytes.fromUint8Array(new Uint8Array())
+  }));
+  await expectPermissionDenied(updateDoc(ref, {
+    documentId: "autre-document"
+  }));
+  const concurrent = await Promise.allSettled([
+    updateDoc(ref, { version: "v2" }),
+    setDoc(ref, { ...original, index: 9 })
+  ]);
+  assert.ok(concurrent.every(result => result.status === "rejected"), "les mutations concurrentes du fragment existant sont refusées");
+  const batch = writeBatch(db);
+  batch.update(ref, { documentId: "autre-document", data: Bytes.fromUint8Array(new Uint8Array([0])) });
+  await expectPermissionDenied(batch.commit());
+
+  const stored = (await getDoc(ref)).data();
+  assert.equal(stored.documentId, original.documentId);
+  assert.equal(stored.version, original.version);
+  assert.equal(stored.index, original.index);
+  assert.deepEqual(stored.data.toUint8Array(), new Uint8Array([11, 22, 33]));
+
+  const next = doc(db, "documentChunks", documentChunkId("doc-immutable", "v2", 0));
+  await setDoc(next, { ...original, version: "v2", data: Bytes.fromUint8Array(new Uint8Array([44])) });
+  assert.deepEqual((await getDoc(next)).data().data.toUint8Array(), new Uint8Array([44]));
 });
 
 // ─── DOCUMENTS ──────────────────────────────────────────────────────────────
-test("documents : création, lecture et suppression par un admin", async () => {
+test("documents : création et lecture; suppression physique refusée", async () => {
   await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
   const ref = doc(db, "documents", "document-test-a");
   await setDoc(ref, { title: "Extrait de naissance", type: "Extrait", fileName: "acte.pdf", mimeType: "application/pdf", personIds: ["person-test-valide"], notes: "lisible" });
   const snap = await getDoc(ref);
   assert.equal(snap.exists(), true);
   assert.equal(snap.data().fileName, "acte.pdf");
-  await deleteDoc(ref);
-  assert.equal((await getDoc(ref)).exists(), false);
+  await expectDenied(deleteDoc(ref));
+  assert.equal((await getDoc(ref)).exists(), true);
 });
 
 test("SECURITE 8B : un contributeur garde les droits documents historiques mais ne peut pas modifier une preuve officielle", async () => {
@@ -411,8 +1200,8 @@ test("SECURITE 8B : un contributeur garde les droits documents historiques mais 
     await setDoc(chunkRef, { documentId: legacyDocumentId, version: "legacy-v1", index: 0, data: Bytes.fromUint8Array(new Uint8Array([1, 2, 3])) });
     assert.equal((await getDoc(documentRef)).data().notes, "Modifiable par un contributeur approuvé selon la règle historique");
     await expectDenied(updateDoc(proofRef, { data: { id: officialProofId, factId: "fact-fixture", technicalStatus: "historical" }, version: 2, revisionId: "lot8b-other-revision", updatedAt: serverTimestamp(), updatedBy: memberUid, eventId: "lot8b-other-event" }));
-    await deleteDoc(documentRef);
-    await deleteDoc(chunkRef);
+    await expectDenied(deleteDoc(documentRef));
+    await expectDenied(deleteDoc(chunkRef));
   } finally {
     await signOutAll();
     await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
@@ -492,7 +1281,7 @@ test("people : un membre approuvé peut écrire une personne (règle item : isAp
   const ref = doc(db, "people", "person-ecriture-membre");
   await setDoc(ref, { lastName: "Test", firstName: "X" });
   assert.equal((await getDoc(ref)).exists(), true);
-  await deleteDoc(ref);
+  await deleteEmulatorFixture(["people", "person-ecriture-membre"]);
 });
 
 test("catch-all : écriture dans une collection inconnue refusée", async () => {
@@ -1138,12 +1927,12 @@ test("transfert multiple atomique : seuls les identifiants sélectionnés change
     assert.equal(paulAfter.notes, "Masqué conservé");
     assert.deepEqual((await getDoc(familyRef)).data(), familyBefore, "aucune famille ni relation n'est écrite");
   } finally {
-    for (const id of ids) await deleteDoc(doc(db, "people", id));
-    await deleteDoc(familyRef);
+    for (const id of ids) await deleteEmulatorFixture(["people", id]);
+    await deleteEmulatorFixture(["families", familyId]);
   }
 });
 
-test("transfert multiple atomique : relation modifiée durant la transaction annule tout le groupe", async () => {
+test("transfert multiple : conflit concurrent réel sur une personne annule le transfert en bloc", async () => {
   await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
   const personA = "multi-emulator-conflict-a", personB = "multi-emulator-conflict-b";
   const familyRef = doc(db, "families", "multi-emulator-conflict-family");
@@ -1181,16 +1970,18 @@ test("transfert multiple atomique : relation modifiée durant la transaction ann
     });
 
     await readFinished;
-    await updateDoc(familyRef, { parentChildLinks: [{ parentId: personA, childId: personB, type: "adoptive" }] });
+    await expectPermissionDenied(updateDoc(familyRef, { parentChildLinks: [{ parentId: personA, childId: personB, type: "adoptive" }] }));
+    await updateDoc(doc(db, "people", personA), { treeId: TREE_FIXTURE_ID });
     releaseTransaction();
-    await assert.rejects(transfer, /Relations modifiées/);
-    assert.ok(attempts >= 2, "Firestore relit la transaction après conflit");
-    assert.equal((await getDoc(doc(db, "people", personA))).data().treeId, undefined, "aucune écriture partielle sur A");
-    assert.equal((await getDoc(doc(db, "people", personB))).data().treeId, undefined, "aucune écriture partielle sur B");
+    await assert.rejects(transfer, /Choisissez un arbre différent|Toutes les personnes sélectionnées|relations modifiées/i);
+    assert.ok(attempts >= 2, "Firestore a relu la transaction après la mutation concurrente persistée");
+    assert.equal((await getDoc(doc(db, "people", personA))).data().treeId, TREE_FIXTURE_ID, "la modification concurrente légitime est préservée");
+    assert.equal((await getDoc(doc(db, "people", personB))).data().treeId, undefined, "aucun transfert partiel du second membre");
+    assert.deepEqual((await getDoc(familyRef)).data().parentChildLinks, [], "la relation reste intacte");
   } finally {
-    await deleteDoc(doc(db, "people", personA));
-    await deleteDoc(doc(db, "people", personB));
-    await deleteDoc(familyRef);
+    await deleteEmulatorFixture(["people", personA]);
+    await deleteEmulatorFixture(["people", personB]);
+    await deleteEmulatorFixture(["families", "multi-emulator-conflict-family"]);
   }
 });
 
@@ -1208,7 +1999,7 @@ test("limite du transfert multiple : 20 treeId se mettent à jour dans une seule
     });
     for (const id of ids) assert.equal((await getDoc(doc(db, "people", id))).data().treeId, TREE_FIXTURE_ID);
   } finally {
-    for (const id of ids) await deleteDoc(doc(db, "people", id));
+    for (const id of ids) await deleteEmulatorFixture(["people", id]);
   }
 });
 
@@ -1258,12 +2049,12 @@ test("transfert multiple : treeId sélectionnés atomiques, foyers et non-sélec
     assert.equal(paulAfter.notes, "Masqué conservé");
     assert.deepEqual((await getDoc(familyRef)).data(), familyBefore, "aucune relation n'est réécrite");
   } finally {
-    for (const id of ids) await deleteDoc(doc(db, "people", id));
-    await deleteDoc(familyRef);
+    for (const id of ids) await deleteEmulatorFixture(["people", id]);
+    await deleteEmulatorFixture(["families", familyId]);
   }
 });
 
-test("transfert multiple : modification concurrente d'un foyer annule toutes les écritures", async () => {
+test("transfert multiple : conflit concurrent sur métadonnée relit puis préserve les données", async () => {
   await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
   const personA = "multi-emulator-conflict-a", personB = "multi-emulator-conflict-b";
   const familyId = "multi-emulator-conflict-family";
@@ -1299,16 +2090,19 @@ test("transfert multiple : modification concurrente d'un foyer annule toutes les
     });
 
     await readFinished;
-    await updateDoc(familyRef, { parentChildLinks: [{ parentId: personA, childId: personB, type: "adoptive" }] });
+    await expectPermissionDenied(updateDoc(familyRef, { parentChildLinks: [{ parentId: personA, childId: personB, type: "adoptive" }] }));
+    await updateDoc(doc(db, "people", personA), { notes: "Note concurrente préservée" });
     releaseTransaction();
-    await assert.rejects(transfer, /Relations modifiées/);
-    assert.ok(attempts >= 2, "la transaction relit après le conflit de version Firestore");
-    assert.equal((await getDoc(doc(db, "people", personA))).data().treeId, undefined, "aucune écriture partielle sur A");
-    assert.equal((await getDoc(doc(db, "people", personB))).data().treeId, undefined, "aucune écriture partielle sur B");
+    await transfer;
+    assert.ok(attempts >= 2, "Firestore a relu après une véritable écriture concurrente sur le document lu");
+    assert.equal((await getDoc(doc(db, "people", personA))).data().treeId, TREE_FIXTURE_ID);
+    assert.equal((await getDoc(doc(db, "people", personB))).data().treeId, TREE_FIXTURE_ID);
+    assert.equal((await getDoc(doc(db, "people", personA))).data().notes, "Note concurrente préservée");
+    assert.deepEqual((await getDoc(familyRef)).data().parentChildLinks, []);
   } finally {
-    await deleteDoc(doc(db, "people", personA));
-    await deleteDoc(doc(db, "people", personB));
-    await deleteDoc(familyRef);
+    await deleteEmulatorFixture(["people", personA]);
+    await deleteEmulatorFixture(["people", personB]);
+    await deleteEmulatorFixture(["families", familyId]);
   }
 });
 
@@ -1590,11 +2384,13 @@ test("LOT 6 : propositions, données officielles, historique immuable, notificat
   assert.deepEqual((await getDoc(doc(db, "documents", linkedDocumentIds[0]))).data(), { title: "Document de bibliothèque 1", type: "Acte de naissance" },
     "la création et la révision des sources ne copient ni ne modifient la fiche/fichier Documents");
   await expectDenied(updateDoc(doc(db, "sourceRevisions", "lot6-source-revision-2"), { data: { title: "effacée" } }));
-  await store.createOfficial({
+  await assert.rejects(store.createOfficial({
     type: "conclusion", id: "lot6-official-conclusion", revisionId: "lot6-conclusion-revision",
     eventId: "lot6-conclusion-created-event", data: { status: "provisional", retainedValue: null },
     reason: "Conclusion documentée", actorUid: adminUid
-  });
+  }), /Conclusion invalide|invalide/);
+  assert.equal((await getDoc(doc(db, "factConclusions", "lot6-official-conclusion"))).exists(), false,
+    "une conclusion incomplète ne crée aucun objet");
   await signOutAll();
   await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
   await expectDenied(updateDoc(doc(db, "factConclusions", "lot6-official-conclusion"), { data: { status: "established" } }));
@@ -1704,19 +2500,14 @@ test("suppression définitive : preuve isolée, révisions, événements et noti
       reason: "Réexamen avant suppression", administratorUids: [adminUid],
       notificationIds: ["supp-notif-1"], actorUid: adminUid
     });
-    const result = await store.deleteOfficial({ type: "proof", id: "supp-proof-free", actorUid: adminUid });
-    assert.ok(result.revisions >= 2, "toutes les révisions propres de la fiche sont supprimées");
-    assert.equal((await getDoc(doc(db, "genealogyProofs", "supp-proof-free"))).exists(), false, "fiche supprimée");
-    assert.equal((await getDocs(query(collection(db, "genealogyProofRevisions"), where("objectId", "==", "supp-proof-free")))).size, 0, "révisions supprimées");
-    assert.equal((await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", "supp-proof-free")))).size, 0, "événements supprimés");
-    assert.equal((await getDocs(query(collection(db, "genealogyNotifications"), where("objectId", "==", "supp-proof-free"), where("recipientUid", "==", adminUid)))).size, 0, "notifications supprimées");
+    await expectDenied(deleteDoc(doc(db, "genealogyProofs", "supp-proof-free")));
+    const deletion = await store.deleteOfficial({ type: "proof", id: "supp-proof-free", actorUid: adminUid });
+    assert.equal(deletion.deleted, true, "la callable admin exécute la suppression validée");
+    assert.equal((await getDoc(doc(db, "genealogyProofs", "supp-proof-free"))).exists(), false, "tête supprimée via la commande serveur");
+    assert.equal((await getDocs(query(collection(db, "genealogyProofRevisions"), where("objectId", "==", "supp-proof-free")))).size, 0, "révisions supprimées atomiquement");
+    assert.equal((await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", "supp-proof-free")))).size, 0, "événements supprimés atomiquement");
+    assert.equal((await getDoc(doc(db, "genealogyNotifications", "supp-notif-1"))).exists(), false, "notification du demandeur supprimée");
   } finally {
-    await Promise.all([
-      deleteDoc(doc(db, "genealogyProofs", "supp-proof-free")).catch(() => {}),
-      getDocs(query(collection(db, "genealogyProofRevisions"), where("objectId", "==", "supp-proof-free"))).then(snap => Promise.all(snap.docs.map(item => deleteDoc(item.ref)))),
-      getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", "supp-proof-free"))).then(snap => Promise.all(snap.docs.map(item => deleteDoc(item.ref))))
-    ]);
-    await deleteDoc(doc(db, "genealogyNotifications", "supp-notif-1")).catch(() => {});
     await signOutAll();
   }
 });
@@ -1747,21 +2538,21 @@ test("suppression définitive : permissions et dépendances", async () => {
     await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
     await expectDenied(deleteDoc(doc(db, "genealogyProofs", "supp-proof-linked")));
     await expectDenied(deleteDoc(doc(db, "sourceDocuments", "supp-source-b")));
+    await assert.rejects(
+      () => invokeBusinessCommand("official.delete", { type: "proof", id: "supp-proof-linked", lockToken: "member-forbidden-token" }),
+      error => error?.code === "permission-denied",
+      "la callable de suppression est réservée à l’administrateur approuvé"
+    );
     await signOutAll();
     await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
     // 3. la suppression d'une révision seule (head encore présent) est refusée par les règles
     await expectDenied(deleteDoc(doc(db, "genealogyProofRevisions", "supp-rev-pl")));
-    // 4. après détachement : preuve supprimée puis source supprimable
+    // 4. suppression admin officielle par commande serveur, puis retrait de la source devenue sans dépendance.
     await store.deleteOfficial({ type: "proof", id: "supp-proof-linked", actorUid: adminUid });
+    assert.equal((await getDoc(doc(db, "genealogyProofs", "supp-proof-linked"))).exists(), false, "preuve supprimée via la commande serveur");
     await store.deleteOfficial({ type: "source", id: "supp-source-b", actorUid: adminUid });
-    assert.equal((await getDoc(doc(db, "sourceDocuments", "supp-source-b"))).exists(), false, "source isolée supprimée après détachement");
+    assert.equal((await getDoc(doc(db, "sourceDocuments", "supp-source-b"))).exists(), false, "source supprimée après retrait de sa dépendance");
   } finally {
-    await deleteDoc(doc(db, "genealogyProofs", "supp-proof-linked")).catch(() => {});
-    await deleteDoc(doc(db, "sourceDocuments", "supp-source-b")).catch(() => {});
-    await getDocs(query(collection(db, "genealogyProofRevisions"), where("objectId", "==", "supp-proof-linked"))).then(snap => Promise.all(snap.docs.map(item => deleteDoc(item.ref)))).catch(() => {});
-    await getDocs(query(collection(db, "sourceRevisions"), where("objectId", "==", "supp-source-b"))).then(snap => Promise.all(snap.docs.map(item => deleteDoc(item.ref)))).catch(() => {});
-    await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", "supp-proof-linked"))).then(snap => Promise.all(snap.docs.map(item => deleteDoc(item.ref)))).catch(() => {});
-    await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", "supp-source-b"))).then(snap => Promise.all(snap.docs.map(item => deleteDoc(item.ref)))).catch(() => {});
     await signOutAll();
   }
 });
@@ -1830,12 +2621,11 @@ test("suppression définitive : une révision concurrente est refusée sous verr
     continueRevision.resolve();
     await expectDenied(revision);
     continueCollection.resolve();
-    const result = await deletion;
-    assert.equal(result.deleted, true, "la suppression verrouillée réussit après la collecte");
-    assert.equal((await getDoc(doc(db, "genealogyProofs", proofId))).exists(), false, "head supprimé");
-    assert.equal((await getDocs(query(collection(db, "genealogyProofRevisions"), where("objectId", "==", proofId)))).size, 0, "aucune révision orpheline");
-    assert.equal((await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", proofId)))).size, 0, "aucun événement orphelin");
-    assert.equal((await getDoc(doc(db, "officialDeletionLocks", "proof", "objects", proofId))).exists(), false, "verrou retiré avec la suppression");
+    assert.equal((await deletion).deleted, true, "après refus de la révision concurrente, la commande supprime sous le verrou détenu");
+    assert.equal((await getDoc(doc(db, "genealogyProofs", proofId))).exists(), false, "tête supprimée par la commande serveur");
+    assert.equal((await getDocs(query(collection(db, "genealogyProofRevisions"), where("objectId", "==", proofId)))).size, 0, "historique supprimé dans la même transaction");
+    assert.equal((await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", proofId)))).size, 0, "événement supprimé dans la même transaction");
+    assert.equal((await getDoc(doc(db, "officialDeletionLocks", "proof", "objects", proofId))).exists(), false, "verrou supprimé atomiquement par la commande");
   } finally {
     continueRevision.resolve();
     continueCollection.resolve();
@@ -1902,11 +2692,11 @@ test("suppression définitive : une nouvelle dépendance Source → Preuve est r
     assert.equal((await getDoc(doc(db, "genealogyProofRevisions", "supp-race-dependent-r1"))).exists(), false, "la tentative refusée ne crée pas de révision orpheline");
     assert.equal((await getDoc(doc(db, "genealogyEvents", "supp-race-dependent-e1"))).exists(), false, "la tentative refusée ne crée pas d'événement partiel");
     continueCollection.resolve();
-    const result = await deletion;
-    assert.equal(result.deleted, true, "la source isolée est supprimée après la recherche verrouillée");
-    assert.equal((await getDoc(doc(db, "sourceDocuments", sourceId))).exists(), false, "source supprimée");
-    assert.equal((await getDocs(query(collection(db, "genealogyProofs"), where("data.documentId", "==", sourceId)))).size, 0, "aucune preuve ne référence une source absente");
-    assert.equal((await getDocs(query(collection(db, "sourceRevisions"), where("objectId", "==", sourceId)))).size, 0, "aucune révision de source orpheline");
+    assert.equal((await deletion).deleted, true, "la callable finalise après le refus de la dépendance concurrente");
+    assert.equal((await getDoc(doc(db, "sourceDocuments", sourceId))).exists(), false, "source supprimée sans dépendance");
+    assert.equal((await getDocs(query(collection(db, "genealogyProofs"), where("data.documentId", "==", sourceId)))).size, 0, "la tentative de dépendance concurrente est absente");
+    assert.equal((await getDocs(query(collection(db, "sourceRevisions"), where("objectId", "==", sourceId)))).size, 0, "révision supprimée dans la transaction serveur");
+    assert.equal((await getDoc(doc(db, "officialDeletionLocks", "source", "objects", sourceId))).exists(), false, "verrou supprimé atomiquement");
   } finally {
     continueCreation.resolve();
     continueCollection.resolve();
@@ -1948,7 +2738,6 @@ test("suppression définitive : une erreur de collecte ne présente pas une supp
     await signOutAll();
   }
 });
-
 
 // ─── LOT 2B.2 : BROUILONS SYNCHRONISÉS (transcriptionDrafts) ────────────────
 // Collection privée par propriétaire : aucun test n'écrit ailleurs que dans
@@ -2327,6 +3116,377 @@ test("LOT 2B.2 incrément 3 — brouillon incomplet autorisé, révision traduct
     assert.equal(head.data().data.translationFr, "Ada, fille de Giuseppe", "traduction française enregistrée");
     assert.equal(head.data().data.transcriptionIt, "Ada, figlia di Giuseppe", "texte italien inchangé");
   } finally {
+    await signOutAll();
+  }
+});
+
+
+// ─── LOT 01-B2-F : index de sujets et marqueur de conversion ────────────────
+
+test("B4 : index sujet calculé par callable; falsifications SDK directes refusées", async () => {
+  await signOutAll();
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  try {
+    const documentId = "b2f-assert-document";
+    await setDoc(doc(db, "people", "b2f-person-a"), { firstName: "Ada", lastName: "Fictif" });
+    await setDoc(doc(db, "people", "b2f-person-b"), { firstName: "Grace", lastName: "Fictif" });
+    await setDoc(doc(db, "documents", documentId), { title: "Acte fictif B2-F", type: "Acte de naissance" });
+
+    const buildAssertion = (suffix, subjects, subjectPersonIds) => {
+      const batch = writeBatch(db);
+      const stamp = serverTimestamp();
+      batch.set(doc(db, "genealogyAssertions", suffix), {
+        documentId, sourceId: null, subjectPersonIds, revisionId: `${suffix}-rev`,
+        version: 1, schemaVersion: 1, state: "active", createdAt: stamp, createdBy: adminUid,
+        updatedAt: stamp, updatedBy: adminUid, eventId: `${suffix}-ev`
+      });
+      batch.set(doc(db, "genealogyAssertionRevisions", `${suffix}-rev`), {
+        objectId: suffix, revisionNumber: 1, schemaVersion: 1, previousRevisionId: null,
+        authorUid: adminUid, createdAt: stamp, eventId: `${suffix}-ev`,
+        data: {
+          schemaVersion: 1, documentId, sourceId: null, kind: "person-name",
+          literalValue: "Ada", normalizedValue: "Ada", translation: null, interpretation: null,
+          subjects, subjectPersonIds, references: [],
+          eventDateInfo: null, referenceDateInfo: null, actDateInfo: null, collectionDateInfo: null,
+          attestedPeriod: null, readingUncertainty: "certain", identificationUncertainty: "certain",
+          interpretationUncertainty: "certain", comments: "Fixture B2-F"
+        }
+      });
+      batch.set(doc(db, "genealogyEvents", `${suffix}-ev`), {
+        eventType: "assertion.created", objectType: "assertion", objectId: suffix,
+        actorUid: adminUid, createdAt: stamp, previousVersionId: null,
+        newVersionId: `${suffix}-rev`, reason: "Fixture B2-F"
+      });
+      return batch;
+    };
+
+    const oneSubject = [{ personId: "b2f-person-a", role: "subject" }];
+
+    // Les anciens clients n'ont plus le droit d'écrire directement la tête,
+    // même si leur incohérence paraît détectable par les Rules.
+    await expectPermissionDenied(
+      buildAssertion("b2f-foreign", oneSubject, ["b2f-person-a", "b2f-person-inconnue"]).commit());
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", "b2f-foreign"))).exists(), false,
+      "aucune tête n'est créée pour un index contenant une personne étrangère");
+
+    await expectPermissionDenied(
+      buildAssertion("b2f-duplicate", oneSubject, ["b2f-person-a", "b2f-person-a"]).commit());
+    assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", "b2f-duplicate-rev"))).exists(), false,
+      "aucune révision n'est créée pour un index dupliqué");
+
+    await expectPermissionDenied(buildAssertion("b2f-falsified", oneSubject, ["b2f-person-autre"]).commit());
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", "b2f-falsified"))).exists(), false);
+
+    const store = createGenealogyAssertionStore(db, {
+      doc, collection, query, where, limit, startAfter, getDoc, getDocs, runTransaction, serverTimestamp
+    });
+    await store.create({
+      id: "b2f-unidentified", revisionId: "b2f-unidentified-rev", eventId: "b2f-unidentified-event",
+      data: { documentId, kind: "free-text", literalValue: "Mention", subjects: [
+        { personId: null, label: "nom illisible", role: "mentioned", identification: "unidentified", identificationUncertainty: "illegible" }
+      ] }, actorUid: adminUid
+    });
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", "b2f-unidentified"))).exists(), true,
+      "une affirmation sans personne identifiée reste créable avec un index vide");
+    await store.create({
+      id: "b2f-multi", revisionId: "b2f-multi-rev", eventId: "b2f-multi-event",
+      data: { documentId, kind: "relationship", subjects: [
+        { personId: "b2f-person-a", role: "parent" }, { personId: "b2f-person-b", role: "child" }
+      ], subjectPersonIds: ["b2f-person-foreign"] }, actorUid: adminUid
+    });
+    const saved = (await getDoc(doc(db, "genealogyAssertions", "b2f-multi"))).data();
+    assert.deepEqual(saved.subjectPersonIds, ["b2f-person-a", "b2f-person-b"]);
+    assert.equal((await store.listByPerson("b2f-person-a")).items.some(item => item.id === "b2f-multi"), true);
+    assert.equal((await store.listByPerson("b2f-person-b")).items.some(item => item.id === "b2f-multi"), true);
+    assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", "b2f-multi-rev"))).data().data.subjectPersonIds.join(","), "b2f-person-a,b2f-person-b");
+  } finally {
+    await signOutAll();
+  }
+});
+
+test("B4 : les anciens clients ne peuvent pas créer, remplacer ni supprimer des marqueurs de conversion", async () => {
+  await signOutAll();
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  try {
+    const professions = [{ id: "b2f-entry-0", label: "Maçon", attestations: [] }];
+    await setDoc(doc(db, "people", "b2f-marker-99"), {
+      firstName: "Fictif", lastName: "QuatreVingtDixNeuf", professions
+    });
+    await expectPermissionDenied(updateDoc(doc(db, "people", "b2f-marker-99"), {
+      professionFactLinks: { forged: "b2f-entry-0" }
+    }));
+    await expectPermissionDenied(updateDoc(doc(db, "people", "b2f-marker-99"), { professions: [] }));
+    const untouched = (await getDoc(doc(db, "people", "b2f-marker-99"))).data().professions;
+    assert.deepEqual(untouched, professions,
+      "les attestations et l'entrée legacy sont conservées après les refus directs");
+    assert.equal("professionFactLinks" in (await getDoc(doc(db, "people", "b2f-marker-99"))).data(), false);
+    await signOutAll();
+    await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+    await assert.rejects(invokeBusinessCommand("profession.legacy-edit", {
+      action: "add", personId: "b2f-marker-99", entry: { id: "forged-entry", label: "Usurpée" },
+      eventId: "b2f-member-event", reason: "Tentative non autorisée"
+    }), error => /permission-denied/i.test(error?.code || ""));
+    assert.deepEqual((await getDoc(doc(db, "people", "b2f-marker-99"))).data().professions, professions,
+      "la callable refuse également le membre sans mutation partielle");
+  } finally {
+    await signOutAll();
+  }
+});
+
+/* ── GF01/GF02 : la compatibilité information ↔ fait est autoritative à la
+   persistance. Les refus viennent des Rules Firestore (écriture SDK directe
+   comprise), jamais du seul filtre d'interface. ─────────────────────────── */
+test("GF02 : rapprochements compatibles, refus autoritatifs, droits et effets partiels", async () => {
+  const strictRules = await readFile(new URL("../firestore.rules", import.meta.url), "utf8");
+  const CONTROL = "|| proofAssertionLinkConsistent(data);";
+  const preControlRules = strictRules.replace(CONTROL, "|| true;");
+  assert.notEqual(preControlRules, strictRules,
+    "la simulation des règles d’avant le contrôle doit réellement neutraliser le contrôle");
+  const putRules = async content => {
+    const response = await fetch(`http://${HOST}:${EMULATOR_PORT}/emulator/v1/projects/${EMULATOR_PROJECT_ID}:securityRules`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rules: { files: [{ name: "firestore.rules", content }] } })
+    });
+    assert.equal(response.ok, true, `chargement des règles : ${response.status} ${await response.text()}`);
+  };
+
+  await signOutAll();
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const collaboration = createGenealogyCollaborationStore(db, {
+    doc, collection, query, where, limit, getDoc, getDocs, runTransaction, serverTimestamp
+  });
+  const assertionStore = createGenealogyAssertionStore(db, {
+    doc, collection, query, where, limit, getDoc, getDocs, runTransaction, serverTimestamp
+  });
+
+  /* ── Fixtures fictives (aucune donnée réelle) ───────────────────────────── */
+  for (const id of ["gf-person-a", "gf-person-b", "gf-person-c", "gf-person-d"]) {
+    await setDoc(doc(db, "people", id), { firstName: "Fictif", lastName: id.slice(-1).toUpperCase() });
+  }
+  await setDoc(doc(db, "families", "gf-family"), {
+    partnerIds: ["gf-person-a", "gf-person-b"], childIds: [], relationType: "marriage"
+  });
+  await setDoc(doc(db, "families", "gf-family-other"), {
+    partnerIds: ["gf-person-c", "gf-person-d"], childIds: [], relationType: "marriage"
+  });
+  await setDoc(doc(db, "documents", "gf-doc"), { title: "Document fictif GF02", type: "Acte de mariage" });
+  await setDoc(doc(db, "documents", "gf-doc-2"), { title: "Second document fictif GF02", type: "Acte de naissance" });
+
+  const assertionInput = (kind, subjectIds) => ({
+    documentId: "gf-doc",
+    kind,
+    literalValue: "valeur fictive",
+    subjects: subjectIds.map(personId => ({ personId, role: "subject" })),
+    references: [{ documentId: "gf-doc" }]
+  });
+  const createAssertion = (id, kind, subjectIds) => assertionStore.create({
+    id, revisionId: `${id}-rev-1`, eventId: `${id}-ev-1`,
+    data: assertionInput(kind, subjectIds), actorUid: adminUid, reason: "Affirmation fictive GF02"
+  });
+  await createAssertion("gf-assertion-name", "person-name", ["gf-person-a"]);
+  await createAssertion("gf-assertion-occupation", "occupation", ["gf-person-a"]);
+  await createAssertion("gf-assertion-free", "free-text", ["gf-person-a"]);
+  await createAssertion("gf-assertion-date", "date", ["gf-person-a", "gf-person-b"]);
+
+  const buildProof = ({ id, factId, factType, owner, assertionId, relation = "supports", scope = "whole-fact", personIds = ["gf-person-a"] }) => createGenealogyProof({
+    id, factId, factType, factOwnerPersonId: owner ?? null, personIds, documentId: "gf-doc",
+    sourceValue: "valeur fictive", relation, scope,
+    assertionId: assertionId ?? null,
+    assertionRevisionId: assertionId ? `${assertionId}-rev-1` : null
+  });
+  const writeProof = (proof, reason = "Rapprochement fictif GF02") => collaboration.createOfficial({
+    type: "proof", id: proof.id, revisionId: `${proof.id}-rev-1`, eventId: `${proof.id}-ev-1`,
+    data: proof, actorUid: adminUid, reason
+  });
+  const expectNoPartialEffect = async (id, promise) => {
+    await expectPermissionDenied(promise);
+    assert.equal((await getDoc(doc(db, "genealogyProofs", id))).exists(), false, `${id} : aucune tête écrite`);
+    assert.equal((await getDoc(doc(db, "genealogyProofRevisions", `${id}-rev-1`))).exists(), false, `${id} : aucune révision écrite`);
+    assert.equal((await getDoc(doc(db, "genealogyEvents", `${id}-ev-1`))).exists(), false, `${id} : aucun événement métier écrit`);
+  };
+
+  try {
+    /* ── 1. Données historiques : un rapprochement incompatible existe déjà.
+       Il est semé avec les règles d’avant le contrôle, exactement comme les
+       données écrites avant la mise en place de GF02. ─────────────────────── */
+    await putRules(preControlRules);
+    const historical = buildProof({
+      id: "gf-proof-historical", factId: "fact~person.r1~gf-person-a~person.gender",
+      factType: "person.gender", owner: "gf-person-a", assertionId: "gf-assertion-name",
+      relation: "mentions", scope: "attribute"
+    });
+    await writeProof(historical, "Rapprochement historique fictif (avant le contrôle)");
+    await putRules(strictRules);
+
+    const stored = (await getDoc(doc(db, "genealogyProofs", "gf-proof-historical"))).data();
+    assert.equal(stored.data.assertionRevisionId, "gf-assertion-name-rev-1",
+      "le rapprochement historique reste lisible avec ses références");
+    assert.equal(stored.version, 1);
+
+    /* Sa révision (lien inchangé) et son détachement restent possibles. */
+    const revisedHistorical = { ...stored.data, sourceValue: "valeur corrigée" };
+    await collaboration.reviseOfficial({
+      type: "proof", id: "gf-proof-historical", revisionId: "gf-proof-historical-rev-2",
+      eventId: "gf-proof-historical-ev-2", data: revisedHistorical,
+      reason: "Correction de la valeur documentaire", actorUid: adminUid,
+      expectedRevisionId: "gf-proof-historical-rev-1"
+    });
+    assert.equal((await getDoc(doc(db, "genealogyProofRevisions", "gf-proof-historical-rev-2"))).data().data.sourceValue,
+      "valeur corrigée", "la révision d’un lien historique reste possible");
+    const detached = detachProofFromFact(revisedHistorical, {
+      reason: "Détachement fictif", eventId: "gf-proof-historical-ev-3", actorUid: adminUid
+    });
+    await collaboration.reviseOfficial({
+      type: "proof", id: "gf-proof-historical", revisionId: "gf-proof-historical-rev-3",
+      eventId: "gf-proof-historical-ev-3", data: detached,
+      reason: "Détachement du rapprochement historique", actorUid: adminUid,
+      expectedRevisionId: "gf-proof-historical-rev-2"
+    });
+    assert.equal((await getDoc(doc(db, "genealogyProofs", "gf-proof-historical"))).data().data.linkState,
+      "detached", "le détachement d’un rapprochement historique reste possible");
+
+    /* ── 2. Refus autoritatifs : toute nouvelle tentative incompatible échoue
+       dans les Rules, sans aucun effet métier partiel. ───────────────────── */
+    await expectNoPartialEffect("gf-proof-nature", writeProof(buildProof({
+      id: "gf-proof-nature", factId: "fact~person.r1~gf-person-a~person.gender",
+      factType: "person.gender", owner: "gf-person-a", assertionId: "gf-assertion-occupation"
+    })));
+    /* Même tentative, refusée par une écriture directe sur la collection
+       (contournement du circuit tête + révision + événement). */
+    await expectPermissionDenied(setDoc(doc(db, "genealogyProofs", "gf-proof-direct"), {
+      data: buildProof({ id: "gf-proof-direct", factId: "fact~person.r1~gf-person-a~person.gender", factType: "person.gender", owner: "gf-person-a", assertionId: "gf-assertion-occupation" }),
+      version: 1, revisionId: "gf-proof-direct-rev-1", createdAt: serverTimestamp(), createdBy: adminUid,
+      updatedAt: serverTimestamp(), updatedBy: adminUid, eventId: "gf-proof-direct-ev-1"
+    }));
+
+    /* Un nom de personne ne justifie jamais un sexe (GF-CA02). */
+    await expectNoPartialEffect("gf-proof-name-gender", writeProof(buildProof({
+      id: "gf-proof-name-gender", factId: "fact~person.r1~gf-person-a~person.gender",
+      factType: "person.gender", owner: "gf-person-a", assertionId: "gf-assertion-name"
+    })));
+
+    /* Une information libre n’a aucune compatibilité universelle (GF-CA03). */
+    await expectNoPartialEffect("gf-proof-free-profession", writeProof(buildProof({
+      id: "gf-proof-free-profession", factId: "fact~person.r1~gf-person-a~person.profession.label",
+      factType: "person.profession.label", owner: "gf-person-a", assertionId: "gf-assertion-free"
+    })));
+
+    /* Sujet incompatible : le fait concerne une autre personne. */
+    await expectNoPartialEffect("gf-proof-other-subject", writeProof(buildProof({
+      id: "gf-proof-other-subject", factId: "fact~person.r1~gf-person-b~person.profession.label",
+      factType: "person.profession.label", owner: "gf-person-b", assertionId: "gf-assertion-occupation"
+    })));
+
+    /* Contournement : type déclaré compatible, fait réellement visé autre. */
+    await expectNoPartialEffect("gf-proof-forged-type", writeProof(buildProof({
+      id: "gf-proof-forged-type", factId: "fact~person.r1~gf-person-a~person.gender",
+      factType: "person.profession.label", owner: "gf-person-a", assertionId: "gf-assertion-occupation"
+    })));
+
+    /* Révision d'affirmation inexistante. */
+    await expectNoPartialEffect("gf-proof-ghost-revision", collaboration.createOfficial({
+      type: "proof", id: "gf-proof-ghost-revision", revisionId: "gf-proof-ghost-revision-rev-1",
+      eventId: "gf-proof-ghost-revision-ev-1",
+      data: { ...buildProof({ id: "gf-proof-ghost-revision", factId: "fact~person.r1~gf-person-a~person.profession.label", factType: "person.profession.label", owner: "gf-person-a" }), assertionId: "gf-assertion-occupation", assertionRevisionId: "gf-revision-fantome" },
+      actorUid: adminUid, reason: "Révision fantôme"
+    }));
+
+    /* Fait de foyer n'appartenant à aucun sujet de l'information. */
+    await expectNoPartialEffect("gf-proof-other-family", writeProof(buildProof({
+      id: "gf-proof-other-family", factId: "fact~family.r1~gf-family-other~family.union.date",
+      factType: "family.union.date", owner: "gf-family-other", assertionId: "gf-assertion-date",
+      personIds: ["gf-person-a", "gf-person-b"]
+    })));
+
+    for (const id of ["gf-assertion-name", "gf-assertion-occupation", "gf-assertion-free", "gf-assertion-date"]) {
+      assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", `${id}-rev-1`))).exists(), true,
+        `la révision ${id}-rev-1 existe avant les écritures légitimes`);
+    }
+    assert.equal((await getDoc(doc(db, "families", "gf-family"))).exists(), true, "le Foyer fictif existe");
+    assert.equal((await getDoc(doc(db, "families", "gf-family-other"))).exists(), true, "le second Foyer fictif existe");
+    /* ── 3. Chemins légitimes : contradictions, mentions partielles et faits
+       de foyer restent possibles. ────────────────────────────────────────── */
+    const allowed = [
+      ["gf-proof-dateperson", { factId: "fact~person~gf-person-a~birth.date", factType: "person.birth.date", owner: "gf-person-a", assertionId: "gf-assertion-date", personIds: ["gf-person-a", "gf-person-b"] }],
+      ["gf-proof-family", { factId: "fact~family.r1~gf-family~family.union.date", factType: "family.union.date", owner: "gf-family", assertionId: "gf-assertion-date", personIds: ["gf-person-a", "gf-person-b"] }],
+      ["gf-proof-compatible", { factId: "fact~person.r1~gf-person-a~person.profession.label", factType: "person.profession.label", owner: "gf-person-a", assertionId: "gf-assertion-occupation" }],
+      ["gf-proof-contradiction", { factId: "fact~person.r1~gf-person-a~person.profession.label", factType: "person.profession.label", owner: "gf-person-a", assertionId: "gf-assertion-occupation", relation: "contradicts", scope: "attribute" }],
+      ["gf-proof-partial", { factId: "fact~person.r1~gf-person-a~person.profession.label", factType: "person.profession.label", owner: "gf-person-a", assertionId: "gf-assertion-occupation", relation: "mentions", scope: "partial" }]
+    ];
+    for (const [id, spec] of allowed) {
+      await writeProof({ ...buildProof({ id, ...spec }), id });
+      assert.equal((await getDoc(doc(db, "genealogyProofs", id))).exists(), true, `${id} : rapprochement compatible accepté`);
+      assert.equal((await getDoc(doc(db, "genealogyProofRevisions", `${id}-rev-1`))).exists(), true, `${id} : révision écrite`);
+      assert.equal((await getDoc(doc(db, "genealogyEvents", `${id}-ev-1`))).exists(), true, `${id} : événement métier écrit`);
+    }
+    const familyProof = (await getDoc(doc(db, "genealogyProofs", "gf-proof-family"))).data().data;
+    assert.equal(familyProof.factOwnerPersonId, "gf-family", "le propriétaire du fait de foyer est conservé");
+    assert.deepEqual(familyProof.personIds, ["gf-person-a", "gf-person-b"], "les sujets sont conservés");
+
+    /* ── 4. Un membre non administrateur ne peut pas écrire de justificatif. ── */
+    await signOutAll();
+    await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+    await expectPermissionDenied(writeProof(buildProof({
+      id: "gf-proof-member", factId: "fact~person.r1~gf-person-a~person.profession.label",
+      factType: "person.profession.label", owner: "gf-person-a", assertionId: "gf-assertion-occupation"
+    })));
+    assert.equal((await getDoc(doc(db, "genealogyProofs", "gf-proof-member"))).exists(), false,
+      "aucune écriture de membre sur les justificatifs");
+
+    /* ── 5. Proposition : contribution autorisée, décision conforme, et
+       l'intégration officielle incompatible reste refusée. ───────────────── */
+    const proposal = createProposalDraft({
+      id: "gf-proposal-1", type: "proof", authorUid: memberUid,
+      targetType: "document", targetId: "gf-doc",
+      payload: { factId: "fact~person.r1~gf-person-a~person.gender", factType: "person.gender" }
+    });
+    await collaboration.createProposal({ proposal, eventId: "gf-proposal-ev-1", actorUid: memberUid });
+    await collaboration.submitProposal({ proposalId: "gf-proposal-1", eventId: "gf-proposal-ev-2", actorUid: memberUid });
+    await signOutAll();
+    await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await collaboration.decideProposal({
+      proposalId: "gf-proposal-1", decision: "accepted", reason: "Validée après examen",
+      eventId: "gf-proposal-ev-3", notificationId: "gf-proposal-notif-1", actorUid: adminUid
+    });
+    const decided = (await getDoc(doc(db, "genealogyProposals", "gf-proposal-1"))).data();
+    assert.equal(decided.status, "accepted", "la proposition compatible est validée selon les droits existants");
+    /* Les notifications sont privées : seul leur destinataire peut les lire. */
+    await signOutAll();
+    await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+    assert.equal((await getDoc(doc(db, "genealogyNotifications", "gf-proposal-notif-1"))).data().recipientUid, memberUid,
+      "l’auteur est notifié");
+    await signOutAll();
+    await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+    assert.equal((await getDoc(doc(db, "genealogyProofs", "gf-proof-from-proposal"))).exists(), false,
+      "l’acceptation ne crée aucune donnée officielle par elle-même");
+    await expectNoPartialEffect("gf-proof-from-proposal", writeProof(buildProof({
+      id: "gf-proof-from-proposal", factId: "fact~person.r1~gf-person-a~person.gender",
+      factType: "person.gender", owner: "gf-person-a", assertionId: "gf-assertion-name"
+    })));
+
+    /* ── 6. Commande serveur appelée avec un payload falsifié. ────────────── */
+    await assert.rejects(invokeBusinessCommand("assertion.create", {
+      id: "gf-assertion-forged", revisionId: "gf-assertion-forged-rev-1", eventId: "gf-assertion-forged-ev-1",
+      data: { ...assertionInput("occupation", ["gf-person-a"]), references: [{ documentId: "gf-doc-2" }] },
+      reason: "Payload falsifié"
+    }), error => /invalid-argument/i.test(error?.code || ""),
+    "une référence forgée est refusée par la callable");
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", "gf-assertion-forged"))).exists(), false,
+      "aucune affirmation n’est créée par un payload falsifié");
+
+    /* ── 7. Rejeu idempotent d’une commande déjà traitée. ─────────────────── */
+    const replay = await invokeBusinessCommand("assertion.create", {
+      id: "gf-assertion-occupation", revisionId: "gf-assertion-occupation-rev-1",
+      eventId: "gf-assertion-occupation-ev-1", data: assertionInput("occupation", ["gf-person-a"]),
+      reason: "Rejeu de la même commande"
+    });
+    assert.equal(replay.idempotent, true, "le rejeu est absorbé en idempotence");
+    const heads = await getDocs(query(collection(db, "genealogyAssertions")));
+    const occupationHeads = heads.docs.filter(snapshot => snapshot.id === "gf-assertion-occupation");
+    assert.equal(occupationHeads.length, 1, "aucune affirmation dupliquée par le rejeu");
+  } finally {
+    await putRules(strictRules);
     await signOutAll();
   }
 });

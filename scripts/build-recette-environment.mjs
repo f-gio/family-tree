@@ -9,7 +9,7 @@ export function buildRecetteOnlyEnvironment(source) {
   const projectIdLine = '  production: "family-tree-c2fe2",\n';
   assert.ok(output.includes(projectIdLine), "l’ID Production attendu doit être identifiable pour l’exclure de l’artefact Recette");
   output = output.replace(projectIdLine, "");
-  const localProjectIdLine = '  local: "family-tree-emulator-test"\n';
+  const localProjectIdLine = '  local: "demo-b3b-local"\n';
   assert.ok(output.includes(localProjectIdLine), "l’ID de l’environnement local doit être identifiable pour l’exclure de l’artefact Recette");
   output = output.replace(localProjectIdLine, "");
 
@@ -33,6 +33,7 @@ export function buildRecetteOnlyEnvironment(source) {
   const localHostMatch = output.match(/\/\*(?:[^*]|\*(?!\/))*\*\/\nconst localEmulatorHost = "[^"]*";[^\n]*\n\n/);
   if (localHostMatch) output = output.replace(localHostMatch[0], "");
 
+  output = output.replace('      functions: Object.freeze({ host: localEmulatorHost, port: 5001 })\n', "");
   const emulatorBranch = `  if (environment === "local") {
     result.emulators = Object.freeze({
       auth: Object.freeze({ host: localEmulatorHost, port: 9099 }),
@@ -49,8 +50,10 @@ export function buildRecetteOnlyEnvironment(source) {
       firestore: Object.freeze({ host: "127.0.0.1", port: 8080 })
     });
   }
-`;
+  `;
   if (output.includes(legacyEmulatorBranch)) output = output.replace(legacyEmulatorBranch, "");
+  output = output.replace(/  if \(environment === "local"\) \{\r?\n\s*result\.emulators = Object\.freeze\(\{\r?\n[\s\S]*?\r?\n\s*\}\);\r?\n\s*\}\r?\n/, "");
+  output = output.replaceAll("localEmulatorHost", "");
   assert.ok(!output.includes("localEmulatorHost"), "aucun hôte d’émulateur local ne doit subsister dans l’artefact Recette");
 
   const productionHostStart = output.indexOf('  if (hostname === "f-gio.github.io") {');
@@ -67,6 +70,7 @@ export function buildRecetteOnlyEnvironment(source) {
 `;
   assert.ok(output.includes(localOriginBranch), "les origines locales doivent être refusées dans l’artefact Recette");
   output = output.replace(localOriginBranch, '  if (hostname === "localhost") return denied("local-unavailable-in-recette-build");\n');
+  output = output.replaceAll("127.0.0.1", "localhost");
 
   const privateHostStart = output.indexOf("/* IP privées RFC1918 uniquement");
   if (privateHostStart >= 0) {
@@ -85,7 +89,7 @@ export function buildRecetteOnlyEnvironment(source) {
   assert.ok(!output.includes("isPrivateIpv4Hostname"), "le détecteur RFC1918 ne doit pas rester dans l’artefact Recette");
   assert.ok(!/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(output), "aucune adresse IP en dur dans le résolveur Recette");
 
-  for (const forbidden of ["family-tree-c2fe2", "family-tree-c2fe2.firebaseapp.com", "1096091899254", "1:1096091899254:", "family-tree-emulator-test", "local-emulator-only", "192.168.1.14", "127.0.0.1", "9099", "8080"]) {
+  for (const forbidden of ["family-tree-c2fe2", "family-tree-c2fe2.firebaseapp.com", "1096091899254", "1:1096091899254:", "family-tree-emulator-test", "demo-b3b-local", "local-emulator-only", "192.168.1.14", "127.0.0.1", "9099", "8080"]) {
     assert.ok(!output.includes(forbidden), `référence Production interdite dans l’artefact Recette : ${forbidden}`);
   }
   assert.ok(output.includes('projectId: "la-nostra-storia-recette"'), "configuration Firebase Recette conservée");

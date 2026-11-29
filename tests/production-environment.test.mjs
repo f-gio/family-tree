@@ -11,6 +11,7 @@ const source = await readFile(new URL("../js/firebase-environment.js", import.me
 const FORBIDDEN = [
   "la-nostra-storia-recette",
   "family-tree-emulator-test",
+  "demo-b3b-local",
   "local-emulator-only",
   "localEmulatorHost",
   "isPrivateIpv4Hostname",

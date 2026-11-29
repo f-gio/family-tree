@@ -40,7 +40,7 @@ The Firestore database holds **real production genealogical data** (people, rela
 - All UI strings (labels, empty states, toasts, confirmations), tests, and docs are in French.
 
 ## Environnements et interdictions Firebase
-- Projets : **recette** `la-nostra-storia-recette` · **production** `family-tree-c2fe2` · **local** `family-tree-emulator-test`.
+- Projets : **recette** `la-nostra-storia-recette` · **production** `family-tree-c2fe2` · **local** `demo-b3b-local`.
 - **`.firebaserc` pointe la production par défaut** : jamais de commande Firebase sans `--project` explicite ; jamais le projet implicite comme preuve de ciblage.
 - Interdits : déploiement production sans instruction distincte ; `firebase deploy` global (toujours `--only <service>`) ; écriture/lecture de données réelles depuis un test ; modification d'index, Functions ou IAM hors lot dédié.
 - Publication recette Hosting : `firebase deploy --only hosting --project la-nostra-storia-recette`, uniquement si des fichiers livrés ont changé, contrôles verts et artefact à jour. Les règles Firestore ne se publient que par Console/API, avec autorisation dédiée (`DEMARCHES_RULES.md`).

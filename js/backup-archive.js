@@ -2,15 +2,17 @@
    Le module est pur : l'application fournit les enregistrements, les octets et
    l'adaptateur ZIP ; aucun accès Firebase, DOM ou réseau n'est effectué ici. */
 
-import { BACKUP_FORMAT, BACKUP_VERSION, validateFamilyDataset, validateTreeDataset } from "./backup-utils.js";
+import { BACKUP_FORMAT, BACKUP_VERSION, exportableTreeRecord, validateFamilyDataset, validateTreeDataset } from "./backup-utils.js";
 import { buildFactIdentityId, buildLegacyParentChildIdentityId } from "./genealogy-identities.js";
 
-export const BACKUP_ARCHIVE_VERSION = 5;
+export const BACKUP_ARCHIVE_VERSION = 6;
 export const BACKUP_MANIFEST_PATH = "family-tree.json";
 export const BACKUP_COLLECTION_NAMES = Object.freeze([
   "people", "families", "trees", "documents", "tasks", "sourceDocuments", "sourceRevisions",
   "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions",
-  "factConclusions", "conclusionRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"
+  "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions",
+  "genealogyFacts", "genealogyFactRevisions",
+  "genealogyProposals", "genealogyEvents", "genealogyNotifications"
 ]);
 
 export function compareBackupCaptureMarkers(before, after) {
@@ -30,7 +32,9 @@ export function compareBackupCaptureMarkers(before, after) {
 const REQUIRED_COLLECTIONS = Object.freeze([
   "people", "families", "trees", "documents", "tasks", "sourceDocuments", "sourceRevisions",
   "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions",
-  "factConclusions", "conclusionRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"
+  "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions",
+  "genealogyFacts", "genealogyFactRevisions",
+  "genealogyProposals", "genealogyEvents", "genealogyNotifications"
 ]);
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const BASE_V4_FIELDS = ["format", "version", "exportedAt", "people", "families", "trees", "tasks", "documents"];
@@ -99,6 +103,9 @@ function collectReferences(collections, assets) {
   const conclusionRevisions = new Map((collections.conclusionRevisions || []).map(item => [item.id, item]));
   const proofs = new Map((collections.genealogyProofs || []).map(item => [item.id, item]));
   const conclusions = new Map((collections.factConclusions || []).map(item => [item.id, item]));
+  const assertions = new Map((collections.genealogyAssertions || []).map(item => [item.id, item]));
+  const facts = new Map((collections.genealogyFacts || []).map(item => [item.id, item]));
+  const events = new Map((collections.genealogyEvents || []).map(item => [item.id, item]));
   const peopleIds = new Set((collections.people || []).map(item => item.id));
   const relationIds = new Set();
   for (const family of collections.families || []) {
@@ -117,8 +124,19 @@ function collectReferences(collections, assets) {
           if (!resource?.resourceRef) continue;
           const assetId = rendition === "preview" ? (resource.id || resource.resourceRef.split("/").at(-1)) : "";
           const key = `${doc.id}/${page.id}/${photo.id}/${rendition}/${assetId}`;
-          if (!assetKeys.has(key)) {
+          const legacyOptimizedAsset = rendition === "original" && assets.some(asset =>
+            asset.documentId === doc.id && asset.pageId === page.id && asset.photographId === photo.id
+            && asset.rendition === "legacy-optimized" && asset.resourceRef === resource.resourceRef
+          );
+          if (!assetKeys.has(key) && !legacyOptimizedAsset) {
             errors.push({ code: "RESOURCE_MISSING", path: resource.resourceRef, message: `Ressource ${rendition} absente de l'archive pour ${doc.id}/${page.id}/${photo.id}` });
+          } else if (legacyOptimizedAsset) {
+            warnings.push({
+              code: "LEGACY_ORIGINAL_OPTIMIZED",
+              objectId: doc.id,
+              reference: resource.resourceRef,
+              message: `La référence historique de l'original ${resource.resourceRef} pointe vers une ressource WebP optimisée ; le fichier source antérieur n'est pas attesté.`
+            });
           }
         }
       }
@@ -152,14 +170,65 @@ function collectReferences(collections, assets) {
   for (const [heads, revisions, kind] of [
     [collections.transcriptionHeads || [], collections.transcriptionRevisions || [], "transcription"],
     [collections.genealogyProofs || [], collections.genealogyProofRevisions || [], "proof"],
-    [collections.factConclusions || [], collections.conclusionRevisions || [], "conclusion"]
+    [collections.factConclusions || [], collections.conclusionRevisions || [], "conclusion"],
+    [collections.genealogyAssertions || [], collections.genealogyAssertionRevisions || [], "assertion"],
+    [collections.genealogyFacts || [], collections.genealogyFactRevisions || [], "fact"]
   ]) {
     const revisionIds = new Set(revisions.map(item => item.id));
     for (const head of heads) {
       if (head.revisionId && !revisionIds.has(head.revisionId)) errors.push({ code: "REVISION_MISSING", objectId: head.id, reference: head.revisionId, message: `${kind} ${head.id} référence une révision absente` });
     }
   }
-  for (const revisionSet of [collections.sourceRevisions || [], collections.transcriptionRevisions || [], collections.genealogyProofRevisions || [], collections.conclusionRevisions || []]) {
+  const factRevisions = new Map((collections.genealogyFactRevisions || []).map(item => [item.id, item]));
+  const assertionRevisions = new Map((collections.genealogyAssertionRevisions || []).map(item => [item.id, item]));
+  for (const fact of collections.genealogyFacts || []) {
+    if (fact.subjectKind === "person" && fact.subjectId && !peopleIds.has(fact.subjectId)) {
+      errors.push({ code: "REFERENCE_MISSING", objectId: fact.id, reference: fact.subjectId, message: `Le fait ${fact.id} référence une personne absente` });
+    }
+    if (fact.factType && fact.factType !== "profession") {
+      errors.push({ code: "FACT_TYPE_UNSUPPORTED", objectId: fact.id, reference: fact.factType, message: `Type de fait non pris en charge dans cette version : ${fact.factType}` });
+    }
+    if (fact.legacyOrigin && fact.legacyOrigin.personId !== fact.subjectId) {
+      errors.push({ code: "LEGACY_ORIGIN_MISMATCH", objectId: fact.id, reference: fact.legacyOrigin.personId, message: `La correspondance historique du fait ${fact.id} ne porte pas son sujet` });
+    }
+    const event = events.get(fact.eventId);
+    if (!event || event.objectType !== "fact" || event.objectId !== fact.id || event.newVersionId !== fact.revisionId) {
+      errors.push({ code: "EVENT_MISSING", objectId: fact.id, reference: fact.eventId, message: `L’événement courant du fait ${fact.id} est absent ou incohérent` });
+    }
+  }
+  for (const revision of collections.genealogyFactRevisions || []) {
+    if (!facts.has(revision.objectId)) errors.push({ code: "REFERENCE_MISSING", objectId: revision.id, reference: revision.objectId, message: `La révision ${revision.id} référence un fait absent` });
+  }
+  for (const proof of collections.genealogyProofs || []) {
+    if (proof.factRevisionId) {
+      const revision = factRevisions.get(proof.factRevisionId);
+      if (!revision) errors.push({ code: "REVISION_MISSING", objectId: proof.id, reference: proof.factRevisionId, message: `Le justificatif ${proof.id} référence une révision de fait absente` });
+      else if (revision.objectId !== proof.factId) errors.push({ code: "FACT_REVISION_MISMATCH", objectId: proof.id, reference: proof.factRevisionId, message: `La révision citée par ${proof.id} appartient à un autre fait` });
+      if (!facts.has(proof.factId)) errors.push({ code: "REFERENCE_MISSING", objectId: proof.id, reference: proof.factId, message: `Le justificatif ${proof.id} référence un fait autonome absent` });
+    }
+    if (proof.assertionRevisionId) {
+      const revision = assertionRevisions.get(proof.assertionRevisionId);
+      if (!revision) errors.push({ code: "REVISION_MISSING", objectId: proof.id, reference: proof.assertionRevisionId, message: `Le justificatif ${proof.id} référence une révision d’affirmation absente` });
+      else if (revision.objectId !== proof.assertionId) errors.push({ code: "ASSERTION_REVISION_MISMATCH", objectId: proof.id, reference: proof.assertionRevisionId, message: `La révision citée par ${proof.id} appartient à une autre affirmation` });
+    }
+  }
+  for (const revision of collections.conclusionRevisions || []) {
+    const data = revision.data || {};
+    if (data.factRevisionId) {
+      const factRevision = factRevisions.get(data.factRevisionId);
+      if (!factRevision) errors.push({ code: "REVISION_MISSING", objectId: revision.id, reference: data.factRevisionId, message: `La conclusion ${revision.id} référence une révision de fait absente` });
+      else if (factRevision.objectId !== data.factId) errors.push({ code: "FACT_REVISION_MISMATCH", objectId: revision.id, reference: data.factRevisionId, message: `La révision de fait citée par la conclusion ${revision.id} appartient à un autre fait` });
+    }
+    for (const ref of data.examinedProofRevisions || []) {
+      if (!proofRevisions.has(ref.revisionId)) errors.push({ code: "REVISION_MISSING", objectId: revision.id, reference: ref.revisionId, message: `La conclusion ${revision.id} cite une révision de justificatif absente` });
+      else if (proofRevisions.get(ref.revisionId).objectId !== ref.proofId) errors.push({ code: "REFERENCE_MISMATCH", objectId: revision.id, reference: ref.revisionId, message: `La révision de justificatif citée par ${revision.id} appartient à un autre justificatif` });
+    }
+    for (const ref of data.examinedAssertionRevisions || []) {
+      if (!assertionRevisions.has(ref.revisionId)) errors.push({ code: "REVISION_MISSING", objectId: revision.id, reference: ref.revisionId, message: `La conclusion ${revision.id} cite une révision d’affirmation absente` });
+      else if (assertionRevisions.get(ref.revisionId).objectId !== ref.assertionId) errors.push({ code: "REFERENCE_MISMATCH", objectId: revision.id, reference: ref.revisionId, message: `La révision d’affirmation citée par ${revision.id} appartient à une autre affirmation` });
+    }
+  }
+  for (const revisionSet of [collections.sourceRevisions || [], collections.transcriptionRevisions || [], collections.genealogyProofRevisions || [], collections.conclusionRevisions || [], collections.genealogyAssertionRevisions || [], collections.genealogyFactRevisions || []]) {
     const revisionsById = new Map(revisionSet.map(item => [item.id, item]));
     const revisionIds = new Set(revisionsById.keys());
     for (const revision of revisionSet) {
@@ -191,6 +260,24 @@ function collectReferences(collections, assets) {
     if (notification.recipientUid && !(collections.users || []).some(user => user.uid === notification.recipientUid || user.id === notification.recipientUid)) {
       warnings.push({ code: "HISTORICAL_AUTHOR_UNRESOLVED", objectId: notification.id, reference: notification.recipientUid, message: `Le destinataire historique ${notification.recipientUid} n'est pas dans le catalogue des comptes actifs ; aucune identité ni autorisation n'est restaurée` });
     }
+  }
+  for (const assertion of collections.genealogyAssertions || []) {
+    if (!documents.has(assertion.documentId)) errors.push({ code: "REFERENCE_MISSING", objectId: assertion.id, reference: assertion.documentId, message: `L’affirmation ${assertion.id} référence un document absent` });
+    if (assertion.sourceId && !sourceDocuments.has(assertion.sourceId)) errors.push({ code: "REFERENCE_MISSING", objectId: assertion.id, reference: assertion.sourceId, message: `L’affirmation ${assertion.id} référence une source absente` });
+    const revision = (collections.genealogyAssertionRevisions || []).find(item => item.id === assertion.revisionId);
+    if (!revision || revision.objectId !== assertion.id) errors.push({ code: "REVISION_MISSING", objectId: assertion.id, reference: assertion.revisionId, message: `La révision courante de l’affirmation ${assertion.id} est absente ou incompatible` });
+    else if (JSON.stringify([...(revision.data?.subjectPersonIds || [])].sort()) !== JSON.stringify([...(assertion.subjectPersonIds || [])].sort())) {
+      errors.push({ code: "ASSERTION_SUBJECT_INDEX_MISMATCH", objectId: assertion.id, message: `L’index des sujets de l’affirmation ${assertion.id} ne correspond pas à sa révision courante` });
+    }
+    const event = events.get(assertion.eventId);
+    if (!event || event.objectType !== "assertion" || event.objectId !== assertion.id || event.newVersionId !== assertion.revisionId) {
+      errors.push({ code: "EVENT_MISSING", objectId: assertion.id, reference: assertion.eventId, message: `L’événement courant de l’affirmation ${assertion.id} est absent ou incohérent` });
+    }
+  }
+  for (const revision of collections.genealogyAssertionRevisions || []) {
+    if (!assertions.has(revision.objectId)) errors.push({ code: "REFERENCE_MISSING", objectId: revision.id, reference: revision.objectId, message: `La révision ${revision.id} référence une affirmation absente` });
+    if (revision.data?.documentId && !documents.has(revision.data.documentId)) errors.push({ code: "REFERENCE_MISSING", objectId: revision.id, reference: revision.data.documentId, message: `La révision ${revision.id} référence un document absent` });
+    if (revision.data?.sourceId && !sourceDocuments.has(revision.data.sourceId)) errors.push({ code: "REFERENCE_MISSING", objectId: revision.id, reference: revision.data.sourceId, message: `La révision ${revision.id} référence une source absente` });
   }
   return { errors, warnings };
 }
@@ -248,7 +335,8 @@ export async function adaptLegacyV4Archive(manifest, entries, { cryptoProvider =
 
 export async function createBackupArchiveManifest({
   collections = {}, assets = [], assetBytes = new Map(), createdAt = new Date().toISOString(),
-  capture = { consistent: false, strategy: "client-multi-read" }, collectionScopes = {}, cryptoProvider = globalThis.crypto
+  capture = { consistent: false, strategy: "client-multi-read" }, collectionScopes = {}, cryptoProvider = globalThis.crypto,
+  onAssetEntry = null, retainEntries = true
 } = {}) {
   requireCollectionEntries(collections);
   if (collections.people && collections.families) validateFamilyDataset(collections.people, collections.families);
@@ -267,7 +355,9 @@ export async function createBackupArchiveManifest({
     const entryPath = assetEntryPath(asset);
     if (assetIds.has(entryPath)) throw new Error(`Chemin de ressource dupliqué : ${entryPath}`);
     assetIds.add(entryPath);
-    const sourceBytes = assetBytes instanceof Map ? assetBytes.get(asset.resourceRef) : assetBytes[asset.resourceRef];
+    const sourceBytes = typeof assetBytes === "function"
+      ? await assetBytes(asset.resourceRef)
+      : assetBytes instanceof Map ? assetBytes.get(asset.resourceRef) : assetBytes[asset.resourceRef];
     const expectedSize = asset.sizeBytes;
     const expectedHash = typeof asset.sha256 === "string" ? asset.sha256.toLowerCase() : null;
     if (sourceBytes == null) {
@@ -280,7 +370,8 @@ export async function createBackupArchiveManifest({
     if (Number.isSafeInteger(expectedSize) && expectedSize !== bytes.byteLength) throw new Error(`Fichier de taille incorrecte : ${asset.resourceRef}`);
     if (expectedHash && !HASH_PATTERN.test(expectedHash)) throw new Error(`SHA-256 déclaré invalide : ${asset.resourceRef}`);
     if (expectedHash && expectedHash !== actualHash) throw new Error(`SHA-256 incorrect : ${asset.resourceRef}`);
-    zipEntries.set(entryPath, bytes);
+    if (onAssetEntry) await onAssetEntry(entryPath, bytes);
+    if (retainEntries) zipEntries.set(entryPath, bytes);
     normalizedAssets.push({
       ...structuredCloneSafe(asset), archivePath: entryPath, state: "present", sizeBytes: bytes.byteLength,
       sha256: actualHash, isOriginal: asset.rendition === "original", provenance: asset.provenance || (asset.rendition === "legacy-optimized" ? "historical-optimized-firestore" : "declared-resource")
@@ -292,7 +383,10 @@ export async function createBackupArchiveManifest({
   const limitedScopes = Object.entries(collectionScopes).filter(([, scope]) => scope && scope !== "all").map(([name, scope]) => ({ collection: name, scope }));
   if (collections.documents && !collections.sourceDocuments) missingCollections.push("sourceDocuments (documents historiques non convertis)");
   if (collections.users) throw new Error("Les profils Firebase users ne doivent pas être ajoutés à une archive ; conservez les UID historiques dans leurs événements métier uniquement");
-  const collectionRecords = Object.fromEntries(Object.entries(collections).map(([name, records]) => [name, structuredCloneSafe(records)]));
+  const collectionRecords = Object.fromEntries(Object.entries(collections).map(([name, records]) => [
+    name,
+    name === "trees" ? records.map(exportableTreeRecord) : structuredCloneSafe(records)
+  ]));
   for (const documentRecord of collectionRecords.documents || []) {
     const documentAssets = normalizedAssets.filter(asset => asset.documentId === documentRecord.id);
     if (!documentAssets.length) continue;
@@ -313,7 +407,7 @@ export async function createBackupArchiveManifest({
     format: BACKUP_FORMAT,
     version: BACKUP_ARCHIVE_VERSION,
     archiveSchemaVersion: BACKUP_ARCHIVE_VERSION,
-    legacyReadableVersions: [BACKUP_VERSION],
+     legacyReadableVersions: [BACKUP_VERSION, 5],
     exportedAt: createdAt,
     createdAt,
     sourceProvenance: "firestore-client-export",
@@ -348,11 +442,11 @@ export function parseBackupArchiveManifestText(text) {
     throw new Error("Format de sauvegarde non reconnu");
   }
   if (parsed.version === 4) return v4Adapt(parsed);
-  if (parsed.version !== BACKUP_ARCHIVE_VERSION || parsed.archiveSchemaVersion !== BACKUP_ARCHIVE_VERSION) {
+  if (![5, BACKUP_ARCHIVE_VERSION].includes(parsed.version) || parsed.archiveSchemaVersion !== parsed.version) {
     throw new Error(`Version de sauvegarde non prise en charge : ${parsed.version}`);
   }
   if (!parsed.collections || !parsed.inventory || !Array.isArray(parsed.assets) || !parsed.completeness) {
-    throw new Error("Manifeste v5 incomplet ou invalide");
+    throw new Error("Manifeste d’archive incomplet ou invalide");
   }
   requireCollectionEntries(parsed.collections);
   return parsed;
@@ -438,7 +532,7 @@ export function prepareBackupRestorePlan(manifest, {
     historicalAuthorUids: [...historicalAuthorUids],
     blocked,
     executableByClient: false,
-    requiresPrivilegedServerForOfficialData: operations.some(operation => ["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions"].includes(operation.collection)),
+    requiresPrivilegedServerForOfficialData: operations.some(operation => ["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions"].includes(operation.collection)),
     reason: "Le client ne peut pas contourner les Firestore Rules ; les collections officielles nécessitent un chemin serveur privilégié contrôlé.",
     archiveCompleteness: manifest.completeness?.status || "partial"
   };

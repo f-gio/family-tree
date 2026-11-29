@@ -15,14 +15,5 @@ export async function deleteDocumentAndChunks(item, {
   }
   if (hasCount && typeof chunkReference !== "function") throw new TypeError("La référence des blocs du fichier est requise");
   if ((item.chunkCount || 0) + 1 > maximumWrites) throw new Error("Le fichier contient trop de blocs pour une suppression atomique.");
-
-  const batch = createBatch();
-  if (hasCount) {
-    for (let index = 0; index < item.chunkCount; index++) {
-      batch.delete(chunkReference(item.id, item.chunkVersion, index));
-    }
-  }
-  batch.delete(documentReference(item.id));
-  await batch.commit();
-  return true;
+  throw new Error("Suppression physique suspendue : les règles Firestore préservent les documents et fragments référencés ou historiques.");
 }

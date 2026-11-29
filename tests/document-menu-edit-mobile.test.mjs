@@ -34,7 +34,8 @@ test("retirer le fichier reste local jusqu’à Enregistrer et réutilise le net
   assert.doesNotMatch(removalClick, /deleteDoc|deleteFileChunks|updateDoc|setDoc/);
   assert.match(save, /else if \(removeExistingFile\) \{\s*for \(const field of DOCUMENT_FILE_METADATA_FIELDS\) data\[field\] = deleteField\(\);/);
   assert.match(save, /if \(id\) await updateDoc\(target, data\);[\s\S]*?if \(\(file \|\| removeExistingFile\) && existing\?\.chunkVersion\) await deleteFileChunks\(existing\);/);
-  assert.match(save, /if \(file\) \{[\s\S]*?await writeFileChunks\(target\.id, newChunkVersion, optimized\.blob\);[\s\S]*?data\.fileName = file\.name;/);
+  assert.match(save, /if \(file\) \{[\s\S]*?await writeFileChunks\(target\.id, newChunkVersion, file\);[\s\S]*?data\.fileName = file\.name;[\s\S]*?data\.fileSize = file\.size;[\s\S]*?data\.storedSize = file\.size;[\s\S]*?data\.compressed = false;/);
+  assert.doesNotMatch(save, /optimizeFile|canvas\.toBlob/);
 });
 
 test("Documents : … → Modifier/Supprimer fonctionne au clic et au tap", async t => {
@@ -71,6 +72,21 @@ test("Documents : … → Modifier/Supprimer fonctionne au clic et au tap", asyn
             const response = await route.fetch();
             const source = (await response.text())
               .replace("onAuthStateChanged(auth, async user => {", "onAuthStateChanged(auth, async user => { window.__menuAuthCallbackStarted = true;")
+              /* Sondes d'entrée dans saveDocument : elles prouvent que la sauvegarde
+                 a bien été invoquée et que ni la branche destructive ni la suppression
+                 de fragments n'ont été atteintes (arbitrage : retrait/remplacement suspendu). */
+              .replace(
+                "async function saveDocument(event) {",
+                "async function saveDocument(event) { window.__saveDocumentProbe = { entered: true, writeBlockReached: false, destructiveBranchReached: false, deleteFileChunksCalls: 0 };"
+              )
+              .replace(
+                "    } else if (removeExistingFile) {",
+                "    } else if (removeExistingFile) { window.__saveDocumentProbe.destructiveBranchReached = true;"
+              )
+              .replace(
+                "if ((file || removeExistingFile) && existing?.chunkVersion) await deleteFileChunks(existing);",
+                "if ((file || removeExistingFile) && existing?.chunkVersion) { window.__saveDocumentProbe.deleteFileChunksCalls += 1; await deleteFileChunks(existing); }"
+              )
               .replace(
                 "    if (file) {",
                 `    if (file && window.__captureDocumentSaveForTest) {
@@ -83,6 +99,7 @@ test("Documents : … → Modifier/Supprimer fonctionne au clic et au tap", asyn
               .replace(
                 "    if (id) await updateDoc(target, data);",
                 `    if (id) {
+      window.__saveDocumentProbe.writeBlockReached = true;
       if (window.__captureDocumentSaveForTest) {
         window.__documentSaveCaptureForTest = {
           id, removeExistingFile, selectedFileName: file?.name || "", oldChunkVersion: existing?.chunkVersion || "",
@@ -97,6 +114,12 @@ test("Documents : … → Modifier/Supprimer fonctionne au clic et au tap", asyn
       await updateDoc(target, data);
     }`
               );
+            /* Les sondes doivent être réellement injectées : un .replace sans
+               correspondance échouerait silencieusement et viderait les assertions. */
+            assert.ok(source.includes("window.__saveDocumentProbe = { entered: true"), "la sonde d’entrée de saveDocument est injectée");
+            assert.ok(source.includes("writeBlockReached = true;"), "la sonde du bloc d’écriture updateDoc est injectée");
+            assert.ok(source.includes("destructiveBranchReached = true;"), "la sonde de la branche destructive removeExistingFile est injectée");
+            assert.ok(source.includes("deleteFileChunksCalls += 1"), "la sonde de suppression des fragments est injectée");
             return route.fulfill({
               response,
               body: `${source}\nwindow.__setDocumentFixtures = (items, records) => { documents = items; people = records; renderDocuments(); }; window.__getDocumentFixtureForTest = id => documents.find(item => item.id === id); window.__captureDocumentSaveForTest = false; window.__documentSaveCaptureForTest = null; window.__setOtherMenuFixtures = (records, actionItems) => { people = records; tasks = actionItems; renderDirectory(); renderTasks(); }; window.__showMenuTestView = listId => { const views = { directoryList: 'directoryView', documentsList: 'documentsView', tasksList: 'tasksView' }; for (const id of Object.values(views)) document.getElementById(id).hidden = id !== views[listId]; };`
@@ -316,27 +339,109 @@ test("Documents : … → Modifier/Supprimer fonctionne au clic et au tap", asyn
 
             await openDocumentEditorFromMenu();
             await tapVisibleElement(page, "#removeCurrentDocumentFileBtn", scenario);
-            await page.evaluate(() => { window.__captureDocumentSaveForTest = true; });
+            await page.evaluate(() => {
+              document.getElementById("toastMessage").textContent = "";
+              window.__captureDocumentSaveForTest = true;
+              window.__documentSaveCaptureForTest = null;
+            });
             await tapVisibleElement(page, "#saveDocumentBtn", scenario);
-            await page.waitForFunction(() => window.__documentSaveCaptureForTest?.removeExistingFile === true);
-            const removedPayload = await page.evaluate(() => window.__documentSaveCaptureForTest);
-            assert.equal(removedPayload.oldChunkVersion, "document-test-version", "la suppression différée référence les chunks connus");
-            assert.deepEqual(removedPayload.fileFields, ["fileName", "fileSize", "storedSize", "mimeType", "compressed", "storageMode", "chunkVersion", "chunkCount", "fileData", "fileUrl", "storagePath"], "seules les métadonnées du fichier sont marquées pour suppression");
-            assert.deepEqual(removedPayload.deletedFileFields, removedPayload.fileFields, "tous les champs fichier utilisent le marqueur Firestore deleteField");
-            assert.deepEqual(removedPayload.personIds, ["person-linked-test", "person-long-link"], "le retrait du fichier conserve personIds");
-            assert.equal((await page.evaluate(() => window.__getDocumentFixtureForTest("document-mobile-test"))).fileName, "Transaction_Immobilières_GiovannoniAndreaFuCarloAntonio.jpg", "la sonde n’a écrit aucune donnée Firestore");
+            /* Arbitrage validé : le retrait destructif d'un fichier reste suspendu.
+               Le test vérifie donc le contrat attendu : message utilisateur affiché,
+               fichier et fragments conservés en base, aucune écriture destructive émise. */
+            await page.waitForFunction(() => document.getElementById("toastMessage")?.textContent.includes("Remplacement ou retrait du fichier suspendu"));
+            const suspendedRemoval = await page.evaluate(() => ({
+              toast: document.getElementById("toastMessage").textContent,
+              capture: window.__documentSaveCaptureForTest,
+              probe: window.__saveDocumentProbe,
+              fixture: window.__getDocumentFixtureForTest("document-mobile-test"),
+              dialogOpen: document.getElementById("documentDialog").open
+            }));
+            assert.match(suspendedRemoval.toast, /Remplacement ou retrait du fichier suspendu/, "le message utilisateur annonce la suspension du retrait");
+            assert.equal(suspendedRemoval.dialogOpen, true, "le blocage conserve le formulaire ouvert");
+            assert.equal(suspendedRemoval.probe?.entered, true, "la sauvegarde a bien été invoquée");
+            assert.equal(suspendedRemoval.capture, null, "aucune écriture n’a atteint le bloc updateDoc : aucun payload deleteField n’a pu être émis");
+            assert.equal(suspendedRemoval.probe.writeBlockReached, false, "le bloc d’écriture updateDoc n’est jamais entré");
+            assert.equal(suspendedRemoval.probe.destructiveBranchReached, false, "la branche destructive removeExistingFile n’est jamais entrée");
+            assert.equal(suspendedRemoval.probe.deleteFileChunksCalls, 0, "aucun fragment du fichier n’a été supprimé");
+            assert.deepEqual(
+              {
+                fileName: suspendedRemoval.fixture.fileName,
+                fileSize: suspendedRemoval.fixture.fileSize,
+                storedSize: suspendedRemoval.fixture.storedSize,
+                mimeType: suspendedRemoval.fixture.mimeType,
+                compressed: suspendedRemoval.fixture.compressed,
+                storageMode: suspendedRemoval.fixture.storageMode,
+                chunkVersion: suspendedRemoval.fixture.chunkVersion,
+                chunkCount: suspendedRemoval.fixture.chunkCount,
+                personIds: suspendedRemoval.fixture.personIds
+              },
+              {
+                fileName: "Transaction_Immobilières_GiovannoniAndreaFuCarloAntonio.jpg",
+                fileSize: 500000,
+                storedSize: 345600,
+                mimeType: "image/jpeg",
+                compressed: true,
+                storageMode: "firestore-chunks",
+                chunkVersion: "document-test-version",
+                chunkCount: 2,
+                personIds: ["person-linked-test", "person-long-link"]
+              },
+              "le fichier, ses métadonnées et la référence à ses fragments sont conservés après le refus"
+            );
+            if (scenario.hasTouch) await tapVisibleElement(page, '#documentDialog .modal-actions [data-close="documentDialog"]', scenario);
+            else await page.locator('#documentDialog .modal-actions [data-close="documentDialog"]').click();
+            await page.waitForFunction(() => !document.getElementById("documentDialog").open);
+            assert.equal((await page.evaluate(() => window.__getDocumentFixtureForTest("document-mobile-test"))).chunkVersion, "document-test-version", "fermeture après refus : les fragments d’origine restent référencés");
 
-            await page.evaluate(() => { window.__captureDocumentSaveForTest = false; window.__documentSaveCaptureForTest = null; });
             await openDocumentEditorFromMenu();
             await page.locator("#documentFile").setInputFiles({ name: "remplacement.jpg", mimeType: "image/jpeg", buffer: Buffer.from([0xff, 0xd8, 0xff]) });
             assert.match(await page.locator("#documentSelectedFileText").textContent(), /remplacement\.jpg.*remplacera le fichier actuel/);
             assert.equal(await page.locator("#removeCurrentDocumentFileBtn").isVisible(), false, "le retrait n’entre pas en conflit avec le remplacement sélectionné");
-            await page.evaluate(() => { window.__captureDocumentSaveForTest = true; });
+            await page.evaluate(() => {
+              document.getElementById("toastMessage").textContent = "";
+              window.__captureDocumentSaveForTest = true;
+              window.__documentSaveCaptureForTest = null;
+            });
             await tapVisibleElement(page, "#saveDocumentBtn", scenario);
-            await page.waitForFunction(() => window.__documentSaveCaptureForTest?.selectedFileName === "remplacement.jpg");
-            const replacementPayload = await page.evaluate(() => window.__documentSaveCaptureForTest);
-            assert.equal(replacementPayload.removeExistingFile, false, "le remplacement suit son chemin d’enregistrement existant");
-            assert.equal(replacementPayload.oldChunkVersion, "document-test-version", "l’ancien jeu de chunks est connu pour le nettoyage post-enregistrement existant");
+            /* Arbitrage validé : le remplacement destructif reste suspendu lui aussi. */
+            await page.waitForFunction(() => document.getElementById("toastMessage")?.textContent.includes("Remplacement ou retrait du fichier suspendu"));
+            const suspendedReplacement = await page.evaluate(() => ({
+              toast: document.getElementById("toastMessage").textContent,
+              capture: window.__documentSaveCaptureForTest,
+              probe: window.__saveDocumentProbe,
+              fixture: window.__getDocumentFixtureForTest("document-mobile-test"),
+              dialogOpen: document.getElementById("documentDialog").open
+            }));
+            assert.match(suspendedReplacement.toast, /Remplacement ou retrait du fichier suspendu/, "le message utilisateur annonce la suspension du remplacement");
+            assert.equal(suspendedReplacement.dialogOpen, true, "le blocage conserve le formulaire ouvert");
+            assert.equal(suspendedReplacement.probe?.entered, true, "la sauvegarde de remplacement a bien été invoquée");
+            assert.equal(suspendedReplacement.capture, null, "aucune écriture de remplacement n’a été émise : pas de payload de remplacement ni de deleteField");
+            assert.equal(suspendedReplacement.probe.writeBlockReached, false, "le bloc d’écriture updateDoc n’est jamais entré pour le remplacement");
+            assert.equal(suspendedReplacement.probe.deleteFileChunksCalls, 0, "les fragments d’origine ne sont pas supprimés au profit du nouveau fichier");
+            assert.deepEqual(
+              {
+                fileName: suspendedReplacement.fixture.fileName,
+                fileSize: suspendedReplacement.fixture.fileSize,
+                storedSize: suspendedReplacement.fixture.storedSize,
+                mimeType: suspendedReplacement.fixture.mimeType,
+                storageMode: suspendedReplacement.fixture.storageMode,
+                chunkVersion: suspendedReplacement.fixture.chunkVersion,
+                chunkCount: suspendedReplacement.fixture.chunkCount
+              },
+              {
+                fileName: "Transaction_Immobilières_GiovannoniAndreaFuCarloAntonio.jpg",
+                fileSize: 500000,
+                storedSize: 345600,
+                mimeType: "image/jpeg",
+                storageMode: "firestore-chunks",
+                chunkVersion: "document-test-version",
+                chunkCount: 2
+              },
+              "le fichier d’origine et ses fragments restent en base après le refus du remplacement"
+            );
+            if (scenario.hasTouch) await tapVisibleElement(page, '#documentDialog .modal-actions [data-close="documentDialog"]', scenario);
+            else await page.locator('#documentDialog .modal-actions [data-close="documentDialog"]').click();
+            await page.waitForFunction(() => !document.getElementById("documentDialog").open);
           }
 
           confirmationMessages.length = 0;

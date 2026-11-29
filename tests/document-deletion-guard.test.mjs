@@ -9,13 +9,13 @@ const emptyRecords = () => Object.fromEntries([
   "genealogyProposals", "genealogyEvents", "genealogyNotifications"
 ].map(name => [name, []]));
 
-test("un document isolé est supprimable seulement après un instantané complet", () => {
+test("la complétude du relevé ne suffit plus à autoriser une suppression physique", () => {
   const documentItem = { id: "document-test-isole", personIds: [] };
   const records = emptyRecords();
   assert.deepEqual(documentDeletionBlockers({ documentItem, records, snapshotComplete: false }), [
     "Les associations ne peuvent pas toutes être vérifiées. Réessayez lorsque la synchronisation sera rétablie."
   ]);
-  assert.deepEqual(documentDeletionBlockers({ documentItem, records, snapshotComplete: true }), []);
+  assert.match(documentDeletionBlockers({ documentItem, records, snapshotComplete: true }).join(" "), /suspendue/);
 });
 
 test("les associations personne, source, preuve, transcription et autres données bloquent la suppression", () => {
@@ -27,7 +27,8 @@ test("les associations personne, source, preuve, transcription et autres donnée
   records.genealogyProposals.push({ payload: { targetDocumentId: documentItem.id } });
 
   assert.deepEqual(documentDeletionBlockers({ documentItem, records, people: [], snapshotComplete: true }), [
-    "des personnes ou leurs attestations", "des Sources", "des Preuves", "des transcriptions", "d’autres données ou historiques"
+    "des personnes ou leurs attestations", "des Sources", "des Preuves", "des transcriptions", "d’autres données ou historiques",
+    "la suppression physique est suspendue tant que les dépendances et les fragments ne peuvent pas être certifiés par la persistance"
   ]);
 });
 
@@ -40,7 +41,7 @@ test("les attestations imbriquées et les collections auxiliaires ne sont pas ig
     records,
     otherRecords: [{ description: { documentIds: [documentItem.id] } }],
     snapshotComplete: true
-  }), ["des personnes ou leurs attestations", "d’autres données ou historiques"]);
+  }), ["des personnes ou leurs attestations", "d’autres données ou historiques", "la suppression physique est suspendue tant que les dépendances et les fragments ne peuvent pas être certifiés par la persistance"]);
 });
 
 test("une ressource photographique héritée bloque aussi la suppression de son document porteur", () => {
@@ -49,33 +50,28 @@ test("une ressource photographique héritée bloque aussi la suppression de son 
     documentItem,
     records: { sourceDocuments: [{ data: { pages: [{ photographs: [{ original: { resourceRef: "legacy-document:document-photo" } }] }] } }] },
     snapshotComplete: true
-  }), ["des Sources"]);
+  }), ["des Sources", "la suppression physique est suspendue tant que les dépendances et les fragments ne peuvent pas être certifiés par la persistance"]);
   assert.deepEqual(documentDeletionBlockers({
     documentItem,
     records: { sourceDocuments: [{ data: { pages: [{ photographs: [{ original: { resourceRef: "legacy-document:document-photo-extra" } }] }] } }] },
     snapshotComplete: true
-  }), []);
+  }), ["la suppression physique est suspendue tant que les dépendances et les fragments ne peuvent pas être certifiés par la persistance"]);
 });
 
-test("un document isolé supprime sa fiche et tous ses blocs dans un seul lot", async () => {
+test("la suppression physique refuse même un document isolé", async () => {
   const operations = [];
   let commits = 0;
   const item = { id: "document-test-isole", chunkVersion: "version-test", chunkCount: 2 };
-  const result = await deleteDocumentAndChunks(item, {
+  await assert.rejects(deleteDocumentAndChunks(item, {
     createBatch: () => ({
       delete(reference) { operations.push(reference); },
       async commit() { commits++; }
     }),
     documentReference: id => `documents/${id}`,
     chunkReference: (id, version, index) => `documentChunks/${id}/${version}/${index}`
-  });
-  assert.equal(result, true);
-  assert.deepEqual(operations, [
-    "documentChunks/document-test-isole/version-test/0",
-    "documentChunks/document-test-isole/version-test/1",
-    "documents/document-test-isole"
-  ]);
-  assert.equal(commits, 1, "fichier et fiche passent dans une seule écriture atomique");
+  }), /Suppression physique suspendue/);
+  assert.deepEqual(operations, []);
+  assert.equal(commits, 0);
 });
 
 test("des métadonnées de chunks incohérentes ou un lot trop grand sont refusés sans écriture", async () => {

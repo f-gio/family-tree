@@ -3,7 +3,7 @@
 // Refuse tout démarrage si l'émulateur n'est pas local ou si le projectId est réel.
 
 export const REAL_PROJECT_ID = "family-tree-c2fe2";
-export const EMULATOR_PROJECT_ID = "family-tree-emulator-test";
+export const EMULATOR_PROJECT_ID = "demo-b3b-local";
 
 export function parseEmulatorEnv(env = {}) {
   const hostValue = env.FIRESTORE_EMULATOR_HOST;

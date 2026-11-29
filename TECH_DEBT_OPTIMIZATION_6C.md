@@ -47,7 +47,7 @@ Les détails vivent désormais dans `docs/TECHNICAL_MAP.md`, `docs/TEST_MATRIX.m
 |---|---|---|
 | `npm run test:unit [-- --filter <texte>]` |57 fichiers sans Playwright (+filtre par nom) | **594 tests / 0 échec / ≈3 s** ; `--filter navigation` =14 tests /0,1 s |
 | `npm run test:browser [-- --filter <texte>]` |52 fichiers Playwright (ex. `person` →7, `transcription` →5) | liste vérifiée ; exécution complète non chronométrée dans ce lot |
-| `npm run test:firestore` |78 tests, émulateur local `family-tree-emulator-test` | inchangée (historique :25–40 s) |
+| `npm run test:firestore` |78 tests, émulateur local `demo-b3b-local` | inchangée (historique :25–40 s) |
 | `npm run check:assets` | cohérence des62 occurrences du jeton | OK (instantané) |
 | `npm run bump:assets -- <jeton>` | bump déterministe | testé sur copie (§6) |
 | `node --test tests/<fichier>` / `node --test tests/` | un fichier / campagne complète | inchangées |

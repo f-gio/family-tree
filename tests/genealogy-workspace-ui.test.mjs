@@ -573,7 +573,7 @@ test("la consultation depuis Documents compose une fiche unifiée sans remplacer
   assert.doesNotMatch(details, /JSON\.stringify/);
 });
 
-test("les CTA contextuels secondaires partagent le gabarit « Ajouter une attestation »", () => {
+test("les CTA contextuels secondaires partagent le gabarit « Ajouter un justificatif »", () => {
   const sharedBlock = css.match(/\.btn\.contextual-action,\s*\.contextual-action,[\s\S]*?color: var\(--color-brand\);\s*font-size: var\(--text-sm\);[\s\S]*?\}/)?.[0] || "";
   assert.ok(sharedBlock, "bloc de style partagé déclaré");
   assert.match(sharedBlock, /min-height: var\(--control-touch\);/, "cible tactile commune");
@@ -581,9 +581,9 @@ test("les CTA contextuels secondaires partagent le gabarit « Ajouter une attest
   assert.match(sharedBlock, /background: var\(--color-surface\);/, "fond commun");
   assert.match(sharedBlock, /color: var\(--color-brand\);/, "texte commun");
   assert.match(sharedBlock, /font-weight: var\(--weight-semibold\);/, "graisse commune");
-  assert.match(app, /class="btn small contextual-action" type="button" data-create-proof-from-document/);
   assert.match(app, /class="btn small contextual-action" type="button" data-manage-sources-from-document/);
   assert.match(app, /class="btn small contextual-action" type="button" data-create-source-from-document/);
+  assert.match(app, /class="btn small contextual-action" type="button" data-collect-from-document/, "action principale unifiée de collecte (F-C04)");
   assert.match(app, /class="btn small contextual-action life-journey-add"/);
   assert.match(html, /class="btn small contextual-action" type="button" id="linkDocumentBtn"/);
   assert.match(html, /class="btn small contextual-action" type="button" id="genealogyProposeProofForPersonBtn"/);
@@ -603,8 +603,9 @@ test("le CTA Transcription différencie ses trois états sans altérer la logiqu
 
 test("l'export v5 est raccordé et une archive v5 restaure uniquement en prévisualisation", () => {
   assert.match(app, /createBackupArchiveManifest\(\{/);
-  assert.match(app, /generateBackupZip\(archive, JSZip/);
-  assert.match(app, /if \(archiveVersion === BACKUP_ARCHIVE_VERSION\)/);
+  assert.match(app, /new zip\.ZipWriter\(zipOutput, \{ bufferedWrite: false \}\)/, "v6 est écrite progressivement avec le moteur ZIP local");
+  assert.match(app, /if \(archiveVersion === BACKUP_ARCHIVE_VERSION\)[\s\S]*?prepareV6Restore\(file, JSON\.parse\(manifestText\)\)/, "v6 est exécutée par le serveur après confirmation explicite");
+  assert.match(app, /if \(archiveVersion === 5\)[\s\S]*?showV5RestorePreview\(archive\)/, "v5 reste en prévisualisation uniquement");
   assert.match(app, /prepareBackupRestorePlan\(archive\.manifest/);
   assert.match(app, /aucune écriture ne sera exécutée depuis cette interface/i);
 });
@@ -625,10 +626,13 @@ test("la fiche unifiée du document réutilise le viewer et affiche détails fic
   assert.doesNotMatch(unified, /fileSize|storedSize|Taille/);
   assert.match(unified, /Date du document/);
   assert.doesNotMatch(unified, /data-unified-document-edit=/, "le bouton Modifier a quitté le volet Informations");
-  assert.match(unified, /<h4>Preuves<\/h4>/, "section Preuves dédiée présente");
+  assert.match(unified, /<h4>Informations relevées<\/h4>/, "section Informations relevées dédiée présente (libellé du lot 01-F)");
   assert.match(unified, /data-unified-proof-card=/, "carte Preuve cliquable depuis le volet");
+  assert.match(unified, /<h5>Justificatifs<\/h5>/, "les preuves restent consultables dans le sous-bloc Justificatifs");
+  /* F-C04 : une seule action principale ; l'ancien CTA concurrent est retiré. */
+  assert.doesNotMatch(unified, /data-create-proof-from-document=/, "l'action de création de preuve est unifiée dans la collecte");
   assert.doesNotMatch(unified, />Consulter la preuve</, "CTA de consultation redondant retiré");
-  assert.match(unified, /data-create-proof-from-document=/, "CTA Créer une preuve en en-tête de section");
+  assert.match(unified, /data-collect-from-document=/, "action principale « Relever des informations » en en-tête de section");
   assert.match(unified, /linkedProofs\.filter|genealogyRecordData\(proof\)\.documentId === item\.id/);
   assert.doesNotMatch(unified, /JSON\.stringify/);
   assert.match(app, /async function openStoredDocument\(item, returnContext = "previous"\)/);
@@ -701,7 +705,10 @@ test("le formulaire guidé de preuve remplace le JSON pour les créations offici
   assert.ok(guidedPayload.includes("validateProofGuidedFields"), "validation du modèle avant écriture");
   assert.doesNotMatch(guidedPayload, /JSON\.stringify/, "aucun JSON exposé au flux guidé");
   assert.match(app, /proofContext: \{ personIds: \[personId\] \}/, "entrée fiche personne");
-  assert.match(app, /data-create-proof-from-document=/, "entrée fiche document");
+  /* F-C04 : l'entrée fiche document est unifiée dans « Relever des informations » ;
+     le formulaire guidé de preuve reste accessible par la contribution officielle
+     (fiche personne, passage de transcription). */
+  assert.match(app, /data-collect-from-document=/, "entrée fiche document unifiée dans la collecte");
   assert.match(app, /passageDocumentId/, "entrée passage de transcription");
   assert.match(app, /isAdminUser\(\) \? "Ajouter une preuve" : "Proposer une preuve"/, "libellé dynamique fiche personne");
   assert.match(app, /isAdminUser\(\) \? "Créer une preuve sur ce passage" : "Proposer une preuve sur ce passage"/, "libellé dynamique passage");

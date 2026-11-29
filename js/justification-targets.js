@@ -108,6 +108,95 @@ export function justificationTargetCategory(targetType) {
   return "identity";
 }
 
+/* ── Compatibilité structurelle information ↔ fait (lots 01-G / GF01) ──────
+   Table DECLARATIVE, sans classification sémantique approximative : elle
+   exprime uniquement l'incompatibilité de NATURE entre le type d'une
+   information documentaire et le type de fait qu'elle prétend justifier.
+
+   Règles GF01 :
+   - une information de nature précise ne justifie jamais un fait d'une autre
+     nature (une profession ne justifie pas un sexe) ;
+   - un nom de personne ne justifie jamais directement un sexe : aucun sexe
+     n'est déduit d'un prénom ;
+   - le type libre n'a AUCUN fait compatible : il reste conservable sans
+     rattachement, et devient rattachable uniquement après qualification
+     explicite de son type par l'utilisateur (mécanisme de type existant) ;
+   - la compatibilité porte sur la nature et le sujet du fait, jamais sur
+     l'égalité des valeurs : une profession documentaire « maçon » reste
+     compatible avec une profession enregistrée « cultivateur », et une date
+     1904 avec une date enregistrée 1905. */
+
+const ASSERTION_KIND_TARGET_RULES = Object.freeze({
+  /* Le sexe n'est jamais déduit d'un nom : aucune cible person.gender. */
+  "person-name": ["person.name.", "person.death.aliveAt", "person.death.deceasedAt"],
+  occupation: ["person.profession."],
+  place: ["person.residence.place", "person.residence.address", "person.birth.place", "person.death.place",
+    "person.profession.place", "family.union.place", "person.lifeEvent.place"],
+  date: ["person.birth.date", "person.death.date", "person.residence.date", "person.profession.date",
+    "person.lifeEvent.date", "family.union.date", "family.union.endDate",
+    "person.death.aliveAt", "person.death.deceasedAt"],
+  relationship: ["family.union.partners", "family.parentChild.", "family.sibling", "family.union.spouse"],
+  event: ["person.lifeEvent.", "person.death.aliveAt", "person.death.deceasedAt"],
+  /* Aucune cible R1 ne correspond à une référence administrative : l'information
+     reste enregistrable et consultable, simplement sans rattachement de fait. */
+  "administrative-reference": [],
+  /* Aucune compatibilité universelle : une information libre se conserve sans
+     rattachement, ou se qualifie explicitement par un type structuré. */
+  "free-text": []
+});
+
+/** Vocabulaire exhaustif des types de cibles du registre. Sert à la parité
+    déclarative avec `firestore.rules` (test `justification-rules-parity`) :
+    toute nouvelle cible doit être classée explicitement dans la table. */
+export const KNOWN_TARGET_TYPES = Object.freeze([...new Set([
+  ...PERSON_SCALAR_TARGETS.map(definition => definition.type),
+  ...FAMILY_SCALAR_TARGETS.map(definition => definition.type),
+  ...PERSON_RESIDENCE_TARGETS.map(definition => definition.targetType),
+  ...PERSON_PROFESSION_TARGETS.map(definition => definition.targetType),
+  ...PERSON_LIFE_EVENT_TARGETS.map(definition => definition.targetType),
+  ...Object.keys(NAME_VARIANT_TARGET_LABELS).map(kind => `person.nameVariant.${kind}`),
+  ...Object.keys(AD_HOC_TARGET_LABELS),
+  /* Cibles de déclaration sans événement Personne sous-jacent. */
+  "person.residence.place", "person.profession.label", "person.lifeEvent.label"
+])]);
+
+/** Règles déclaratives brutes (table par nature d'information). Exposé pour
+    le test de parité avec les Rules Firestore. */
+export const ASSERTION_KIND_TARGET_RULES_PUBLIC = ASSERTION_KIND_TARGET_RULES;
+
+/** Un type d'information peut-il justifier structurellement ce type de fait ?
+
+    `factTargets` (facultatif) restreint la compatibilité aux cibles admises
+    par les métadonnées structurées de l'information — notamment la
+    provenance de modèle d'une suggestion guidée : une date de mariage n'est
+    alors jamais compatible avec une date de naissance « parce que ce sont
+    deux dates ». Sans métadonnée exploitable, seule la nature décide. */
+export function assertionKindCompatibleWithFact(kind, targetType, { factTargets = null } = {}) {
+  const rules = ASSERTION_KIND_TARGET_RULES[kind];
+  if (!Array.isArray(rules)) return false;
+  const type = typeof targetType === "string" ? targetType : "";
+  if (!type) return false;
+  const byNature = rules.some(rule => rule === "*" || (rule.endsWith(".") ? type.startsWith(rule) : type === rule));
+  if (!byNature) return false;
+  if (factTargets === null || factTargets === undefined) return true;
+  if (!Array.isArray(factTargets)) return false;
+  return factTargets.includes(type);
+}
+
+/** Catégories de faits compatibles avec un type d'information (diagnostic
+    d'interface : n'affiche que les faits réellement rattachables). */
+export function compatibleFactCategoriesForAssertionKind(kind) {
+  const rules = ASSERTION_KIND_TARGET_RULES[kind];
+  if (!Array.isArray(rules)) return JUSTIFICATION_CATEGORIES.map(category => category.key);
+  if (!rules.length) return [];
+  const categories = new Set();
+  for (const rule of rules) {
+    const prefix = rule.endsWith(".") ? rule : rule.split(".").slice(0, 2).join(".");
+    categories.add(justificationTargetCategory(prefix));
+  }
+  return [...categories];
+}
+
 /**
  * Libellé français par type de cible. Il sert à présenter un `factType` de
  * Preuve construit sur `targetType` sans exposer l'identifiant technique dans

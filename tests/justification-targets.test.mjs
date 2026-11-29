@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { enumerateJustificationTargets, justificationTargetCategory, JUSTIFICATION_CATEGORIES, JUSTIFICATION_TARGETS_SCHEMA_VERSION } from "../js/justification-targets.js";
+import { enumerateJustificationTargets, justificationTargetCategory, JUSTIFICATION_CATEGORIES, JUSTIFICATION_TARGETS_SCHEMA_VERSION, assertionKindCompatibleWithFact, compatibleFactCategoriesForAssertionKind, KNOWN_TARGET_TYPES, ASSERTION_KIND_TARGET_RULES_PUBLIC } from "../js/justification-targets.js";
 import { buildFactIdentityId, buildLegacyParentChildIdentityId } from "../js/genealogy-identities.js";
 
 function target(result, targetType, ownerId, memberId = null) {
@@ -354,4 +354,102 @@ test("les cibles de Foyer peuvent être exclues sans perdre les relations de la 
     "les relations précises restent disponibles pour la Personne");
   assert.ok(result.targets.some(item => item.targetType === "person.death.aliveAt"),
     "les états de vie à une date restent disponibles");
+});
+
+/* ── G01/GF01 : compatibilité structurelle information ↔ fait ────────────── */
+
+test("GF01 : une profession ne peut justifier qu’un fait de profession, jamais un sexe/genre", () => {
+  assert.equal(assertionKindCompatibleWithFact("occupation", "person.profession.label"), true);
+  assert.equal(assertionKindCompatibleWithFact("occupation", "person.profession.date"), true);
+  assert.equal(assertionKindCompatibleWithFact("occupation", "person.gender"), false,
+    "le cas « muratore / Sexe-genre » est structurellement incompatible");
+  assert.equal(assertionKindCompatibleWithFact("occupation", "person.name.given"), false);
+  assert.equal(assertionKindCompatibleWithFact("occupation", "person.residence.place"), false);
+});
+
+test("GF01 : un nom de personne ne justifie jamais directement un sexe", () => {
+  assert.equal(assertionKindCompatibleWithFact("person-name", "person.name.given"), true);
+  assert.equal(assertionKindCompatibleWithFact("person-name", "person.name.birthSurname"), true);
+  assert.equal(assertionKindCompatibleWithFact("person-name", "person.gender"), false,
+    "aucun sexe n’est déduit d’un prénom ni d’un nom");
+  assert.equal(assertionKindCompatibleWithFact("person-name", "person.profession.label"), false);
+  /* Contradiction légitime toujours possible : la qualification reste une
+     décision explicite de l’utilisateur sur un fait compatible. */
+  assert.equal(assertionKindCompatibleWithFact("person-name", "person.death.aliveAt"), true);
+});
+
+test("GF01 : chaque type d’information n’ouvre que ses natures de faits", () => {
+  assert.equal(assertionKindCompatibleWithFact("place", "person.residence.place"), true);
+  assert.equal(assertionKindCompatibleWithFact("place", "family.union.place"), true);
+  assert.equal(assertionKindCompatibleWithFact("place", "person.profession.label"), false);
+  assert.equal(assertionKindCompatibleWithFact("date", "person.birth.date"), true);
+  assert.equal(assertionKindCompatibleWithFact("date", "family.union.endDate"), true);
+  assert.equal(assertionKindCompatibleWithFact("date", "person.gender"), false);
+  assert.equal(assertionKindCompatibleWithFact("relationship", "family.parentChild.parent"), true);
+  assert.equal(assertionKindCompatibleWithFact("relationship", "family.sibling"), true);
+  assert.equal(assertionKindCompatibleWithFact("relationship", "person.profession.label"), false);
+  assert.equal(assertionKindCompatibleWithFact("event", "person.lifeEvent.label"), true);
+  assert.equal(assertionKindCompatibleWithFact("event", "person.death.aliveAt"), true);
+  assert.equal(assertionKindCompatibleWithFact("person-name", "person.profession.label"), false);
+});
+
+test("GF01 : les informations libres n’ont aucune compatibilité universelle", () => {
+  assert.equal(assertionKindCompatibleWithFact("free-text", "person.gender"), false,
+    "une couleur des yeux ne justifie pas un sexe");
+  assert.equal(assertionKindCompatibleWithFact("free-text", "person.birth.date"), false,
+    "une couleur des yeux ne justifie pas une date de naissance");
+  assert.equal(assertionKindCompatibleWithFact("free-text", "person.profession.label"), false,
+    "une forme du visage ne justifie pas une profession");
+  assert.equal(assertionKindCompatibleWithFact("free-text", "family.union.date"), false);
+  /* La qualification explicite du type reste possible : l’information devient
+     rattachable une fois son type structuré choisi. */
+  assert.equal(assertionKindCompatibleWithFact("date", "person.birth.date"), true);
+  assert.equal(assertionKindCompatibleWithFact("administrative-reference", "person.profession.label"), false,
+    "aucune cible R1 ne correspond à une référence administrative");
+  assert.equal(assertionKindCompatibleWithFact("profession", "person.profession.label"), false,
+    "un type inconnu n’ouvre aucune cible");
+  assert.equal(assertionKindCompatibleWithFact("occupation", ""), false);
+  assert.equal(assertionKindCompatibleWithFact("occupation", null), false);
+});
+
+test("GF01 : les métadonnées de suggestion restreignent les cibles au-delà de la nature", () => {
+  /* Une date de mariage n’est jamais compatible avec une date de naissance
+     « parce que ce sont deux dates ». */
+  assert.equal(assertionKindCompatibleWithFact("date", "person.birth.date", { factTargets: ["family.union.date"] }), false);
+  assert.equal(assertionKindCompatibleWithFact("date", "family.union.date", { factTargets: ["family.union.date"] }), true);
+  assert.equal(assertionKindCompatibleWithFact("date", "person.birth.date", { factTargets: ["person.birth.date"] }), true);
+  /* La restriction ne crée jamais de compatibilité : elle ne fait que
+     retirer. */
+  assert.equal(assertionKindCompatibleWithFact("occupation", "person.gender", { factTargets: ["person.gender"] }), false);
+  assert.equal(assertionKindCompatibleWithFact("date", "person.birth.date", { factTargets: [] }), false,
+    "une suggestion sans cible admise ne se rattache à aucun fait");
+  assert.equal(assertionKindCompatibleWithFact("date", "person.birth.date", { factTargets: "person.birth.date" }), false,
+    "une restriction mal formée refuse, jamais n’ouvre");
+});
+
+test("GF01 : le vocabulaire des cibles est exhaustif et classé", () => {
+  assert.ok(KNOWN_TARGET_TYPES.length >= 30, `vocabulaire des cibles (${KNOWN_TARGET_TYPES.length})`);
+  assert.equal(new Set(KNOWN_TARGET_TYPES).size, KNOWN_TARGET_TYPES.length, "aucune doublon de vocabulaire");
+  for (const kind of ["person-name", "occupation", "place", "date", "relationship", "event", "administrative-reference", "free-text"]) {
+    for (const rule of ASSERTION_KIND_TARGET_RULES_PUBLIC[kind]) {
+      if (rule === "*") continue;
+      if (rule.endsWith(".")) {
+        assert.ok(KNOWN_TARGET_TYPES.some(type => type.startsWith(rule)),
+          `préfixe orphelin ${rule} pour ${kind}`);
+      } else {
+        assert.ok(KNOWN_TARGET_TYPES.includes(rule), `cible inconnue ${rule} pour ${kind}`);
+      }
+    }
+  }
+});
+
+test("GF01 : les catégories diagnostiquées restent déclaratives et bornées", () => {
+  assert.deepEqual(compatibleFactCategoriesForAssertionKind("occupation"), ["profession"]);
+  assert.deepEqual(compatibleFactCategoriesForAssertionKind("free-text"), [],
+    "le type libre n’ouvre aucune catégorie : il se qualifie explicitement");
+  assert.deepEqual(compatibleFactCategoriesForAssertionKind("administrative-reference"), [],
+    "aucune catégorie pour une référence administrative");
+  assert.ok(compatibleFactCategoriesForAssertionKind("relationship").includes("family"));
+  assert.equal(compatibleFactCategoriesForAssertionKind("type-inconnu").length, JUSTIFICATION_CATEGORIES.length,
+    "diagnostic par défaut ouvert mais table d’intersection vide côté compatibilité");
 });

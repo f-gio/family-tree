@@ -1090,6 +1090,18 @@ html.tree-fullscreen-active #appMain .tree-controls {
 .toast[data-type="info"] { background: var(--color-brand); }
 .toast-icon { display: grid; place-items: center; }
 .toast-message { min-width: 0; font-size: var(--text-md); font-weight: var(--weight-medium); }
+/* GF11 : la notification ne masque jamais une commande — elle se relève au
+  -dessus des barres d'action en pied de fiche et du pied de modale mobile.
+   `:has()` non pris en charge → la règle est simplement ignorée (repli sûr). */
+body:has(.person-page-sticky-actions) .toast,
+body:has(.person-page-edit-host .person-actions) .toast,
+body:has(.person-modal-form .person-actions) .toast { bottom: 5.5rem; }
+@media (max-width: 760px) {
+  body:has(.person-page-sticky-actions) .toast,
+  body:has(.person-page-edit-host .person-actions) .toast,
+  body:has(.person-modal-form .person-actions) .toast,
+  body:has(dialog[open].modal-mobile-sheet) .toast { bottom: calc(5.5rem + env(safe-area-inset-bottom)); }
+}
 
 .status[data-state="loading"] .dot { background: #d69a3e; animation: ft-pulse 1.3s ease-in-out infinite; }
 .status[data-state="saved"] .dot { background: var(--color-success); }
@@ -2109,6 +2121,10 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
 #personAttestationDialog .person-attestation-modal-body { background: #fcfaf6; }
 #personAttestationDialog .modal-head { border-bottom: 1px solid #ded8cb; }
 #personAttestationDialog .modal-actions { border-top: 1px solid #ded8cb; }
+/* GF03 : la coque ne défile jamais — seuls le corps central défile, l'en-tête
+   et le pied restent ancrés (le `clip` bloque aussi le défilement
+   programmatique provoqué par un focus en bas de formulaire). */
+#personAttestationDialog { overflow: clip; }
 #personAttestationDialog .person-attestation-modal-body { color: #283b33; font-size: 13px; }
 #personAttestationDialogTitle {
   margin: 0;
@@ -6224,7 +6240,10 @@ body:has(main#appMain:not([hidden])) .tree-shell { flex: 1; height: auto; }
     min-height: 0;
     max-width: none;
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-    overflow: hidden;
+    /* GF03 : seul le corps défile. `overflow:hidden` reste défilable
+       programmatically (scrollIntoView, focus d'un champ bas) — `clip` bloque
+       tout défilement de la coque, l'en-tête et le pied restent ancrés. */
+    overflow: clip;
   }
   dialog#familyDetailsDialog.modal-mobile-sheet {
     height: 92dvh;
@@ -8657,4 +8676,127 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 @media (max-width: 760px) {
   .person-attestation-dialog .attestation-qualification-field { max-width: none; }
   .person-attestation-dialog .attestation-search-results { max-height: min(14rem, 32vh); }
+}
+
+.restore-confirm-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+  font-size: var(--text-sm);
+}
+.restore-confirm-row input { flex: 0 0 auto; width: 1.2rem; height: 1.2rem; margin: 0; }
+#executeHistoricalRestoreBtn { min-height: var(--control-touch); }
+@media (max-width: 760px) {
+  #executeHistoricalRestoreBtn { width: 100%; }
+}
+
+/* ── Collecte documentaire (lot 01-F) ───────────────────────────────────────
+   Formulaire commun « Informations relevées » : réutilise les classes
+   existantes (field, btn, attestation-form-section) ; seules les classes
+   propres à la collecte sont définies ici, avec les tokens du système. */
+.collected-section .collected-summary { font-weight: 600; }
+.collected-suggestions { margin: var(--space-2) 0 var(--space-3); }
+.collected-suggestions-title { margin: 0 0 var(--space-2); font-size: var(--text-sm); color: var(--color-text-muted); }
+.collected-suggestion-list { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+/* Les suggestions et actions du composer restent des cibles tactiles : la
+   combinaison bat la spécificité de `.btn.small` (32 px). */
+.btn.small.collected-suggestion, .collected-composer-actions .btn.small, .collected-subject-result { min-height: var(--control-touch); }
+.collected-composer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.collected-field--kind, .collected-field--label { grid-column: span 1; }
+.collected-field--value, .collected-field--document { grid-column: 1 / -1; }
+.collected-subjects { margin: var(--space-3) 0; padding: var(--space-3); border: var(--border-default); border-radius: var(--radius-md); }
+.collected-subject-list { display: grid; gap: var(--space-2); }
+.collected-subject-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.collected-subject-row .field { flex: 1 1 10rem; min-height: var(--control-touch); }
+.collected-subject-remove { min-width: 2.75rem; min-height: 2.75rem; }
+.collected-subject-actions { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
+.collected-subject-results { border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-2); background: var(--color-surface); }
+.collected-date-editor { display: flex; gap: var(--space-2); }
+.collected-date-editor .field:first-child { flex: 0 0 auto; width: 9rem; }
+.collected-precisions { margin: var(--space-3) 0; border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-3); }
+.collected-precisions summary { cursor: pointer; min-height: var(--control-touch); display: flex; align-items: center; font-weight: 600; }
+.collected-precisions-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+.collected-composer-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.collected-composer-actions .btn { min-height: var(--control-touch); }
+.collected-items-list { display: grid; gap: var(--space-3); margin-top: var(--space-3); }
+.collected-item { border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-3); background: var(--color-surface); }
+.collected-item--registered { border-color: var(--color-success, var(--color-border-strong, var(--ink))); }
+.collected-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
+.collected-item-value { font-weight: 600; }
+.collected-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+.collected-status { border: var(--border-default); border-radius: var(--radius-pill, var(--radius-md)); padding: 0.05rem 0.5rem; font-size: var(--text-sm); background: var(--color-surface-muted); }
+.collected-status--registered { background: var(--color-surface-strong, var(--color-surface)); font-weight: 600; }
+.collected-error { margin: var(--space-1) 0 0; }
+.collected-duplicate { display: inline-block; margin: var(--space-1) var(--space-2) 0 0; font-size: var(--text-sm); color: var(--color-text-muted); }
+.collected-item-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+.collected-reconciliation { margin-top: var(--space-2); display: grid; gap: var(--space-2); }
+.collected-reconciliation-detail { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.collected-reconciliation-detail .field { min-height: var(--control-touch); }
+.collected-info-list { display: grid; gap: var(--space-2); }
+.collected-info-row { border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); background: var(--color-surface); font-size: var(--text-sm); }
+.collected-info-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
+.collected-item-meta .ui-icon { width: 1rem; height: 1rem; }
+.document-unified-exploitation { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: var(--space-2) 0; }
+.document-unified-section-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.document-unified-subblock { margin-top: var(--space-3); }
+.document-unified-subblock h5 { margin: 0 0 var(--space-2); }
+.person-detail-documentary-block { margin-top: var(--space-4); }
+.person-detail-documentary-block h4 { margin: 0 0 var(--space-1); }
+.collected-exploitation-control { display: flex; align-items: center; gap: var(--space-2); }
+.collected-exploitation-control .field { min-height: var(--control-touch); width: auto; }
+/* ── Finalisation LOT 01-F (F-C02 à F-C07) ─────────────────────────────────
+   Sections dépliables de la modale commune : le conteneur, sa bordure et son
+   fond restent ceux de `.person-attestation-dialog .attestation-form-section` ;
+   on n'ajoute que la mécanique de repli. */
+details.attestation-form-section > summary.attestation-section-head { cursor: pointer; list-style: none; }
+details.attestation-form-section > summary.attestation-section-head::-webkit-details-marker { display: none; }
+details.attestation-form-section > summary.attestation-section-head::after { content: "▾"; margin-inline-start: auto; align-self: center; color: var(--color-text-muted); transition: transform 0.15s ease; }
+details.attestation-form-section[open] > summary.attestation-section-head::after { transform: rotate(180deg); }
+details.attestation-form-section > summary.attestation-section-head .attestation-section-desc { margin: 0; }
+/* GF04 : la capsule de compteur prend la largeur dont elle a besoin — plus de
+   largeur imposée provoquant des retours à la ligne artificiels. */
+details.attestation-form-section > summary.attestation-section-head .attestation-badge { flex: 0 1 auto; max-width: 28rem; overflow-wrap: anywhere; }
+details.attestation-form-section > summary.attestation-section-head .attestation-section-heading { flex: 1 1 auto; min-width: 0; }
+.attestation-doc-panels--single { grid-template-columns: 1fr !important; }
+.collected-sep { color: var(--color-text-muted); }
+.collected-original { display: block; font-style: italic; }
+.collected-proof-link { min-height: var(--control-touch); }
+.collected-info-row .card-meta { margin-inline-end: var(--space-2); }
+/* Sur mobile, les summaries restent des cibles pleines. */
+@media (max-width: 760px) {
+  details.attestation-form-section > summary.attestation-section-head { flex-wrap: wrap; padding-block: var(--space-2); }
+  details.attestation-form-section > summary.attestation-section-head .attestation-badge { max-width: 100%; }
+}
+/* ── G02 : en-têtes compacts et suggestions repliées ──────────────────────── */
+details.attestation-form-section > summary.attestation-section-head { align-items: center; padding-block: var(--space-1); }
+details.attestation-form-section > summary.attestation-section-head .attestation-section-heading h4 { margin: 0; }
+details.attestation-form-section:not([open]) > summary.attestation-section-head .attestation-section-desc { display: none; }
+/* GF04 : au repli, le compteur reste court et sur une seule ligne. */
+details.attestation-form-section:not([open]) > summary.attestation-section-head .attestation-badge { max-width: none; white-space: nowrap; }
+.collected-suggestions { margin: 0 0 var(--space-3); border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); background: var(--color-surface-muted); }
+.collected-suggestions-hint { margin: 0 0 var(--space-2); }
+.collected-suggestions > summary { cursor: pointer; list-style: none; min-height: var(--control-touch); display: flex; align-items: center; gap: var(--space-2); font-weight: var(--weight-semibold); }
+.collected-suggestions > summary::-webkit-details-marker { display: none; }
+.collected-suggestions > summary::after { content: "▾"; margin-inline-start: auto; color: var(--color-text-muted); transition: transform 0.15s ease; }
+.collected-suggestions[open] > summary::after { transform: rotate(180deg); }
+.collected-suggestions > .collected-suggestion-list { margin-top: var(--space-2); }
+/* G03 : panneau de rapprochement direct dans la fiche Document. */
+.collected-reconcile-panel { margin-top: var(--space-3); padding: var(--space-3); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface-muted); display: grid; gap: var(--space-2); }
+/* GF07 : le panneau s'adapte à sa largeur utile — colonnes multiples quand
+   l'espace le permet, empilement dans un volet étroit. */
+.collected-reconcile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: var(--space-3); }
+.collected-reconcile-grid .field { min-height: var(--control-touch); }
+.collected-item-footer { margin-top: var(--space-2); display: flex; gap: var(--space-2); flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .collected-reconcile-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .collected-composer-grid, .collected-precisions-grid { grid-template-columns: 1fr; }
+  .collected-subject-row { align-items: stretch; }
+  .collected-subject-row .field { flex: 1 1 100%; }
 }

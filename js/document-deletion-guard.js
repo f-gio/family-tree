@@ -1,3 +1,5 @@
+export const DOCUMENT_DELETION_SUSPENSION = "la suppression physique est suspendue tant que les dépendances et les fragments ne peuvent pas être certifiés par la persistance";
+
 const DOCUMENT_REFERENCE_KEYS = new Set(["documentId", "documentIds", "targetId", "targetIds", "targetDocumentId", "targetDocumentIds"]);
 
 function referencesDocument(value, documentId, seen = new Set()) {
@@ -43,5 +45,6 @@ export function documentDeletionBlockers({ documentItem, people = [], records = 
   for (const group of referenceGroups) {
     if (group.records.some(record => referencesDocument(record, documentItem.id))) blockers.push(group.label);
   }
+  blockers.push(DOCUMENT_DELETION_SUSPENSION);
   return blockers;
 }

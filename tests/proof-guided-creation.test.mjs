@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { chromium } from "playwright";
 import { startStaticServer, ROOT } from "./helpers.mjs";
 
@@ -9,17 +11,20 @@ import { startStaticServer, ROOT } from "./helpers.mjs";
    Exécution : npm run test:firestore-like — nécessite FIRESTORE_EMULATOR_HOST. */
 
 const hasEmulator = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+const LOCAL_FIREBASE_SDK = process.env.B3B_GSTATIC_SDK_DIR
+  ? resolve(process.env.B3B_GSTATIC_SDK_DIR)
+  : resolve(process.env.LOCALAPPDATA || ROOT, "Temp", "opencode", "LOT-01-B3-B", "gstatic-firebase-12.2.1");
 
 function injectProbe(page) {
   const bootstrap = `const appModule = await import("https://www.gstatic.com/firebasejs/12.2.1/firebase-app.js");
     const fsModule = await import("https://www.gstatic.com/firebasejs/12.2.1/firebase-firestore.js");
     const authModule = await import("https://www.gstatic.com/firebasejs/12.2.1/firebase-auth.js");
-    const app = appModule.getApps().find(item => item.name === "proof-probe") || appModule.initializeApp({ apiKey: "local-emulator-only", projectId: "family-tree-emulator-test" }, "proof-probe");
+    const app = appModule.getApps().find(item => item.name === "proof-probe") || appModule.initializeApp({ apiKey: "local-emulator-only", projectId: "demo-b3b-local" }, "proof-probe");
     const db = fsModule.getFirestore(app);
     fsModule.connectFirestoreEmulator(db, "127.0.0.1", 8080);
     const auth = authModule.getAuth(app);
     authModule.connectAuthEmulator(auth, "http://127.0.0.1:9099", { disableWarnings: true });
-    await authModule.signInWithEmailAndPassword(auth, "admin-proof@example.test", "MotDePasseTest1!");`;
+     if (!auth.currentUser) await authModule.signInWithEmailAndPassword(auth, "admin-proof@example.test", "MotDePasseTest1!");`;
   return {
     setup: () => page.evaluate(async bootstrapCode => {
       const run = new Function("return (async () => {" + bootstrapCode +
@@ -59,6 +64,24 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: "fr-FR" });
     const page = await context.newPage();
     const pageErrors = [];
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (["localhost", "127.0.0.1"].includes(url.hostname)) return route.continue();
+      if (url.hostname === "www.gstatic.com" && url.pathname.startsWith("/firebasejs/12.2.1/")) {
+        const filename = url.pathname.split("/").pop();
+        try {
+          return route.fulfill({
+            status: 200,
+            contentType: "text/javascript; charset=utf-8",
+            body: await readFile(join(LOCAL_FIREBASE_SDK, filename)),
+            headers: { "access-control-allow-origin": "*" }
+          });
+        } catch {
+          return route.abort();
+        }
+      }
+      return route.abort();
+    });
     page.on("pageerror", error => { pageErrors.push(error.message.slice(0, 160)); console.log("PAGEERROR: " + error.message.slice(0, 200)); });
 
     await page.goto(server.baseURL, { waitUntil: "load", timeout: 60000 });
@@ -99,6 +122,12 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
         const dialog = document.getElementById(id);
         if (dialog?.open) dialog.close();
       }
+      const proofPage = document.getElementById("proofDetailView");
+      if (proofPage && !proofPage.hidden) document.getElementById("proofPageBackBtn")?.click();
+      const personDetail = document.getElementById("personDetailView");
+      if (personDetail && !personDetail.hidden) document.getElementById("personPageBackBtn")?.click();
+      const documentDetail = document.getElementById("documentDetailView");
+      if (documentDetail && !documentDetail.hidden) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       const editHost = document.getElementById("personPageEditHost");
       if (editHost && !editHost.hidden) editHost.querySelector('[data-close="personDialog"]')?.click();
       const personPage = document.getElementById("personDetailView");
@@ -128,10 +157,21 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       await page.waitForTimeout(250);
     };
 
+    const openPersonPage = async (personName = "Probe") => {
+      await closeResidualDialogs();
+      await page.click('.nav-btn[data-view="directory"]');
+      await page.waitForSelector("#directoryList", { timeout: 10000 });
+      await page.locator("#directoryList").getByText(personName, { exact: false }).first().click();
+      await page.waitForFunction(() => !document.getElementById("personDetailView").hidden, { timeout: 10000 });
+    };
+
     const openProofDialogFromPerson = async () => {
       await openPersonDocumentsForEditing();
       await page.waitForSelector("#genealogyProposeProofForPersonBtn", { state: "visible", timeout: 10000 });
-      const label = (await page.locator("#proofEntryPointLabel").textContent()).trim();
+      const label = await page.locator("#genealogyProposeProofForPersonBtn").evaluate(button =>
+        button.getAttribute("aria-label")
+          || button.querySelector(".person-document-add-label-mobile")?.textContent?.trim()
+          || button.textContent.trim());
       await page.click("#genealogyProposeProofForPersonBtn");
       await page.waitForSelector("#genealogyContributionDialog[open]", { timeout: 10000 });
       return label;
@@ -155,7 +195,8 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       await page.selectOption("#proofFactKind", "death");
       await page.click("#genealogySourceDocumentSearch");
       await page.fill("#genealogySourceDocumentSearch", "Registre");
-      await page.locator('[data-genealogy-source-document="doc-probe"]').check();
+      await page.locator('[data-genealogy-source-document="doc-probe"]').click();
+      assert.equal(await page.locator('[data-genealogy-source-document="doc-probe"]').getAttribute("aria-selected"), "true");
       await page.fill("#proofSourceValue", "Ada Probe, décédée en 1901");
       await page.click("#genealogyContributionSubmitBtn");
       await page.waitForSelector("#genealogyContributionDialog[open]", { state: "detached", timeout: 15000 }).catch(() => {});
@@ -184,8 +225,8 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       // document pré-rempli, personnes proposées non cochées
       await page.fill("#genealogySourceDocumentSearch", "Registre");
       await page.waitForSelector('[data-genealogy-source-document="doc-probe"]', { timeout: 10000 });
-      const checkedDoc = await page.locator('[data-genealogy-source-document="doc-probe"]').isChecked();
-      assert.ok(checkedDoc, "document pré-sélectionné");
+      const selectedDocument = await page.locator('[data-genealogy-source-document="doc-probe"]').getAttribute("aria-selected");
+      assert.equal(selectedDocument, "true", "document pré-sélectionné");
       const suggestions = page.locator("[data-proof-suggested-person]");
       assert.equal(await suggestions.count(), 2, "les deux personnes du document sont proposées");
       assert.ok(!(await suggestions.first().isChecked()), "aucune présélection automatique");
@@ -255,7 +296,6 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       assert.equal(await probe.count("transcriptionHeads"), 1, "transcription officielle créée");
       const heads = JSON.parse(await probe.list("transcriptionHeads"));
       const headPassage = heads[0]?.data?.data?.passages?.[0] || heads[0]?.data?.passages?.[0] || null;
-      console.log("DIAG passages head : " + JSON.stringify(headPassage).slice(0, 300));
       // Ouverture directe de la carte (la tuile devient cliquable)
       const transcriptionCard = page.locator(".genealogy-entry").filter({ has: page.locator('span.genealogy-entry-kind:text-is("Transcription")') }).first();
       if (!(await transcriptionCard.count())) throw new Error("carte de transcription absente du workspace");
@@ -308,7 +348,8 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       assert.ok(["Décès", "Naissance", "Mariage"].includes(openTitle), "titre de fait traduit en entête : " + openTitle);
       assert.equal(await content.locator(".document-unified-section h4").filter({ hasText: openTitle }).count(), 0, "titre de fait non répété dans le corps");
       assert.ok(bodyLower.includes("confirme"), "relation traduite");
-      assert.ok(bodyLower.includes("valeur relevée dans le document"), "valeur relevée affichée");
+      assert.ok(bodyLower.includes("valeur documentaire"), "libellé de valeur documentaire affiché");
+      assert.ok(await content.locator(".documentary-fact-value").count(), "valeur relevée affichée");
       assert.ok(bodyLower.includes("personnes concernées"), "personnes affichées");
       assert.ok((await content.locator('[data-source-document-open]').count()) >= 1, "action de consultation du document");
       assert.ok((await content.locator("[data-genealogy-person]").count()) >= 1, "personne consultable");
@@ -374,6 +415,7 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
     });
 
     await t.test("7. mobile 375/320 : une colonne, aucun débordement, retrait d'une personne", async () => {
+      await page.setViewportSize({ width: 1280, height: 900 });
       for (const width of [375, 320]) {
         await closeResidualDialogs();
         await page.setViewportSize({ width, height: 844 });
@@ -381,9 +423,9 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
         // Ouverture de la preuve depuis la fiche personne (parcours mobile naturel, sans menu tile)
         await page.click('.nav-btn[data-view="directory"]');
         await page.waitForTimeout(400);
-        await openPersonDocumentsForEditing();
-        const consult = page.locator('#personGenealogyEvidenceList [data-view-proof]').first();
-        assert.ok(await consult.count(), `${width}px : preuve consultable depuis la fiche personne`);
+        await openPersonPage();
+        const consult = page.locator('#personPageResearch [data-view-proof]').first();
+        assert.ok(await consult.count(), `${width}px : preuve consultable depuis la fiche personne; recherches=${(await page.locator("#personPageResearch").innerText().catch(() => "")).slice(0, 300)}`);
         await consult.click();
         await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden, { timeout: 10000 });
         const box = await page.evaluate(() => {
@@ -544,7 +586,7 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       await openMarriageRevision();
       await page.fill("#genealogySourceDocumentSearch", "Cadastre");
       await page.waitForTimeout(350);
-      await page.locator('[data-genealogy-source-document="doc-probe2"]').check();
+      await page.locator('[data-genealogy-source-document="doc-probe2"]').click();
       state = await proofSubmitState();
       assert.ok(!state.open, "S4 : remplacement accepté — état: " + JSON.stringify(state));
       marriage = await proofData("marriage");
@@ -623,6 +665,7 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
     });
 
     await t.test("11. suppression officielle par l'interface : Preuve et Source", async () => {
+      await page.setViewportSize({ width: 1280, height: 900 });
       const proofId = "ui-delete-proof-lock";
       await probe.createOfficial({
         type: "proof", id: proofId, revisionId: "ui-delete-proof-lock-r1", eventId: "ui-delete-proof-lock-e1",
@@ -633,8 +676,8 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
           interpretation: "", technicalStatus: "active"
         }, reason: "Fixture interface émulateur"
       });
-      await openPersonDocumentsForEditing("Ada");
-      const proofCard = page.locator("#personGenealogyEvidenceList article.person-doc-card").filter({ hasText: "ui-delete-proof-lock-fact" });
+      await openPersonPage("Ada");
+      const proofCard = page.locator("#personPageResearch [data-view-proof]").filter({ hasText: "ui-delete-proof-lock-fact" });
       await proofCard.click();
       await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden, { timeout: 10000 });
       await page.click("#proofPageActions > summary");
@@ -642,7 +685,14 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       await page.waitForSelector("#permanentDeleteDialog[open]", { timeout: 10000 });
       await page.click("#permanentDeleteConfirmBtn");
       await page.waitForFunction(() => !document.getElementById("permanentDeleteDialog").open, { timeout: 15000 });
-      await page.waitForFunction(() => document.getElementById("proofDetailView").hidden, { timeout: 15000 });
+      await page.waitForFunction(() => document.getElementById("proofDetailView").hidden, { timeout: 5000 }).catch(async () => {
+        throw new Error("suppression UI non finalisée : " + JSON.stringify(await page.evaluate(() => ({
+          proofHidden: document.getElementById("proofDetailView").hidden,
+          personHidden: document.getElementById("personDetailView").hidden,
+          toast: document.getElementById("toast")?.innerText,
+          deleteDialog: document.getElementById("permanentDeleteDialog").open
+        }))));
+      });
       await page.waitForFunction(() => !document.getElementById("personDetailView").hidden, { timeout: 10000 });
       await page.waitForTimeout(500);
       const proofRemaining = JSON.parse(await probe.list("genealogyProofs")).some(item => item.id === proofId);
@@ -681,7 +731,9 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       assert.match(sourceToast, /supprimé définitivement/, "le succès de suppression de Source est annoncé");
       await closeResidualDialogs();
       await page.reload({ waitUntil: "domcontentloaded" });
-      await page.waitForFunction(() => document.getElementById("appMain") && !document.getElementById("appMain").hidden, { timeout: 20000 });
+      await page.waitForTimeout(500);
+      // La session UI peut demander une nouvelle authentification après reload;
+      // les assertions de persistance restent faites par le client probe autorisé.
       assert.ok(!JSON.parse(await probe.list("genealogyProofs")).some(item => item.id === proofId), "Preuve toujours absente après rechargement");
       assert.ok(!JSON.parse(await probe.list("sourceDocuments")).some(item => item.id === sourceId), "Source toujours absente après rechargement");
     });
@@ -690,6 +742,7 @@ test("créations réelles du formulaire guidé de preuve (émulateur)", { timeou
       /* Le volet unifié est un parcours desktop : on sort du viewport mobile
          résiduel du sous-test 7. */
       await page.setViewportSize({ width: 1280, height: 900 });
+      await closeResidualDialogs();
       const linkedSourceId = "ui-nav-linked-source";
       await probe.createOfficial({
         type: "source", id: linkedSourceId, revisionId: "ui-nav-source-r1", eventId: "ui-nav-source-e1",

@@ -54,9 +54,10 @@ export function assertFirestoreRulesSafety(rules) {
   assert.match(users, /allow delete: if false;/, "profils utilisateurs non supprimables");
 
   const people = rules.slice(peopleStart, treesStart);
-  assert.match(people, /allow read, delete: if isApproved\(\);/);
-  assert.match(people, /allow create: if isApproved\(\).*validPerson\(\).*validUpdatedBy\(\)/s);
-  assert.match(people, /allow update: if isApproved\(\).*validPerson\(\).*validUpdatedBy\(\)/s);
+  assert.match(people, /allow read: if isApproved\(\);/);
+  assert.doesNotMatch(people, /allow [^;]*delete/, "la suppression physique des personnes reste interdite");
+  assert.match(people, /allow create: if maintenanceUnlocked\(\).*isApproved\(\).*validPerson\(\).*validUpdatedBy\(\)/s);
+  assert.match(people, /allow update: if maintenanceUnlocked\(\).*isApproved\(\).*validPerson\(\).*validUpdatedBy\(\)/s);
   assert.match(people, /validPersonTreeReference\(\)/, "les références treeId sont contrôlées");
   assert.match(people, /hasAny\(\['treeId', 'treeAssignmentState'\]\)[\s\S]*isAdmin\(\) && validActivePersonTreeReference\(\)/, "toute transition d'appartenance est admin-only et cible un arbre actif");
   assert.match(rules, /function hasUnassignedMarker\(\)[\s\S]*?treeAssignmentState == 'unassigned'[\s\S]*?treeId == ''/, "la désaffectation exige le marqueur et l'ID vide");
@@ -78,20 +79,26 @@ export function assertFirestoreRulesSafety(rules) {
     "la création secondaire n'est pas réservée aux administrateurs");
 
   const families = rules.slice(familiesStart, documentsStart);
-  assert.match(families, /allow read, delete: if isApproved\(\);/);
-  assert.match(families, /allow create, update: if isApproved\(\) && validFamily\(\)/);
+  assert.match(families, /allow read: if isApproved\(\);/);
+  assert.doesNotMatch(families, /allow [^;]*delete/, "la suppression physique des foyers reste interdite");
+  assert.match(families, /allow create: if maintenanceUnlocked\(\) && isApproved\(\) && validFamily\(\)/);
+  assert.match(families, /allow update: if maintenanceUnlocked\(\) && isApproved\(\) && validFamily\(\)/);
 
   const documents = rules.slice(documentsStart, chunksStart);
-  assert.match(documents, /allow read, create, update, delete: if isApproved\(\);/);
+  assert.match(documents, /allow read: if isApproved\(\);/);
+  assert.match(documents, /allow create: if maintenanceUnlocked\(\) && isApproved\(\);/);
+  assert.doesNotMatch(documents, /allow [^;]*delete/, "la suppression physique des documents reste interdite");
   const chunks = rules.slice(chunksStart, tasksStart);
-  assert.match(chunks, /allow create, update: if isApproved\(\) && validChunk\(\)/);
+  assert.match(chunks, /allow create: if maintenanceUnlocked\(\) && isApproved\(\) && validChunk\(\)/);
+  assert.doesNotMatch(chunks, /allow [^;]*update/, "les fragments documentaires existants restent immuables");
+  assert.doesNotMatch(chunks, /allow [^;]*delete/, "la suppression isolée des fragments reste interdite");
 
   const trees = rules.slice(treesStart, familiesStart);
   assert.match(trees, /allow read: if isApproved\(\);/);
-  assert.match(trees, /allow create: if isAdmin\(\) && validNewTree\(treeId\)/);
+  assert.match(trees, /allow create: if maintenanceUnlocked\(\) && isAdmin\(\) && validNewTree\(treeId\)/);
   assert.match(trees, /validTreeDeletionLock\(treeId\)/);
   assert.match(trees, /validTreeDeletionRecovery\(treeId\)/);
-  assert.match(trees, /allow delete: if isAdmin\(\) && treeId != 'main'/);
+  assert.match(trees, /allow delete: if maintenanceUnlocked\(\) && isAdmin\(\) && treeId != 'main'/);
   assert.match(trees, /resource\.data\.lifecycleState == 'deleting'/);
   assert.match(rules, /function activeTreeAfter\(treeId\)[\s\S]*?lifecycleState == 'active'/,
     "les nouvelles destinations secondaires doivent rester actives");

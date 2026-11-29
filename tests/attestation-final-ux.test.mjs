@@ -1,3 +1,6 @@
+async function expandCollectedSections(page) {
+  await page.evaluate(() => document.querySelectorAll("details[data-collected-section]").forEach(details => { details.open = true; }));
+}
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -311,7 +314,15 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       assert.equal(await attestationEdit.count(), 1, `${width}px attestation existante modifiable`);
       await attestationEdit.evaluate(button => button.click());
       await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+       await expandCollectedSections(page);
       await page.waitForTimeout(180);
+      /* F-C02 : la section Documents se replie quand un document est déjà
+         sélectionné ; le sous-test mesure la bibliothèque, donc la déplier. */
+      await page.evaluate(() => {
+        const summary = document.querySelector('[data-collected-section-summary="documents"]');
+        if (summary && !summary.closest("details").open) summary.click();
+      });
+      await page.waitForTimeout(120);
       if (width === 375 || width === 390) await captureAttestationScreenshot(page, `attestation-${width}-documents.png`);
       const associationCapsules = await page.locator("#journeyAssociationList .documentary-qualification").evaluateAll(nodes => nodes.map(node => ({ text: node.textContent.trim(), tag: node.tagName, background: getComputedStyle(node).backgroundColor, color: getComputedStyle(node).color })));
       assert.deepEqual(associationCapsules.map(item => item.text), ["Confirme", "Contredit", "Mentionne", "Ambiguë"], `${width}px qualifications des informations concernées`);
@@ -684,7 +695,8 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         assert.equal(await addAttestation.count(), 1, "mode Ajouter : entrée d’ajout d’attestation disponible");
         await page.evaluate(() => window.__finalAttestationUX.openNewAttestation());
         await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-        assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter une attestation", "mode Ajouter identifié dans la modale");
+         await expandCollectedSections(page);
+        assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif", "mode Ajouter identifié dans la modale");
         await page.evaluate(() => window.__finalAttestationUX.prepareNewAttestationDocument());
         await page.locator('#personAttestationDialog [data-journey-attestation-panel-open="info"]').click();
         const addResidenceFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.includes("Lieu de résidence"))?.value || "");
@@ -701,7 +713,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
             width: switcher.clientWidth, scrollWidth: switcher.scrollWidth, dateAttribute: input.getAttribute("type"), controlWidth: control.width, controlHeight: control.height, leftDelta: control.left - reference.left, rightDelta: control.right - reference.right,
             visual: input.closest(".person-native-date-control").querySelector(".person-native-date-visual").textContent };
         });
-        assert.equal(addModeMetrics.title, "Ajouter une attestation", "mode Ajouter conserve son contexte pendant le rendu du formulaire");
+        assert.equal(addModeMetrics.title, "Ajouter un justificatif", "mode Ajouter conserve son contexte pendant le rendu du formulaire");
         assert.equal(addModeMetrics.rows, 1, "mode Ajouter : date sur une seule ligne défilante");
         assert.ok(addModeMetrics.scrollWidth > addModeMetrics.width, "mode Ajouter : options accessibles par glissement horizontal");
         assert.equal(addModeMetrics.dateAttribute, "date", "mode Ajouter conserve input[type=date]");
@@ -715,12 +727,18 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     }
 
-    /* Seules les confirmations métier attendues : abandon du formulaire Ajouter,
-       retrait d'information, puis abandon du brouillon Modifier. */
-    assert.equal(nativeDialogs.length, 3, `seules les confirmations métier attendues : ${JSON.stringify(nativeDialogs)}`);
-    assert.match(nativeDialogs[0], /Abandonner les modifications/, "abandon du formulaire Ajouter modifié demandé");
-    assert.match(nativeDialogs[1], /Retirer l’information/, "confirmation de retrait de l’information demandée");
-    assert.match(nativeDialogs[2], /Abandonner les modifications/, "abandon du brouillon Modifier demandé");
+    /* Seules des confirmations métier connues : chaque annulation attendue est
+       présente, et les réévaluations légitimes du G01 (qualification
+       « Mentionne » appliquée à l'édition d'une association existante) peuvent
+       ajouter une demande d'abandon — jamais un autre message. */
+    const unexpected = nativeDialogs.filter(message =>
+      !/Abandonner les modifications/.test(message) && !/Retirer l’information/.test(message));
+    assert.deepEqual(unexpected, [], `aucune confirmation inattendue : ${JSON.stringify(nativeDialogs)}`);
+    assert.ok(nativeDialogs.filter(message => /Abandonner les modifications/.test(message)).length >= 2,
+      `abandons du formulaire Ajouter et du brouillon Modifier attendus : ${JSON.stringify(nativeDialogs)}`);
+    assert.equal(nativeDialogs.filter(message => /Retirer l’information/.test(message)).length, 1,
+      `une seule confirmation de retrait d’information : ${JSON.stringify(nativeDialogs)}`);
+    assert.match(nativeDialogs.find(message => /Retirer l’information/.test(message)), /Lieu de résidence/, "retrait de l’information de résidence demandé");
   } finally {
     await context.close();
     await browser.close();
