@@ -7,6 +7,7 @@
    ergonomie mobile 320/375/390 px. */
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { ROOT, startStaticServer } from "./helpers.mjs";
@@ -60,6 +61,18 @@ window.__collectionUiTest = {
   ensureSeed() {
     if (!documents.length || !people.length || !genealogyRecords.genealogyAssertions.length) this.seed();
   },
+  async showDocumentResponsivePanel() {
+    this.ensureSeed();
+    $("authScreen").hidden = true;
+    $("topbar").hidden = false;
+    $("appMain").hidden = false;
+    await openStoredDocument(documents[0], "directory");
+    await this.settle();
+    if ($("documentUnifiedLayout").classList.contains("is-details-collapsed")) {
+      const toggle = [$("viewerDetailsExpandBtn"), $("viewerDetailsBtn")].find(button => !button.hidden);
+      toggle?.click();
+    }
+  },
   panel() {
     const sections = [...document.querySelectorAll("#viewerDocumentDetailsContent .document-unified-section")];
     const collectSection = sections.find(section => section.querySelector("h4")?.textContent === "Informations relevées");
@@ -75,6 +88,40 @@ window.__collectionUiTest = {
       reconcileButtons: [...(collectSection?.querySelectorAll("[data-collected-reconcile-open]") || [])].length,
       historicProofsStillClickable: sections.some(section => [...section.querySelectorAll("h4")].some(h => h.textContent === "Sources et provenance"))
     };
+  },
+  proofPresentation(state) {
+    this.seed();
+    const associated = genealogyRecords.genealogyProofs[0];
+    genealogyCollectionErrors.delete("genealogyProofs");
+    if (state === "loading") {
+      genealogyCollectionsLoaded.delete("genealogyProofs");
+      genealogyRecords.genealogyProofs = [];
+    } else {
+      genealogyCollectionsLoaded.add("genealogyProofs");
+      genealogyRecords.genealogyProofs = state === "empty" ? [] : [associated];
+      if (state === "unavailable") genealogyCollectionErrors.set("genealogyProofs", new Error("Erreur de test"));
+      if (state === "standalone") {
+        genealogyRecords.genealogyProofs.push({
+          id: "collect-proof-historic",
+          data: { id: "collect-proof-historic", documentId: documents[0].id, factType: "person.profession.label", technicalStatus: "active" }
+        });
+      }
+    }
+    renderUnifiedDocumentDetails(documents[0]);
+    const sections = [...document.querySelectorAll("#viewerDocumentDetailsContent .document-unified-section")];
+    const collection = sections.find(section => section.querySelector("h4")?.textContent === "Informations relevées");
+    return {
+      subblockTitle: collection?.querySelector(".document-unified-subblock h5")?.textContent || "",
+      proofText: collection?.querySelector(".document-unified-subblock")?.textContent.replace(/\s+/g, " ").trim() || "",
+      statusRole: collection?.querySelector(".document-unified-subblock [role='status']")?.getAttribute("role") || "",
+      linkedInformation: [...(collection?.querySelectorAll("[data-documentary-info-row]") || [])]
+        .some(row => row.innerText.includes("Justificatif associé")),
+      standaloneCards: collection?.querySelectorAll("[data-unified-proof-card]").length || 0
+    };
+  },
+  resetPresentation() {
+    this.seed();
+    renderUnifiedDocumentDetails(documents[0]);
   },
   closeReconcile() {
     document.querySelector("[data-collected-reconcile-cancel]")?.click();
@@ -114,16 +161,25 @@ window.__collectionUiTest = {
       sections: [...dialog.querySelectorAll(".attestation-section-head h4")].map(title => title.textContent.trim()),
       documentsSectionOpen: dialog.querySelector("details[data-collected-section=documents]")?.open ?? null,
       informationsSectionOpen: dialog.querySelector("details[data-collected-section=informations]")?.open ?? null,
-      reconciliationsSectionOpen: dialog.querySelector("details[data-collected-section=reconciliations]")?.open ?? null,
+      hasIndependentReconciliationsSection: Boolean(dialog.querySelector("details[data-collected-section=reconciliations]")),
+      recordActionVisible: Boolean(dialog.querySelector('[data-collected-action="record"]')),
+      justifyActionVisible: Boolean(dialog.querySelector('[data-collected-action="justify"]')),
+      recordPanelHidden: dialog.querySelector('[data-collection-action-panel="record"]')?.hidden ?? null,
+      justifyPanelHidden: dialog.querySelector('[data-collection-action-panel="justify"]')?.hidden ?? null,
       suggestionsOpen: dialog.querySelector("details[data-collected-suggestions]")?.open ?? null,
       suggestions: [...dialog.querySelectorAll("[data-collected-suggest]")].map(button => button.textContent.trim()),
       kindOptions: [...(document.getElementById("collectedComposerKind")?.options || [])].map(option => option.text),
       hasFreeLabelField: Boolean(document.querySelector("[data-collected-free-label]")),
       freeLabelVisible: (() => { const field = document.querySelector("[data-collected-free-label]"); return field ? !field.classList.contains("hidden") : false; })(),
+      kindHidden: document.querySelector(".collected-field--kind")?.classList.contains("hidden") || false,
+      valueLabel: document.querySelector("label[for='collectedComposerValue']")?.textContent.trim() || "",
+      subjectPrompt: document.querySelector(".collected-subjects legend")?.textContent.replace(/\\s+/g, " ").trim() || "",
+      selectedSubjects: [...document.querySelectorAll(".collected-subject-name")].map(node => node.textContent.trim()),
+      suggestedSubjects: [...document.querySelectorAll("[data-collected-subject-suggest]")].map(node => node.textContent.trim()),
       composerAddLabel: dialog.querySelector("[data-collected-add]")?.textContent.trim() || "",
       itemsSummary: document.getElementById("collectedSummaryText")?.textContent || "",
       documentOptions: [...(document.getElementById("collectedComposerDocument")?.options || [])].map(option => option.text),
-      emptyListMessage: document.querySelector("[data-collected-empty]")?.textContent.trim() || "",
+      emptyListMessage: document.getElementById("collectedPreparedItemsEmpty")?.textContent.trim() || "",
       items: [...dialog.querySelectorAll("[data-collected-item]")].map(card => card.innerText.replace(/\\s+/g, " ").trim())
     };
   },
@@ -131,6 +187,33 @@ window.__collectionUiTest = {
     const select = document.getElementById("collectedComposerKind");
     select.value = "free-text";
     select.dispatchEvent(new Event("change", { bubbles: true }));
+  },
+  actionState() {
+    return {
+      recordPressed: document.querySelector('[data-collected-action="record"]')?.getAttribute("aria-pressed"),
+      justifyPressed: document.querySelector('[data-collected-action="justify"]')?.getAttribute("aria-pressed"),
+      recordHidden: document.querySelector('[data-collection-action-panel="record"]')?.hidden ?? null,
+      justifyHidden: document.querySelector('[data-collection-action-panel="justify"]')?.hidden ?? null,
+      saveDisabled: document.querySelector("[data-journey-attestation-save]")?.disabled ?? null,
+      relation: document.getElementById("journeyAssociationRelation")?.value || ""
+    };
+  },
+  pickSuggestion(key) {
+    document.querySelector('[data-collected-suggest="' + key + '"]')?.click();
+  },
+  startRecording() {
+    document.querySelector('[data-collected-action="record"]')?.click();
+  },
+  startJustifying() {
+    document.querySelector('[data-collected-action="justify"]')?.click();
+  },
+  pickPerson(query) {
+    const input = document.querySelector("[data-collected-subject-search]");
+    if (!input) return false;
+    input.value = query;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector("[data-collected-subject-pick]")?.click();
+    return Boolean(document.querySelector(".collected-subject-name"));
   },
   addItem({ label, value, normalized }) {
     const setField = (name, val) => {
@@ -192,24 +275,71 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     await page.evaluate(() => window.__collectionUiTest.openPage());
     await page.evaluate(() => window.__collectionUiTest.settle());
 
-    await t.test("le panneau Informations relevées remplace Preuves sans perdre les preuves", () => {
+    await t.test("le panneau Informations relevées remplace Preuves sans perdre les preuves", async () => {
       const panel = page.evaluate(() => window.__collectionUiTest.panel());
-      return panel.then(result => {
-        assert.equal(result.collectSectionPresent, true, "section dédiée présente");
-        assert.equal(result.collectButton, "Relever des informations");
-        /* F-C07 : UN SEUL contrôle — pour un admin, le sélecteur affiche le
-           statut (pas de pastille redondante à côté). */
-        assert.equal(result.exploitationSelectValue, "not-started", "le sélecteur affiche le statut d’exploitation");
-        assert.equal(result.exploitationChip, "", "aucune pastille redondante à côté du sélecteur");
-        assert.equal(result.proofSubblockTitle, "Justificatifs", "les preuves restent consultables dans un sous-bloc");
-        /* F-C05 : le justificatif lié à une information est accessible depuis
-           sa rangée (lien explicite assertionId) ; le sous-bloc ne le répète pas. */
-        assert.equal(result.proofCards, 0, "le justificatif lié n’est pas dupliqué dans le sous-bloc");
-        assert.ok(result.infoRows.some(row => row.includes("occhi castani")), "l’affirmation enregistrée est listée avec sa mention originale");
-        assert.ok(result.infoRows.some(row => row.includes("Justificatif associé")), "le justificatif lié est signalé");
-        assert.ok(result.infoRows.some(row => row.includes("Sans rattachement")), "les informations sans justificatif sont visibles");
-        assert.equal(result.historicProofsStillClickable, true, "les autres panneaux sont intacts");
-      });
+      const result = await panel;
+      assert.equal(result.collectSectionPresent, true, "section dédiée présente");
+      assert.equal(result.collectButton, "Relever des informations");
+      /* F-C07 : UN SEUL contrôle — pour un admin, le sélecteur affiche le
+         statut (pas de pastille redondante à côté). */
+      assert.equal(result.exploitationSelectValue, "not-started", "le sélecteur affiche le statut d’exploitation");
+      assert.equal(result.exploitationChip, "", "aucune pastille redondante à côté du sélecteur");
+      assert.equal(result.proofSubblockTitle, "", "aucun sous-bloc vide n’est affiché quand les justificatifs sont présentés avec les informations");
+      /* F-C05 : le justificatif lié est accessible depuis sa rangée, sans
+         répétition dans le sous-bloc. */
+      assert.equal(result.proofCards, 0, "le justificatif lié n’est pas dupliqué dans le sous-bloc");
+      assert.ok(result.infoRows.some(row => row.includes("occhi castani")), "l’affirmation enregistrée est listée avec sa mention originale");
+      assert.ok(result.infoRows.some(row => row.includes("Justificatif associé")), "le justificatif lié est signalé");
+      assert.ok(result.infoRows.some(row => row.includes("Sans rattachement")), "les informations sans justificatif sont visibles");
+      assert.equal(result.historicProofsStillClickable, true, "les autres panneaux sont intacts");
+      const responsive = [];
+      for (const width of [320, 375, 390, 768, 1280]) {
+        await page.setViewportSize({ width, height: width < 600 ? 812 : 900 });
+        await page.evaluate(() => window.__collectionUiTest.showDocumentResponsivePanel());
+        responsive.push({
+          width,
+          ...(await page.evaluate(() => {
+            const select = document.querySelector("#viewerDocumentDetailsContent [data-exploitation-select]");
+            return {
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              height: select ? Math.round(select.getBoundingClientRect().height) : 0,
+              accessibleName: select?.getAttribute("aria-label") || "",
+              hasRedundantVisibleLabel: Boolean(select?.closest("label")?.querySelector("span:not(.sr-only)")),
+              detailsVisible: !document.querySelector("#viewerDocumentDetails").hidden
+            };
+          }))
+        });
+      }
+      assert.deepEqual(responsive.map(item => item.overflow), [0, 0, 0, 0, 0],
+        `le statut reste dans le panneau sans débordement : ${JSON.stringify(responsive)}`);
+      for (const item of responsive) {
+        assert.ok(item.height >= 44, `${item.width}px : cible de statut d’au moins 44 px (${JSON.stringify(item)})`);
+        assert.equal(item.accessibleName, "Statut d’exploitation du document");
+        assert.equal(item.hasRedundantVisibleLabel, false);
+        assert.equal(item.detailsVisible, true, `${item.width}px : le panneau Informations est effectivement ouvert`);
+      }
+      await page.setViewportSize({ width: 1280, height: 900 });
+    });
+
+    await t.test("REC-12 : justificatifs vides masqués, chargement et indisponibilité distingués", async () => {
+      const loading = await page.evaluate(() => window.__collectionUiTest.proofPresentation("loading"));
+      assert.equal(loading.subblockTitle, "Justificatifs");
+      assert.match(loading.proofText, /Chargement/);
+      assert.equal(loading.statusRole, "status", "le chargement conserve son état accessible");
+
+      const unavailable = await page.evaluate(() => window.__collectionUiTest.proofPresentation("unavailable"));
+      assert.equal(unavailable.subblockTitle, "Justificatifs");
+      assert.notEqual(unavailable.proofText, loading.proofText, "l’indisponibilité n’est pas présentée comme un chargement");
+      assert.equal(unavailable.statusRole, "", "une erreur n’est pas annoncée comme un chargement");
+
+      const empty = await page.evaluate(() => window.__collectionUiTest.proofPresentation("empty"));
+      assert.equal(empty.subblockTitle, "", "un sous-bloc vide est réellement absent");
+
+      const historic = await page.evaluate(() => window.__collectionUiTest.proofPresentation("standalone"));
+      assert.equal(historic.subblockTitle, "Justificatifs");
+      assert.equal(historic.standaloneCards, 1, "un justificatif historique pertinent est réaffiché");
+      assert.equal(historic.linkedInformation, true, "le justificatif relié à une information reste visible sur sa rangée, sans duplication");
+      await page.evaluate(() => window.__collectionUiTest.resetPresentation());
     });
 
     await page.evaluate(() => window.__collectionUiTest.clearDrafts());
@@ -233,25 +363,61 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const result = await page.evaluate(() => window.__collectionUiTest.modal());
       assert.equal(result.open, true);
       assert.equal(result.title, "Relever des informations", "titre contextuel du point d’entrée document");
-      assert.deepEqual(result.sections, ["Documents", "Informations relevées", "Rapprochements généalogiques", "Commentaire (facultatif)"], "quatre sections dépliables, sans assistant séquentiel");
+      assert.deepEqual(result.sections, ["Documents justificatifs", "Informations et justificatifs", "Commentaire (facultatif)"], "les justifications et les informations partagent la même section");
       assert.equal(result.documentsSectionOpen, false, "section Documents repliée : le document courant est présélectionné");
-      assert.equal(result.informationsSectionOpen, true, "section Informations relevées ouverte : accès immédiat à la saisie");
-      assert.equal(result.reconciliationsSectionOpen, false, "section Rapprochements repliée par défaut");
+      assert.equal(result.informationsSectionOpen, true, "section Informations et justificatifs ouverte");
+      assert.equal(result.hasIndependentReconciliationsSection, false, "aucune troisième section de rapprochements");
+      assert.equal(result.recordActionVisible, true, "l’action de relevé est proposée dans la section commune");
+      assert.equal(result.justifyActionVisible, true, "l’action de justification directe est proposée lorsqu’il existe des faits");
+      assert.equal(result.recordPanelHidden, true, "aucun champ n’est affiché avant le choix d’action");
+      assert.equal(result.justifyPanelHidden, true, "le formulaire de l’autre action reste masqué");
       assert.equal(result.suggestionsOpen, false, "suggestions documentaires repliées par défaut (G02)");
       assert.ok(result.kindOptions.includes("Autre information"), "le type libre reste proposé");
       assert.equal(result.documentOptions.length, 1, "document ouvert prérempli comme origine");
-      assert.ok(result.emptyListMessage.includes("Aucune information relevée"));
+      assert.ok(result.emptyListMessage.includes("Aucun élément préparé"));
       /* G02 : dépliage à la demande, les suggestions apparaissent. */
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
       await page.evaluate(() => window.__collectionUiTest.expandSuggestions());
       const expanded = await page.evaluate(() => window.__collectionUiTest.modal());
       assert.equal(expanded.suggestionsOpen, true, "suggestions dépliables");
       assert.ok(expanded.suggestions.includes("Taille"), "suggestions du modèle militaire dépliées");
       assert.ok(expanded.suggestions.includes("Couleur des yeux"));
+      await page.evaluate(() => window.__collectionUiTest.pickSuggestion("eye-color"));
+      const contextual = await page.evaluate(() => window.__collectionUiTest.modal());
+      assert.equal(contextual.kindHidden, true, "le type déjà fixé par la suggestion n’est pas redemandé");
+      assert.match(contextual.valueLabel, /Couleur des yeux indiquée/);
+      assert.match(contextual.subjectPrompt, /À qui correspond cette description/);
+
+      await page.locator("#collectedComposerValue").fill("noisette");
+      await page.evaluate(() => window.__collectionUiTest.startJustifying());
+      const justifying = await page.evaluate(() => window.__collectionUiTest.actionState());
+      assert.equal(justifying.justifyPressed, "true");
+      assert.equal(justifying.justifyHidden, false, "le formulaire de justification apparaît après le choix de l’action");
+      assert.equal(justifying.recordHidden, true, "les champs du relevé sont masqués pendant la justification");
+      assert.equal(justifying.relation, "mentions", "aucune confirmation n’est présélectionnée");
+      await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
+      const recording = await page.evaluate(() => window.__collectionUiTest.actionState());
+      assert.equal(recording.recordPressed, "true");
+      assert.equal(recording.justifyHidden, true, "la justification inachevée est masquée, pas détruite");
+      assert.equal(recording.recordHidden, false);
+      assert.equal(recording.saveDisabled, false, "un panneau masqué ne bloque pas l’enregistrement de la collecte");
+      assert.equal(await page.locator("#collectedComposerValue").inputValue(), "noisette",
+        "la saisie du relevé survit au changement d’action");
+      await page.evaluate(() => window.__collectionUiTest.startJustifying());
+      assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Carlo",
+        "la saisie de la justification survit également au changement d’action");
+      await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
     });
 
     await t.test("une information libre est saisie, validée et conservée dans le brouillon", async () => {
       await page.evaluate(() => window.__collectionUiTest.pickFreeKind());
       await page.evaluate(() => window.__collectionUiTest.settle());
+      assert.equal(await page.evaluate(() => window.__collectionUiTest.pickPerson("Carlo")), true,
+        "la recherche de personnes sélectionne une personne de l’arbre");
+      assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.modal().selectedSubjects), ["Carlo Rossi"],
+        "la personne sélectionnée est identifiée dans le formulaire");
       await page.evaluate(() => window.__collectionUiTest.addItem({ label: "Forme du visage", value: "Ovale" }));
       await page.evaluate(() => window.__collectionUiTest.settle());
       const result = await page.evaluate(() => window.__collectionUiTest.modal());
@@ -261,6 +427,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.ok(result.items[0].includes("Ovale"));
       assert.ok(result.items[0].includes("Prête"), "validation immédiate affichée");
       assert.ok(result.items[0].includes("Dossier militaire fictif de Carlo Rossi"), "provenance documentaire individuelle");
+      assert.ok(result.items[0].includes("Carlo Rossi"), "la personne associée est visible sur la fiche de collecte");
       const draft = await page.evaluate(() => window.__collectionUiTest.draftPayload());
       assert.ok(draft, "brouillon persisté localement");
       assert.ok(draft.includes("Forme du visage"));
@@ -298,6 +465,16 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           }, 100); });
         }
       });
+      await page.evaluate(() => window.__collectionUiTest.startJustifying());
+      await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
+      await page.locator("[data-journey-attestation-save]").click();
+      assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true,
+        "une justification inachevée masquée n’est pas perdue à l’enregistrement final");
+      assert.match(await page.locator("#toastMessage").textContent(), /annulez la justification en cours/);
+      await page.evaluate(() => window.__collectionUiTest.startJustifying());
+      await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
       await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
       await page.waitForFunction(() => {
         const dialog = document.getElementById("personAttestationDialog");
@@ -317,28 +494,49 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")).concat(rejections), [], "aucune erreur ni promesse rejetée non gérée (hors bruit d’authentification du harnais)");
     });
 
-    await t.test("mobile 375 px : sections dépliables, cibles tactiles, aucun débordement", async () => {
+    await t.test("mobile, tablette et desktop : sections, cibles tactiles et erreur conservées sans débordement", async () => {
       await page.evaluate(() => window.__collectionUiTest.ensureSeed());
-      await page.setViewportSize({ width: 375, height: 812 });
-      await page.evaluate(() => window.__collectionUiTest.settle());
-      const metrics = await page.evaluate(() => {
-        const dialog = document.getElementById("personAttestationDialog");
-        const add = document.querySelector(".collected-composer-actions [data-collected-add]");
-        const suggestion = document.querySelector("[data-collected-suggest]");
-        const precisions = document.querySelector(".collected-precisions summary");
-        return {
-          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          addHeight: add ? Math.round(add.getBoundingClientRect().height) : 0,
-          suggestionHeight: suggestion ? Math.round(suggestion.getBoundingClientRect().height) : 0,
-          precisionsHeight: precisions ? Math.round(precisions.getBoundingClientRect().height) : 0,
-          itemStillThere: Boolean(document.querySelector("[data-collected-item]"))
-        };
-      });
-      assert.equal(metrics.overflow, 0, "aucun débordement horizontal à 375 px");
-      assert.ok(metrics.addHeight >= 44, `cible « Ajouter l’information » ≥ 44 px (${metrics.addHeight})`);
-      assert.ok(metrics.suggestionHeight >= 44, `cible de suggestion ≥ 44 px (${metrics.suggestionHeight})`);
-      assert.ok(metrics.precisionsHeight >= 44, `en-tête « Précisions complémentaires » ≥ 44 px (${metrics.precisionsHeight})`);
-      assert.equal(metrics.itemStillThere, true, "les données survivent au changement de viewport");
+      const responsive = [];
+      for (const width of [320, 375, 390, 768, 1280]) {
+        await page.setViewportSize({ width, height: width < 600 ? 812 : 900 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        responsive.push({
+          width,
+          ...(await page.evaluate(() => {
+            const add = document.querySelector(".collected-composer-actions [data-collected-add]");
+            const suggestion = document.querySelector("[data-collected-suggest]");
+            const precisions = document.querySelector(".collected-precisions summary");
+            const actionHeights = [...document.querySelectorAll(".collected-action-choice")]
+              .map(button => Math.round(button.getBoundingClientRect().height));
+            return {
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              addHeight: add ? Math.round(add.getBoundingClientRect().height) : 0,
+              suggestionHeight: suggestion ? Math.round(suggestion.getBoundingClientRect().height) : 0,
+              precisionsHeight: precisions ? Math.round(precisions.getBoundingClientRect().height) : 0,
+              actionHeights,
+              itemStillThere: Boolean(document.querySelector("[data-collected-item]")),
+              failedStateVisible: [...document.querySelectorAll("[data-collected-item]")].some(card => card.innerText.includes("Échec"))
+            };
+          }))
+        });
+        if (process.env.LOT01_CAPTURE_DIR && [375, 768, 1280].includes(width)) {
+          await page.screenshot({
+            path: join(process.env.LOT01_CAPTURE_DIR, `collecte-${width}px.png`),
+            fullPage: true
+          });
+        }
+      }
+      assert.deepEqual(responsive.map(item => item.overflow), [0, 0, 0, 0, 0],
+        `aucun débordement horizontal aux viewports ciblés : ${JSON.stringify(responsive)}`);
+      for (const metrics of responsive.filter(item => item.width <= 390)) {
+        assert.ok(metrics.actionHeights.length >= 1 && metrics.actionHeights.every(height => height >= 44),
+          `les actions atteignent 44 px à ${metrics.width} px (${metrics.actionHeights})`);
+        assert.ok(metrics.addHeight >= 44, `cible « Ajouter l’information » ≥ 44 px à ${metrics.width} px (${metrics.addHeight})`);
+        assert.ok(metrics.suggestionHeight >= 44, `cible de suggestion ≥ 44 px à ${metrics.width} px (${metrics.suggestionHeight})`);
+        assert.ok(metrics.precisionsHeight >= 44, `en-tête « Précisions complémentaires » ≥ 44 px à ${metrics.width} px (${metrics.precisionsHeight})`);
+      }
+      assert.ok(responsive.every(item => item.itemStillThere && item.failedStateVisible),
+        "les données et l’erreur restent visibles du mobile au desktop");
       /* Retour desktop : la saisie reste en place (aucune perte de contexte). */
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.evaluate(() => window.__collectionUiTest.settle());

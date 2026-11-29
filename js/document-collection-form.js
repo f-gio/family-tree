@@ -186,11 +186,40 @@ function dateInfoEditorMarkup(prefix, dateInfo) {
     par la carte de l'information. */
 export function collectedComposerMarkup({ composer, documentOptions = [], templateId = null, editing = false } = {}) {
   const suggestions = collectedSuggestionChips(templateId);
+  const template = templateId ? findCollectionTemplate(templateId) : null;
+  const descriptor = template?.items.find(item => item.key === composer.templateKey) || null;
   /* GF06 : aucun type présélectionné à l'ouverture — l'utilisateur choisit
      explicitement, soit une suggestion documentaire, soit un type structuré. */
   const kindOptions = `<option value=""${composer.kind ? "" : " selected"}>Choisir un type d’information</option>`
     + optionList(Object.keys(COMMON_KIND_LABELS), composer.kind, COMMON_KIND_LABELS);
   const isFree = composer.kind === "free-text" || composer.customKind;
+  const customLabel = isFree && (!descriptor || descriptor.mode === "free");
+  const fixedSuggestion = Boolean(descriptor && descriptor.mode !== "free");
+  const kindLabel = descriptor?.label || "Type d’information";
+  const valueLabel = descriptor
+    ? (descriptor.kind === "date" ? `Date indiquée — ${descriptor.label.toLowerCase()}` : `${descriptor.label} indiquée dans le document`)
+    : "Valeur relevée (mention originale)";
+  const valuePlaceholder = descriptor?.hint || (descriptor
+    ? `Saisir ${descriptor.label.toLowerCase()} tel que lu dans le document`
+    : "Ex. occhi castani, 1,72 m…");
+  const subjectPrompt = ({
+    "union-date": "Quels sont les époux concernés ?",
+    spouses: "Quels sont les époux concernés ?",
+    profession: "De qui est la profession ?",
+    professions: "De qui est la profession ?",
+    "eye-color": "À qui correspond cette description ?",
+    taille: "De qui est la taille ?",
+    identity: "De qui parle cette information ?",
+    "deceased-identity": "De qui parle cette information ?"
+  })[descriptor?.key] || "De qui parle cette information ?";
+  const suggestedSubject = composer.suggestedSubjectId
+    ? personLabelFromComposer(composer, composer.suggestedSubjectId)
+    : "";
+  const suggestedSubjectPresent = suggestedSubject
+    && (composer.subjects || []).some(subject => subject.personId === composer.suggestedSubjectId);
+  const suggestedSubjectMarkup = suggestedSubject && !suggestedSubjectPresent
+    ? `<button class="btn small tertiary collected-subject-suggestion" type="button" data-collected-subject-suggest="${escapeHtml(composer.suggestedSubjectId)}">Ajouter la personne de la fiche : ${escapeHtml(suggestedSubject)}</button>`
+    : "";
   const documentSelect = documentOptions.length
     ? `<div class="collected-field collected-field--document">
          <label class="field-label" for="collectedComposerDocument">Document d’origine</label>
@@ -205,28 +234,29 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
       <div class="collected-suggestion-list">${suggestions || `<span class="card-meta">Aucune suggestion : saisissez librement l’information relevée.</span>`}</div>
     </details>
     <div class="collected-composer-grid">
-      <div class="collected-field collected-field--kind">
-        <label class="field-label" for="collectedComposerKind">Type d’information</label>
+      <div class="collected-field collected-field--kind${fixedSuggestion ? " hidden" : ""}">
+        <label class="field-label" for="collectedComposerKind">${escapeHtml(kindLabel)}</label>
         <select class="field" id="collectedComposerKind" data-collected-field="kind" data-collected-kind-select aria-describedby="collectedComposerKindHint">${kindOptions}</select>
         <p class="field-error" id="collectedComposerKindHint"${composer.kindError ? "" : " hidden"} role="alert">Choisissez un type d’information avant d’ajouter.</p>
       </div>
-      <div class="collected-field collected-field--label${isFree ? "" : " hidden"}" data-collected-free-label>
-        <label class="field-label" for="collectedComposerFreeLabel">Intitulé de l’information</label>
+      <div class="collected-field collected-field--label${customLabel ? "" : " hidden"}" data-collected-free-label>
+        <label class="field-label" for="collectedComposerFreeLabel">${descriptor?.mode === "free" ? "Précisez l’information relevée" : "Intitulé de l’information"}</label>
         <input class="field" id="collectedComposerFreeLabel" type="text" data-collected-field="freeLabel" placeholder="Ex. Forme du visage, Signes particuliers…" value="${escapeHtml(composer.freeLabel || "")}" maxlength="120">
       </div>
       <div class="collected-field collected-field--value">
-        <label class="field-label" for="collectedComposerValue">Valeur relevée <span class="card-meta">(mention originale)</span></label>
-        <input class="field" id="collectedComposerValue" type="text" data-collected-field="literalValue" placeholder="Ex. occhi castani, 1,72 m…" value="${escapeHtml(composer.literalValue || "")}" maxlength="5000">
+        <label class="field-label" for="collectedComposerValue">${escapeHtml(valueLabel)}</label>
+        <input class="field" id="collectedComposerValue" type="text" data-collected-field="literalValue" placeholder="${escapeHtml(valuePlaceholder)}" value="${escapeHtml(composer.literalValue || "")}" maxlength="5000">
       </div>
       ${documentSelect}
     </div>
     <fieldset class="collected-subjects">
-      <legend>Personnes concernées <span class="card-meta">facultatif — une mention peut rester non identifiée</span></legend>
+      <legend>${escapeHtml(subjectPrompt)} <span class="card-meta">facultatif — une mention peut rester non identifiée</span></legend>
       <div class="collected-subject-list" data-collected-subject-list>${(composer.subjects || []).map((subject, index) => subjectRowMarkup(subject, index)).join("")}</div>
       <div class="collected-subject-actions">
+        ${suggestedSubjectMarkup}
         <button class="btn small tertiary" type="button" data-collected-subject-add-unknown>${escapeHtml("＋")}<span>Ajouter une mention non identifiée</span></button>
         <label class="sr-only" for="collectedSubjectSearch">Rechercher une personne</label>
-        <input class="field" id="collectedSubjectSearch" type="search" data-collected-subject-search placeholder="Ajouter une personne connue (nom…)" autocomplete="off" value="${escapeHtml(composer.subjectQuery || "")}">
+        <input class="field" id="collectedSubjectSearch" type="search" data-collected-subject-search placeholder="Ajouter une personne de l’arbre (nom…)" autocomplete="off" value="${escapeHtml(composer.subjectQuery || "")}">
         <div class="collected-subject-results" data-collected-subject-results hidden></div>
       </div>
     </fieldset>
@@ -284,6 +314,12 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
   </div>`;
 }
 
+function personLabelFromComposer(composer, personId) {
+  const subject = (composer.subjects || []).find(entry => entry.personId === personId);
+  if (subject?.personLabel) return subject.personLabel;
+  return composer.suggestedSubjectLabel || "Personne de la fiche";
+}
+
 /** Carte compacte d'une information relevée : valeur, statut, document,
     erreurs par information, doublons potentiels, rapprochement facultatif. */
 export function collectedItemCardMarkup(item, { factOptions = [], relationLabels = {}, canReconcile = false, documentLabels = {}, canEdit = true } = {}) {
@@ -337,7 +373,7 @@ function collectedReconciliationMarkup(item, { factOptions, relationLabels }) {
   const resolvedOptions = typeof factOptions === "function" ? factOptions(item) : factOptions;
   const options = resolvedOptions.map(option => `<option value="${escapeHtml(option.factId)}"${current?.factId === option.factId ? " selected" : ""}>${escapeHtml(option.label)}</option>`).join("");
   const scope = current?.scope || "";
-  const relation = current?.relation || "supports";
+  const relation = current?.relation || "mentions";
   if (!factOptions.length) {
     return current ? `<p class="collected-reconciliation card-meta">Rapprochement préparé : ${escapeHtml(current.factLabel || current.factId)}</p>` : "";
   }
@@ -423,8 +459,8 @@ export function exploitationChipMarkup({ label, updatedAt = null } = {}) {
     automatique, chaque changement est une décision de l'utilisateur. */
 export function exploitationControlMarkup({ value, states, labels, uid = null } = {}) {
   return `<label class="collected-exploitation-control" data-exploitation-control>
-    <span class="card-meta">Exploitation du document</span>
-    <select class="field" data-exploitation-select${uid ? ` data-exploitation-uid="${escapeHtml(uid)}"` : ""}>
+    <span class="sr-only">Statut d’exploitation du document</span>
+    <select class="field" aria-label="Statut d’exploitation du document" data-exploitation-select${uid ? ` data-exploitation-uid="${escapeHtml(uid)}"` : ""}>
       ${states.map(state => `<option value="${escapeHtml(state)}"${state === value ? " selected" : ""}>${escapeHtml(labels[state] || state)}</option>`).join("")}
     </select>
   </label>`;

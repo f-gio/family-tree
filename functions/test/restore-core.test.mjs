@@ -6,6 +6,7 @@ import JSZip from "jszip";
 import {
   BACKUP_ARCHIVE_VERSION,
   BACKUP_COLLECTION_NAMES,
+  BACKUP_DOCUMENT_INDEX_PATH,
   createBackupArchiveManifest,
   addBackupEntriesToZip
 } from "../../js/backup-archive.js";
@@ -50,6 +51,29 @@ async function validV6Zip(collectionOverrides = {}) {
   return Buffer.from(await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
 }
 
+async function legacyV6ZipWithoutIndex() {
+  const zip = await JSZip.loadAsync(await validV6Zip());
+  const manifest = JSON.parse(await zip.file("family-tree.json").async("string"));
+  delete manifest.auxiliaryFiles;
+  zip.remove(BACKUP_DOCUMENT_INDEX_PATH);
+  zip.file("family-tree.json", JSON.stringify(manifest));
+  return Buffer.from(await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
+}
+
+async function validateLocalStoredZip(bytes) {
+  const file = {
+    async download({ start, end }) {
+      return [bytes.subarray(start, end + 1)];
+    }
+  };
+  const opened = await openStoredZip(file, bytes.length);
+  try {
+    return await validateStoredZip(opened);
+  } finally {
+    await opened.zip.close();
+  }
+}
+
 test("archive v6 réelle ZIP : validation intégrité, périmètre fermé et capture non atomique conservée", async () => {
   const bytes = await validV6Zip();
   const validated = await validateArchiveBytes(bytes);
@@ -57,9 +81,79 @@ test("archive v6 réelle ZIP : validation intégrité, périmètre fermé et cap
   assert.equal(validated.archive.integrity.valid, true);
   assert.equal(validated.objectCount, 1);
   assert.equal(validated.archive.manifest.capture.consistent, false);
-  assert.equal(validated.zipInspection.entryCount, 1);
+  assert.equal(validated.zipInspection.entryCount, 2);
   assert.equal(validated.archive.manifest.completeness.status, "partial");
   assert.equal(validated.sha256.length, 64);
+  assert.equal(validated.archive.manifest.auxiliaryFiles[0].path, BACKUP_DOCUMENT_INDEX_PATH);
+  assert.equal(validated.archive.manifest.auxiliaryFiles[0].restoreData, false);
+  assert.equal(buildRestorePhases(validated).flatMap(phase => phase.records).some(row => row.collection === "auxiliaryFiles"), false,
+    "le fichier auxiliaire n’est jamais converti en donnée métier");
+});
+
+test("la restauration v6 reste compatible avec les archives historiques sans index", async () => {
+  const validated = await validateArchiveBytes(await legacyV6ZipWithoutIndex());
+  assert.equal(validated.archive.manifest.auxiliaryFiles, undefined);
+  assert.equal(validated.objectCount, 1);
+  assert.equal(validated.zipInspection.entryCount, 1);
+});
+
+test("le ZIP v6 refuse un index déclaré absent/altéré et tout fichier supplémentaire non déclaré", async () => {
+  const original = await validV6Zip();
+
+  const missing = await JSZip.loadAsync(original);
+  missing.remove(BACKUP_DOCUMENT_INDEX_PATH);
+  await assert.rejects(
+    validateArchiveBytes(Buffer.from(await missing.generateAsync({ type: "nodebuffer" }))),
+    /Intégrité archive invalide/
+  );
+
+  const altered = await JSZip.loadAsync(original);
+  altered.file(BACKUP_DOCUMENT_INDEX_PATH, "contenu altéré");
+  await assert.rejects(
+    validateArchiveBytes(Buffer.from(await altered.generateAsync({ type: "nodebuffer" }))),
+    /Intégrité archive invalide/
+  );
+
+  const extra = await JSZip.loadAsync(original);
+  extra.file("NOT-DECLARED.txt", "donnée inattendue");
+  await assert.rejects(
+    validateArchiveBytes(Buffer.from(await extra.generateAsync({ type: "nodebuffer" }))),
+    /Fichier ZIP non référencé par le manifeste : NOT-DECLARED\.txt/
+  );
+});
+
+test("le contenu de l’index déclaré ne sert jamais de source de restauration", async () => {
+  const zip = await JSZip.loadAsync(await validV6Zip());
+  const manifest = JSON.parse(await zip.file("family-tree.json").async("string"));
+  const falseBusinessData = Buffer.from("document-factice;Titre métier forgé\r\n");
+  manifest.auxiliaryFiles[0].sizeBytes = falseBusinessData.length;
+  manifest.auxiliaryFiles[0].sha256 = createHash("sha256").update(falseBusinessData).digest("hex");
+  zip.file("family-tree.json", JSON.stringify(manifest));
+  zip.file(BACKUP_DOCUMENT_INDEX_PATH, falseBusinessData);
+  const validated = await validateArchiveBytes(Buffer.from(await zip.generateAsync({ type: "nodebuffer" })));
+  const records = buildRestorePhases(validated).flatMap(phase => phase.records);
+  assert.equal(records.some(record => record.id === "document-factice" || record.data?.title === "Titre métier forgé"), false);
+  assert.equal(records.length, 1, "seules les collections du manifeste alimentent le plan métier");
+});
+
+test("le lecteur ZIP par plages vérifie aussi l’index et refuse les entrées non déclarées", async () => {
+  const valid = await validateLocalStoredZip(await validV6Zip());
+  assert.equal(valid.archive.integrity.valid, true);
+  assert.equal(valid.zipInspection.entryCount, 2);
+
+  const altered = await JSZip.loadAsync(await validV6Zip());
+  altered.file(BACKUP_DOCUMENT_INDEX_PATH, "CSV modifié");
+  await assert.rejects(
+    validateLocalStoredZip(Buffer.from(await altered.generateAsync({ type: "nodebuffer" }))),
+    /Intégrité archive invalide/
+  );
+
+  const extra = await JSZip.loadAsync(await validV6Zip());
+  extra.file("fichier-inattendu.txt", "non déclaré");
+  await assert.rejects(
+    validateLocalStoredZip(Buffer.from(await extra.generateAsync({ type: "nodebuffer" }))),
+    /Fichier ZIP non référencé par le manifeste/
+  );
 });
 
 test("le plan serveur ne propose que des créations explicites, en phases ordonnées", async () => {

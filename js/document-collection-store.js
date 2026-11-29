@@ -138,7 +138,7 @@ const FAILURE_MESSAGES = Object.freeze({
    cause métier) : ils sont remplacés par une phrase utile. Tout autre message
    non vide — notamment celui de la callable métier, en français et précis —
    est conservé tel quel (GF09 : ne jamais masquer une cause réelle). */
-const TECHNICAL_ERROR_MESSAGE = /^(Missing or insufficient|Failed to|The (operation|query|document)|Client is offline|Could not reach|No document|Document already exists|Too many|internal|Not Found|Unavailable|Deadline|Permission denied)/i;
+const TECHNICAL_ERROR_MESSAGE = /^(Missing or insufficient|Failed to|The (operation|query|document)|Client is offline|Could not reach|No document|Document not found|Document already exists|Too many|internal|Not Found|Unavailable|Deadline|Permission denied)/i;
 
 /**
  * Phrase destinée à l'utilisateur pour un échec (GF09).

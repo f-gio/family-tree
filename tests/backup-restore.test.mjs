@@ -589,6 +589,12 @@ test("formatBytes produit les libellés français attendus", () => {
 
 test("app.js raccorde l'export ZIP v6, la restauration serveur et conserve la prévisualisation v4/v5", () => {
   const source = fs.readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
+  const html = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /id="dataDialogTitle">Données<\/h3>/, "la modale conserve le titre Données");
+  assert.match(html, /Sauvegardez le contenu de La Nostra Storia\./, "le sous-titre de sauvegarde est présent");
+  assert.match(html, /La restauration des sauvegardes est temporairement indisponible\./,
+    "la désactivation de la restauration distante est expliquée");
+  assert.match(html, /La restauration et la prévisualisation des archives sont disponibles uniquement sur l’environnement local isolé\./);
   assert.match(source, /from "\.\/backup-utils\.js"/);
   assert.match(source, /async function readBackupCollectionsFromServer\(\)/, "l'export lit les collections réellement accessibles");
   assert.match(source, /getDocsFromServer\(target\)/);

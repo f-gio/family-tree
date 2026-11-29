@@ -132,6 +132,64 @@ test("le composer générique expose type, valeur, document, personnes et préci
   assert.ok(freeMarkup.includes("Sélectionnez d’abord un document"));
 });
 
+test("les suggestions contextualisent les champs et cachent type/intitulé déjà déterminés", () => {
+  const marriage = collectedComposerMarkup({
+    composer: { templateKey: "union-date", kind: "date", subjects: [], dates: { eventDateInfo: null } },
+    documentOptions: [{ id: "doc-marriage", label: "Acte de mariage" }],
+    templateId: "marriage-act"
+  });
+  assert.match(marriage, /Date indiquée — date du mariage/);
+  assert.match(marriage, /Quels sont les époux concernés/);
+  assert.match(marriage, /collected-field collected-field--kind hidden/);
+  assert.match(marriage, /collected-field collected-field--label hidden/);
+
+  const occupation = collectedComposerMarkup({
+    composer: { templateKey: "profession", kind: "occupation", subjects: [], dates: {} },
+    documentOptions: [],
+    templateId: "death-act"
+  });
+  assert.match(occupation, /Profession indiquée dans le document/);
+  assert.match(occupation, /De qui est la profession/);
+  assert.match(occupation, /collected-field collected-field--kind hidden/);
+
+  const eyes = collectedComposerMarkup({
+    composer: { templateKey: "eye-color", kind: "free-text", subjects: [], dates: {} },
+    documentOptions: [],
+    templateId: "military-document"
+  });
+  assert.match(eyes, /Couleur des yeux indiquée dans le document/);
+  assert.match(eyes, /À qui correspond cette description/);
+  assert.match(eyes, /Mention originale conservée/);
+});
+
+test("la personne de contexte est proposée sans être ajoutée automatiquement comme sujet", () => {
+  const suggested = collectedComposerMarkup({
+    composer: {
+      kind: "free-text",
+      suggestedSubjectId: "person-1",
+      suggestedSubjectLabel: "Carlo Rossi",
+      subjects: [],
+      dates: {}
+    },
+    documentOptions: [{ id: "doc-1", label: "Acte" }]
+  });
+  assert.match(suggested, /Ajouter la personne de la fiche : Carlo Rossi/);
+  assert.doesNotMatch(suggested, /data-collected-subject-row=/);
+
+  const explicitlyAdded = collectedComposerMarkup({
+    composer: {
+      kind: "free-text",
+      suggestedSubjectId: "person-1",
+      suggestedSubjectLabel: "Carlo Rossi",
+      subjects: [{ personId: "person-1", personLabel: "Carlo Rossi", role: "subject" }],
+      dates: {}
+    },
+    documentOptions: [{ id: "doc-1", label: "Acte" }]
+  });
+  assert.match(explicitlyAdded, /data-collected-subject-row="0"/);
+  assert.doesNotMatch(explicitlyAdded, /data-collected-subject-suggest=/);
+});
+
 test("la carte d'information protège contre l'injection et porte erreurs, doublons et rapprochement", () => {
   const hostile = sampleItem({ label: "<script>x</script>", entry: { ...sampleItem().entry, literalValue: "\"><img src=x>" } });
   const card = collectedItemCardMarkup(hostile, { documentLabels: { "doc-1": "Acte" } });
@@ -152,6 +210,16 @@ test("la carte d'information protège contre l'injection et porte erreurs, doubl
   assert.match(reconcileCard, /Conserver sans rattachement/);
   assert.match(reconcileCard, /Rapprochement généalogique/);
   assert.match(reconcileCard, /Profession · Maçon/);
+  const neutral = collectedItemCardMarkup(sampleItem({
+    reconciliation: { kind: "fact-attachment", factId: "profession-1", relation: null, scope: null }
+  }), {
+    canReconcile: true,
+    relationLabels: { supports: "Confirme", mentions: "Mentionne" },
+    factOptions: [{ factId: "profession-1", label: "Profession · Maçon" }],
+    documentLabels: { "doc-1": "Acte" }
+  });
+  assert.match(neutral, /<option value="mentions" selected>Mentionne<\/option>/,
+    "un rapprochement préparé ne confirme jamais le fait par défaut");
   const linked = sampleItem({ reconciliation: { kind: "fact-attachment", factId: "profession-1", relation: "supports", scope: "whole-fact" } });
   const linkedCard = collectedItemCardMarkup(linked, {
     canReconcile: true,

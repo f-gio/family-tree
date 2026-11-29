@@ -8724,6 +8724,17 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .collected-composer-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .collected-composer-actions .btn { min-height: var(--control-touch); }
 .collected-items-list { display: grid; gap: var(--space-3); margin-top: var(--space-3); }
+.collected-action-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin-bottom: var(--space-3); }
+.collected-action-choice { display: grid; align-content: center; justify-items: start; gap: var(--space-1); min-width: 0; min-height: var(--control-touch); padding: var(--space-2) var(--space-3); text-align: left; white-space: normal; }
+.collected-action-choice[aria-pressed="true"] { border-color: var(--color-brand); background: var(--color-surface-muted); }
+.collected-action-choice > span { display: flex; align-items: center; gap: var(--space-2); }
+.collected-action-choice strong, .collected-action-choice small { overflow-wrap: anywhere; }
+.collected-action-choice small { color: var(--color-text-muted); }
+.collected-action-panel[hidden] { display: none !important; }
+.collected-prepared-items { margin-top: var(--space-3); }
+.collected-prepared-items > h5 { margin: 0 0 var(--space-2); }
+.collected-items-list > [data-collected-information-items], .collected-items-list > #journeyAssociationList { display: grid; gap: var(--space-3); }
+.collected-subject-suggestion { min-height: var(--control-touch); text-align: left; white-space: normal; }
 .collected-item { border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-3); background: var(--color-surface); }
 .collected-item--registered { border-color: var(--color-success, var(--color-border-strong, var(--ink))); }
 .collected-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
@@ -8749,6 +8760,8 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .person-detail-documentary-block h4 { margin: 0 0 var(--space-1); }
 .collected-exploitation-control { display: flex; align-items: center; gap: var(--space-2); }
 .collected-exploitation-control .field { min-height: var(--control-touch); width: auto; }
+.document-unified-section-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
+.document-unified-section-title .collected-exploitation-control .field { max-width: 12rem; }
 /* ── Finalisation LOT 01-F (F-C02 à F-C07) ─────────────────────────────────
    Sections dépliables de la modale commune : le conteneur, sa bordure et son
    fond restent ceux de `.person-attestation-dialog .attestation-form-section` ;
@@ -8797,6 +8810,7 @@ details.attestation-form-section:not([open]) > summary.attestation-section-head 
 }
 @media (max-width: 760px) {
   .collected-composer-grid, .collected-precisions-grid { grid-template-columns: 1fr; }
+  .collected-action-choices { grid-template-columns: minmax(0, 1fr); }
   .collected-subject-row { align-items: stretch; }
   .collected-subject-row .field { flex: 1 1 100%; }
 }

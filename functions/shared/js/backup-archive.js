@@ -7,6 +7,9 @@ import { buildFactIdentityId, buildLegacyParentChildIdentityId } from "./genealo
 
 export const BACKUP_ARCHIVE_VERSION = 6;
 export const BACKUP_MANIFEST_PATH = "family-tree.json";
+export const BACKUP_DOCUMENT_INDEX_PATH = "INDEX-DOCUMENTS.csv";
+export const BACKUP_DOCUMENT_INDEX_ROLE = "human-readable-document-index";
+export const BACKUP_AUXILIARY_FILE_MAX_BYTES = 16 * 1024 * 1024;
 export const BACKUP_COLLECTION_NAMES = Object.freeze([
   "people", "families", "trees", "documents", "tasks", "sourceDocuments", "sourceRevisions",
   "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions",
@@ -433,7 +436,18 @@ export async function createBackupArchiveManifest({
     tasks: collectionRecords.tasks || [],
     documents: collectionRecords.documents || []
   };
-  return { manifest, entries: zipEntries };
+  const indexBytes = new TextEncoder().encode(createDocumentIndexCsv(manifest));
+  manifest.auxiliaryFiles = [{
+    path: BACKUP_DOCUMENT_INDEX_PATH,
+    role: BACKUP_DOCUMENT_INDEX_ROLE,
+    mediaType: "text/csv; charset=utf-8",
+    restoreData: false,
+    sizeBytes: indexBytes.byteLength,
+    sha256: await sha256(indexBytes, cryptoProvider)
+  }];
+  manifest.integrity.verifiedFileCount = zipEntries.size + manifest.auxiliaryFiles.length;
+  const archiveEntries = new Map([...zipEntries, [BACKUP_DOCUMENT_INDEX_PATH, indexBytes]]);
+  return { manifest, entries: archiveEntries, auxiliaryEntries: new Map([[BACKUP_DOCUMENT_INDEX_PATH, indexBytes]]) };
 }
 
 export function parseBackupArchiveManifestText(text) {
@@ -449,7 +463,30 @@ export function parseBackupArchiveManifestText(text) {
     throw new Error("Manifeste d’archive incomplet ou invalide");
   }
   requireCollectionEntries(parsed.collections);
+  validateBackupAuxiliaryFiles(parsed);
   return parsed;
+}
+
+/* Extension additive v6 : seul l’index documentaire humain est admis. Il ne
+   constitue jamais une entrée métier de restauration. L’absence du champ
+   conserve la compatibilité avec les archives v6 antérieures. */
+export function validateBackupAuxiliaryFiles(manifest) {
+  const files = manifest?.auxiliaryFiles;
+  if (files == null) return [];
+  if (!Array.isArray(files) || files.length !== 1) {
+    throw new Error("Liste de fichiers auxiliaires invalide");
+  }
+  const [file] = files;
+  if (!file || file.path !== BACKUP_DOCUMENT_INDEX_PATH
+    || file.role !== BACKUP_DOCUMENT_INDEX_ROLE
+    || file.mediaType !== "text/csv; charset=utf-8"
+    || file.restoreData !== false
+    || !Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 0
+    || file.sizeBytes > BACKUP_AUXILIARY_FILE_MAX_BYTES
+    || typeof file.sha256 !== "string" || !HASH_PATTERN.test(file.sha256)) {
+    throw new Error("Déclaration de l’index documentaire auxiliaire invalide");
+  }
+  return files;
 }
 
 export async function verifyBackupArchive(manifest, entries, { cryptoProvider = globalThis.crypto, requireComplete = false } = {}) {
@@ -473,6 +510,23 @@ export async function verifyBackupArchive(manifest, entries, { cryptoProvider = 
     }
     const actualHash = await sha256(bytes, cryptoProvider);
     if (actualHash !== asset.sha256) errors.push({ code: "SHA256_MISMATCH", path: asset.archivePath, expected: asset.sha256, actual: actualHash, message: `Empreinte SHA-256 incorrecte : ${asset.archivePath}` });
+  }
+  for (const file of validateBackupAuxiliaryFiles(manifest)) {
+    const value = entryMap.get(file.path);
+    if (value == null) {
+      errors.push({ code: "FILE_MISSING", path: file.path, message: `Fichier auxiliaire absent de l’archive : ${file.path}` });
+      continue;
+    }
+    const bytes = bytesOf(value);
+    if (bytes.byteLength !== file.sizeBytes) {
+      errors.push({ code: "FILE_SIZE_MISMATCH", path: file.path, message: `Taille incorrecte : ${file.path}` });
+      continue;
+    }
+    const actualHash = await sha256(bytes, cryptoProvider);
+    if (actualHash !== file.sha256) errors.push({
+      code: "SHA256_MISMATCH", path: file.path, expected: file.sha256, actual: actualHash,
+      message: `Empreinte SHA-256 incorrecte : ${file.path}`
+    });
   }
   const references = collectReferences(manifest.collections || {}, manifest.assets || []);
   errors.push(...references.errors);
@@ -543,7 +597,55 @@ export function addBackupEntriesToZip(zip, archive) {
   if (!zip || typeof zip.file !== "function" || !(archive?.entries instanceof Map)) throw new TypeError("Une instance ZIP et les entrées préparées sont requises");
   for (const [path, bytes] of archive.entries) zip.file(path, bytes, { binary: true });
   zip.file(BACKUP_MANIFEST_PATH, JSON.stringify(archive.manifest, null, 2));
+  for (const file of validateBackupAuxiliaryFiles(archive.manifest)) {
+    if (archive.entries.has(file.path)) continue;
+    const bytes = archive.auxiliaryEntries?.get(file.path)
+      || new TextEncoder().encode(createDocumentIndexCsv(archive.manifest));
+    zip.file(file.path, bytes, { binary: true });
+  }
   return zip;
+}
+
+function csvCell(value) {
+  let text = value == null ? "" : String(value);
+  /* Excel ne doit jamais interpréter une valeur documentaire comme une formule. */
+  if (/^[\u0000-\u0020]*[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function createDocumentIndexCsv(manifest) {
+  const columns = [
+    "Titre du document", "Nom du fichier original", "Identifiant documentaire",
+    "Chemin exact dans le ZIP", "Nature de la ressource", "Format",
+    "Taille en octets", "SHA-256", "Original disponible"
+  ];
+  const documents = new Map((manifest?.collections?.documents || []).map(document => [document.id, document]));
+  const rows = (manifest?.assets || []).map(asset => {
+    const document = documents.get(asset.documentId) || {};
+    const rendition = asset.rendition === "original" ? "original"
+      : asset.rendition === "preview" ? "aperçu" : "ressource historique";
+    const originalAsset = (manifest?.assets || []).find(candidate =>
+      candidate.documentId === asset.documentId && candidate.rendition === "original");
+    return [
+      document.title || document.fileName || asset.documentId,
+      asset.fileName || document.fileName || "",
+      asset.documentId,
+      asset.archivePath || "",
+      rendition,
+      asset.mimeType || document.mimeType || "",
+      asset.sizeBytes ?? "",
+      asset.sha256 || "",
+      originalAsset ? (originalAsset.state === "present" ? "oui" : "non") : "non"
+    ];
+  });
+  if (!(manifest?.assets || []).some(asset => asset.rendition === "original")) {
+    rows.push([
+      "Aucun actif original n’est déclaré dans cette archive", "", "", "", "",
+      "", "", "", "non"
+    ]);
+  }
+  /* BOM UTF-8 : ouverture fiable dans Excel ; CRLF et séparateur français. */
+  return "\uFEFF" + [columns, ...rows].map(row => row.map(csvCell).join(";")).join("\r\n") + "\r\n";
 }
 
 export async function generateBackupZip(archive, ZipConstructor, options = {}) {
@@ -557,17 +659,23 @@ export async function readBackupZip(zip, { cryptoProvider = globalThis.crypto } 
   const manifestEntry = zip.file(BACKUP_MANIFEST_PATH);
   if (!manifestEntry) throw new Error("Archive incomplète : manifeste family-tree.json absent");
   const rawManifest = JSON.parse(await manifestEntry.async("string"));
+  const parsedManifest = rawManifest.version === 4
+    ? null
+    : parseBackupArchiveManifestText(JSON.stringify(rawManifest));
   const zipAssets = new Map();
   const assetPaths = rawManifest.version === 4
     ? (rawManifest.documents || []).map(document => document.backupFile).filter(Boolean)
-    : (rawManifest.assets || []).map(asset => asset.archivePath).filter(Boolean);
+    : [
+      ...(rawManifest.assets || []).map(asset => asset.archivePath).filter(Boolean),
+      ...validateBackupAuxiliaryFiles(parsedManifest).map(file => file.path)
+    ];
   for (const path of assetPaths) {
     const entry = zip.file(path);
     if (entry) zipAssets.set(path, new Uint8Array(await entry.async("uint8array")));
   }
   const manifest = rawManifest.version === 4
     ? await adaptLegacyV4Archive(rawManifest, zipAssets, { cryptoProvider })
-    : parseBackupArchiveManifestText(JSON.stringify(rawManifest));
+    : parsedManifest;
   const resources = new Map();
   for (const asset of manifest.assets || []) if (asset.archivePath && zipAssets.has(asset.archivePath)) resources.set(asset.resourceRef, zipAssets.get(asset.archivePath));
   const integrity = rawManifest.version === 4

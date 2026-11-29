@@ -330,8 +330,43 @@ test("l'adaptateur JSZip reçoit uniquement les octets et le manifeste v6", asyn
   const zip = { file(path, value) { files.set(path, value); } };
   addBackupEntriesToZip(zip, archive);
   assert.ok(files.has(BACKUP_MANIFEST_PATH));
+  assert.ok(files.has("INDEX-DOCUMENTS.csv"));
   assert.ok(files.has(archive.manifest.assets[0].archivePath));
-  assert.equal(JSON.parse(files.get(BACKUP_MANIFEST_PATH)).version, 6);
+  const writtenManifest = JSON.parse(files.get(BACKUP_MANIFEST_PATH));
+  assert.equal(writtenManifest.version, 6);
+  const indexDeclaration = writtenManifest.auxiliaryFiles[0];
+  assert.equal(indexDeclaration.path, "INDEX-DOCUMENTS.csv");
+  assert.equal(indexDeclaration.role, "human-readable-document-index");
+  assert.equal(indexDeclaration.restoreData, false);
+  const indexBytes = files.get("INDEX-DOCUMENTS.csv");
+  assert.equal(indexDeclaration.sizeBytes, indexBytes.byteLength);
+  assert.equal(indexDeclaration.sha256, await hash(indexBytes));
+  assert.deepEqual([...indexBytes.slice(0, 3)], [0xef, 0xbb, 0xbf], "BOM UTF-8 pour Excel");
+  const index = new TextDecoder().decode(indexBytes);
+  assert.match(index, /Nom du fichier original/);
+  assert.match(index, /acte\.tif/);
+  assert.match(index, /assets\/doc-1\//);
+});
+
+test("l'index explicite l’absence totale d’actif original", async () => {
+  const archive = await createBackupArchiveManifest({
+    collections: { people: [], families: [] },
+    capture: { consistent: true },
+    cryptoProvider: webcrypto
+  });
+  const index = new TextDecoder().decode(archive.entries.get("INDEX-DOCUMENTS.csv"));
+  assert.match(index, /Aucun actif original n’est déclaré dans cette archive/);
+});
+
+test("l’index CSV conserve les accents et neutralise les cellules interprétables comme formules", async () => {
+  const input = completeCollections();
+  input.collections.documents[0].title = "Étoiles d’Italie";
+  input.collections.documents[0].fileName = '=HYPERLINK("https://example.invalid";"ouvrir")';
+  const archive = await createBackupArchiveManifest({ ...input, capture: { consistent: true }, cryptoProvider: webcrypto });
+  const index = new TextDecoder().decode(archive.entries.get("INDEX-DOCUMENTS.csv"));
+  assert.match(index, /Étoiles d’Italie/);
+  assert.match(index, /"'=HYPERLINK\(""https:\/\/example\.invalid"";""ouvrir""\)"/,
+    "le préfixe apostrophe empêche Excel d’exécuter une formule et les guillemets sont échappés");
 });
 
 test("l'assembleur ZIP utilise JSZip injecté et le lecteur vérifie son contenu", async () => {
@@ -356,4 +391,5 @@ test("l'assembleur ZIP utilise JSZip injecté et le lecteur vérifie son contenu
   assert.equal(read.manifest.version, 6);
   assert.equal(read.integrity.valid, true);
   assert.equal(read.entries.size, 2);
+  assert.ok(zip.files.has("INDEX-DOCUMENTS.csv"), "l'entrée d'index supplémentaire ne perturbe pas la lecture/restauration v6");
 });

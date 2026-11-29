@@ -7,6 +7,7 @@ import {
   buildExploitationUpdate,
   createDocumentCollectionStore,
   createExploitationState,
+  describeCollectionFailure,
   readExploitationState
 } from "../js/document-collection-store.js";
 import {
@@ -32,6 +33,23 @@ function seededCollection() {
   state = addGuidedItem(state, { templateKey: "residence", entry: { literalValue: "Borgata Valsesia" }, selected: true, now: NOW });
   return validateCollectionSelection(state, { now: NOW }).state;
 }
+
+test("REC-10 : les erreurs techniques sont contextualisées sans exposer le détail brut", () => {
+  assert.match(describeCollectionFailure({ code: "permission-denied", message: "Missing or insufficient permissions." }),
+    /Autorisation insuffisante/);
+  assert.match(describeCollectionFailure({ code: "failed-precondition", message: "Failed to commit transaction." }),
+    /données ont changé/);
+  assert.match(describeCollectionFailure({ code: "not-found", message: "Document not found." }),
+    /référence nécessaire n’est plus disponible/);
+  assert.match(describeCollectionFailure({ code: "unavailable", message: "Could not reach Cloud Firestore backend." }),
+    /Service temporairement indisponible/);
+  assert.match(describeCollectionFailure({ code: "internal", message: "internal assertion failed at stack 0xDEADBEEF" }),
+    /Échec technique non identifié/);
+  assert.equal(describeCollectionFailure({ code: "invalid-argument", message: "La valeur de la date est invalide." }),
+    "La valeur de la date est invalide.", "un message métier précis est conservé");
+  assert.doesNotMatch(describeCollectionFailure({ code: "internal", message: "internal assertion failed at stack 0xDEADBEEF" }),
+    /0xDEADBEEF|stack/);
+});
 
 /* ── CA15 : enregistrement par la callable, refus jamais contournés ───── */
 

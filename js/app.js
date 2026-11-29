@@ -3097,19 +3097,20 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
   const documentMode = !item && !pendingEntry && !pendingRelation && journeyEditor?.documentMode === true;
   if (!documentMode) ensureJourneyAttestationDraft(item, attestation);
   else journeyAttestationDraft.documentIds = journeyAttestationDraft.documentIds.length ? journeyAttestationDraft.documentIds : [];
-  /* Sections dépliables (F-C02/C03) : ouverture initiale adaptée au contexte,
-     état conservé entre les re-rendus, saisies jamais perdues au repli. */
+  /* Sections dépliables : Documents, Informations et justificatifs, Commentaire.
+     Le moteur documentaire et la voie de justification directe partagent la
+     deuxième section et une seule liste de préparation. */
   const open = journeyAttestationDraft.sectionOpen;
   return `<div class="life-journey-form attestation-form" data-journey-form>
     ${pendingEntry ? `<p class="hint">${pendingRelation ? "Cette attestation sera enregistrée avec l’union familiale." : "Cette attestation sera enregistrée avec l’élément du Parcours détaillé."}</p>` : ""}
-    <details class="attestation-form-section" data-collected-section="documents" data-collected-section-toggle="documents"${open.documents ? " open" : ""}>
-      <summary class="attestation-section-head" data-collected-section-summary="documents">
-        <span class="attestation-section-number" aria-hidden="true">1</span>
-        <div class="attestation-section-heading">
-          <h4 id="journeyAttestationDocumentsTitle">Documents</h4>
-          <p class="attestation-section-desc">${documentMode ? "Les informations relevées restent attachées au document dont elles proviennent." : "Sélectionnez les documents dont proviennent les informations relevées."}</p>
-        </div>
-        <span class="attestation-badge" data-collected-section-badge="documents">${esc(collectedDocumentsBadgeLabel({ compact: !open.documents }))}</span>
+     <details class="attestation-form-section" data-collected-section="documents" data-collected-section-toggle="documents"${open.documents ? " open" : ""}>
+       <summary class="attestation-section-head" data-collected-section-summary="documents">
+         <span class="attestation-section-number" aria-hidden="true">1</span>
+         <div class="attestation-section-heading">
+           <h4 id="journeyAttestationDocumentsTitle">Documents justificatifs</h4>
+           <p class="attestation-section-desc">${documentMode ? "Les informations relevées restent attachées au document dont elles proviennent." : "Sélectionnez les documents dont proviennent les informations relevées."}</p>
+         </div>
+         <span class="attestation-badge" data-collected-section-badge="documents">${esc(collectedDocumentsBadgeLabel({ compact: !open.documents }))}</span>
       </summary>
       <div class="attestation-form-panel">
         <div class="attestation-doc-panels${documentMode ? " attestation-doc-panels--single" : ""}">
@@ -3139,51 +3140,47 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
         </div>
       </div>
     </details>
-    <details class="attestation-form-section collected-section" data-collected-section="informations" data-collected-section-toggle="informations"${open.informations ? " open" : ""}>
-      <summary class="attestation-section-head" data-collected-section-summary="informations">
-        <span class="attestation-section-number" aria-hidden="true">2</span>
-        <div class="attestation-section-heading">
-          <h4 id="collectedSectionTitle">Informations relevées</h4>
-          <p class="attestation-section-desc">Relevez librement ce que le document porte : informations suggérées, généalogiques ou entièrement libres.</p>
-        </div>
-        <span class="attestation-badge" data-collected-section-badge="informations"><span id="collectedSummaryText">${esc(collectedSummaryLine(collectedAllSummary()))}</span></span>
-      </summary>
-      <div class="attestation-form-panel">
-        <div data-collected-composer-host>${collectedComposerMarkup({
-          composer: collectedComposer || defaultCollectedComposer(),
-          documentOptions: collectedDocumentOptions(),
-          templateId: collectedTemplateId(),
-          editing: Boolean(collectedComposer?.editingItemId)
-        })}</div>
-        <div class="collected-items-list" data-collected-items-list>${collectedItemsListMarkup({
-          items: collectedAllItems(),
-          factOptions: isAdminUser() ? collectedFactOptionsForItem : [],
-          relationLabels: PROOF_RELATION_LABELS,
-          documentLabels: collectedDocumentLabels(),
-          canReconcile: isAdminUser()
-        })}</div>
-      </div>
-    </details>
-    <details class="attestation-form-section" data-collected-section="reconciliations" data-collected-section-toggle="reconciliations"${open.reconciliations ? " open" : ""}>
-      <summary class="attestation-section-head" data-collected-section-summary="reconciliations">
-        <span class="attestation-section-number" aria-hidden="true">3</span>
-        <div class="attestation-section-heading">
-          <h4 id="journeyAttestationInformationsTitle">Rapprochements généalogiques</h4>
-          <p class="attestation-section-desc">${documentMode
-            ? "Facultatif : rattachez une information relevée à un fait existant, ou justifiez un fait sans créer d’affirmation."
-            : "Facultatif : précisez à quels faits généalogiques ces documents servent de justificatif. Vous pouvez sélectionner n’importe quelle personne de l’arbre."}</p>
-        </div>
-        <span class="attestation-badge" data-collected-section-badge="reconciliations">${esc(journeyReconciliationsSummaryLabel())}</span>
-      </summary>
-      <div class="attestation-form-panel">
-        <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
-        <div id="journeyAssociationList">${journeyAssociationListMarkup()}</div>
-        <div id="journeyAssociationPanelHost">${journeyAssociationPanelsMarkup(item)}</div>
-      </div>
-    </details>
-    <details class="attestation-form-section" data-collected-section="comment" data-collected-section-toggle="comment"${open.comment ? " open" : ""}>
+     <details class="attestation-form-section collected-section" data-collected-section="informations" data-collected-section-toggle="informations"${open.informations ? " open" : ""}>
+       <summary class="attestation-section-head" data-collected-section-summary="informations">
+         <span class="attestation-section-number" aria-hidden="true">2</span>
+         <div class="attestation-section-heading">
+           <h4 id="collectedSectionTitle">Informations et justificatifs</h4>
+           <p class="attestation-section-desc">Justifiez une information déjà présente dans l’arbre ou relevez une information découverte dans le document.</p>
+         </div>
+         <span class="attestation-badge" data-collected-section-badge="informations"><span id="collectedSummaryText">${esc(collectedSummaryLine(collectedAllSummary()))}</span></span>
+       </summary>
+       <div class="attestation-form-panel">
+         <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
+         <div class="collected-action-panel" data-collection-action-panel="record"${journeyAttestationDraft.collectionAction === "record" ? "" : " hidden"}>
+           <div data-collected-composer-host>${collectedComposerMarkup({
+             composer: collectedComposer || defaultCollectedComposer(),
+             documentOptions: collectedDocumentOptions(),
+             templateId: collectedTemplateId(),
+             editing: Boolean(collectedComposer?.editingItemId)
+           })}</div>
+         </div>
+         <div class="collected-action-panel" data-collection-action-panel="justify"${journeyAttestationDraft.collectionAction === "justify" ? "" : " hidden"}>
+           <div id="journeyAssociationPanelHost">${journeyAssociationPanelsMarkup(item)}</div>
+         </div>
+         <div class="collected-prepared-items" aria-labelledby="collectedPreparedItemsTitle">
+           <h5 id="collectedPreparedItemsTitle">Éléments préparés</h5>
+           <p class="document-unified-notice" id="collectedPreparedItemsEmpty" role="status">Aucun élément préparé. Choisissez une action ci-dessus pour commencer.</p>
+           <div class="collected-items-list" data-collected-items-list>
+             <div data-collected-information-items>${collectedAllItems().length ? collectedItemsListMarkup({
+               items: collectedAllItems(),
+               factOptions: isAdminUser() ? collectedFactOptionsForItem : [],
+               relationLabels: PROOF_RELATION_LABELS,
+               documentLabels: collectedDocumentLabels(),
+               canReconcile: isAdminUser()
+             }) : ""}</div>
+             <div id="journeyAssociationList">${journeyAssociationListMarkup()}</div>
+           </div>
+         </div>
+       </div>
+     </details>
+     <details class="attestation-form-section" data-collected-section="comment" data-collected-section-toggle="comment"${open.comment ? " open" : ""}>
       <summary class="attestation-section-head" data-collected-section-summary="comment">
-        <span class="attestation-section-number" aria-hidden="true">4</span>
+         <span class="attestation-section-number" aria-hidden="true">3</span>
         <div class="attestation-section-heading">
           <h4 id="journeyAttestationCommentTitle">Commentaire (facultatif)</h4>
           <p class="attestation-section-desc">Conservez une précision utile à la lecture de l’attestation.</p>
@@ -3216,10 +3213,8 @@ const journeyAttestationDraft = {
   documentsOpen: false,
   documentQuery: "",
   documentPage: 1,
-  /* Panneau intégré de la section « Informations concernées » :
-     "" = aucun panneau ouvert, "info" = Ajouter une information,
-     "person" = Ajouter une autre personne. Les deux ne sont jamais ouverts
-     en même temps. */
+   /* Panneau de justification directe dans la section « Informations et
+      justificatifs » ; l'action active ne masque jamais l'état de l'autre. */
   panel: "",
   subjectQuery: "",
   subjectSearchOpen: false,
@@ -3230,7 +3225,7 @@ const journeyAttestationDraft = {
   composerFactId: "",
   composerSecondId: "",
   composerDocumentId: "",
-  composerRelation: "supports",
+  composerRelation: "mentions",
   composerSourceText: "",
   composerSourceDateInfo: null,
   composerSourcePlaceInfo: null,
@@ -3239,7 +3234,9 @@ const journeyAttestationDraft = {
   editingAssociationSnapshot: null,
   /* F-C02/C03 : ouverture des sections dépliables, posée au contexte
      d'ouverture puis suivie au fil des replis/déplis de l'utilisateur. */
-  sectionOpen: { documents: true, informations: true, reconciliations: false, comment: false }
+  collectionAction: "",
+  justificationDirty: false,
+  sectionOpen: { documents: true, informations: true, comment: false }
 };
 
 /* ── Collecte documentaire (lot 01-F) : session courante ───────────────────
@@ -3266,21 +3263,6 @@ function collectedDocumentOptions() {
   });
 }
 
-/* Résumé de la section Rapprochements : associations préparées + retraits en
-   attente, portés par le composer existant. */
-function journeyReconciliationsSummaryLabel() {
-  const count = journeyAttestationDraft.associations.length;
-  const removed = journeyAttestationDraft.removedExisting.length;
-  /* GF05 : les rapprochements préparés directement sur des informations de la
-     collecte comptent aussi — le suiveur suit l'état réel. */
-  const collected = collectedAllSummary().reconciliations;
-  const parts = [];
-  if (count) parts.push(`${count} association${count > 1 ? "s" : ""} préparée${count > 1 ? "s" : ""}`);
-  if (collected) parts.push(`${collected} rapprochement${collected > 1 ? "s" : ""} préparé${collected > 1 ? "s" : ""}`);
-  if (removed) parts.push(`${removed} retrait${removed > 1 ? "s" : ""} en attente`);
-  return parts.join(" · ") || "Aucun rapprochement préparé";
-}
-
 /* GF05/GF04 : libellé du compteur Documents, dérivé de l'état de référence —
    la même formule sert au rendu initial et aux rafraîchissements successifs.
    Au repli, le compteur reste court : le nom complet du document reste
@@ -3304,22 +3286,18 @@ function refreshCollectedSectionBadges() {
   }
   const summaryText = document.getElementById("collectedSummaryText");
   if (summaryText) summaryText.textContent = collectedSummaryLine(collectedAllSummary());
-  const reconciliationsBadge = document.querySelector('[data-collected-section-badge="reconciliations"]');
-  if (reconciliationsBadge) reconciliationsBadge.textContent = journeyReconciliationsSummaryLabel();
+  refreshPreparedCollectionEmptyState();
 }
 
-/* F-C02/C03 : ouverture initiale des sections selon le contexte.
-   - Document : document présélectionné → Documents repliée, Informations
-     ouverte, Rapprochements et Commentaire repliés (parcours compact).
-   - Personne : l'apparence historique reste intacte (sections ouvertes) ;
-     Documents se replie avec résumé dès qu'un document est présélectionné ;
-     Rapprochements s'ouvre d'office puisque c'est le cœur du parcours de
-     justification, et s'y trouve préremplie quand un fait est visé. */
+/* REC-03/06 : deux sections fonctionnelles et un commentaire facultatif.
+   Les actions de saisie/justification sont regroupées dans la seconde section. */
 function journeyApplySectionOpenContext({ documentMode = false, hasFactContext = false } = {}) {
   const hasDocuments = journeyAttestationDraft.documentIds.length > 0 || documentMode;
+  journeyAttestationDraft.collectionAction = "";
+  journeyAttestationDraft.panel = "";
   journeyAttestationDraft.sectionOpen = documentMode
-    ? { documents: false, informations: true, reconciliations: false, comment: false }
-    : { documents: !hasDocuments, informations: true, reconciliations: true, comment: true };
+    ? { documents: false, informations: true, comment: false }
+    : { documents: !hasDocuments, informations: true, comment: true };
   return hasFactContext;
 }
 
@@ -3557,9 +3535,9 @@ function defaultCollectedComposer() {
     normalizedValue: "",
     translation: "",
     interpretation: "",
-    subjects: context.personId
-      ? [{ personId: context.personId, role: "subject", identification: "identified", label: "", identificationUncertainty: "certain" }]
-      : [],
+    suggestedSubjectId: context.personId || "",
+    suggestedSubjectLabel: context.personId ? journeyPersonLabel(person(context.personId)) : "",
+    subjects: [],
     subjectQuery: "",
     dateInputs: { event: { type: "", value: "" }, reference: { type: "", value: "" }, period: { type: "", value: "" } },
     pageId: "",
@@ -3629,6 +3607,18 @@ function collectedComposerEntry() {
   };
 }
 
+function collectedComposerHasUncommittedChanges() {
+  const composer = collectedComposer;
+  if (!composer) return false;
+  const textFields = [
+    composer.templateKey, composer.kind, composer.freeLabel, composer.literalValue,
+    composer.normalizedValue, composer.translation, composer.interpretation,
+    composer.pageId, composer.passageId, composer.transcriptionRevisionId, composer.comments
+  ];
+  const hasDate = Object.values(composer.dateInputs || {}).some(date => date?.type || date?.value);
+  return Boolean(composer.editingItemId || hasDate || textFields.some(value => typeof value === "string" && value.trim()));
+}
+
 function renderCollectedSection({ rebuildComposer = false } = {}) {
   const summaryText = $("collectedSummaryText");
   if (summaryText) summaryText.textContent = collectedSummaryLine(collectedAllSummary());
@@ -3642,14 +3632,16 @@ function renderCollectedSection({ rebuildComposer = false } = {}) {
       editing: Boolean(collectedComposer.editingItemId)
     });
   }
-  const listHost = document.querySelector("[data-collected-items-list]");
-  if (listHost) listHost.innerHTML = collectedItemsListMarkup({
-    items: collectedAllItems(),
+  const collectedItems = collectedAllItems();
+  const listHost = document.querySelector("[data-collected-information-items]");
+  if (listHost) listHost.innerHTML = collectedItems.length ? collectedItemsListMarkup({
+    items: collectedItems,
     factOptions: isAdminUser() ? collectedFactOptionsForItem : [],
     relationLabels: PROOF_RELATION_LABELS,
     documentLabels: collectedDocumentLabels(),
     canReconcile: isAdminUser()
-  });
+  }) : "";
+  refreshPreparedCollectionEmptyState();
   refreshCollectedSectionBadges();
 }
 
@@ -3767,7 +3759,10 @@ function editCollectedItem(documentId, itemId) {
     normalizedValue: entry.normalizedValue || "",
     translation: entry.translation || "",
     interpretation: entry.interpretation || "",
-    subjects: (entry.subjects || []).map(subject => ({ ...subject })),
+    subjects: (entry.subjects || []).map(subject => ({
+      ...subject,
+      personLabel: subject.personId ? journeyPersonLabel(person(subject.personId)) : ""
+    })),
     subjectQuery: "",
     dateInputs: {
       event: toDateInput(entry.dates?.eventDateInfo),
@@ -3786,6 +3781,8 @@ function editCollectedItem(documentId, itemId) {
     editingDocId: documentId,
     editingItemId: itemId
   };
+  journeyAttestationDraft.collectionAction = "record";
+  renderJourneyPanelActions();
   renderCollectedSection({ rebuildComposer: true });
 }
 
@@ -3925,7 +3922,7 @@ function setCollectedRelationOptions(documentId, itemId, { relation, scope } = {
       factRevisionId: current.factRevisionId || null,
       factType: current.factType || null,
       factOwnerPersonId: current.factOwnerPersonId || null,
-      relation: relation || current.relation || "supports",
+      relation: relation || current.relation || "mentions",
       scope: scope === undefined ? (current.scope || null) : scope,
       reason: current.reason || ""
     });
@@ -3971,6 +3968,8 @@ function resetJourneyAttestationDraft(source = {}) {
   draft.documentQuery = typeof source.documentQuery === "string" ? source.documentQuery : "";
   draft.documentPage = Number(source.documentPage) > 0 ? Number(source.documentPage) : 1;
   draft.panel = source.panel === "info" || source.panel === "person" ? source.panel : "";
+  draft.collectionAction = source.collectionAction === "record" || source.collectionAction === "justify" ? source.collectionAction : "";
+  draft.justificationDirty = source.justificationDirty === true;
   draft.subjectQuery = typeof source.subjectQuery === "string" ? source.subjectQuery : "";
   draft.subjectSearchOpen = Boolean(source.subjectSearchOpen);
   draft.secondQuery = typeof source.secondQuery === "string" ? source.secondQuery : "";
@@ -3980,7 +3979,7 @@ function resetJourneyAttestationDraft(source = {}) {
   draft.composerFactId = source.composerFactId || "";
   draft.composerSecondId = source.composerSecondId || "";
   draft.composerDocumentId = source.composerDocumentId || "";
-  draft.composerRelation = source.composerRelation || "supports";
+  draft.composerRelation = source.composerRelation || "mentions";
   draft.composerSourceText = typeof source.composerSourceText === "string" ? source.composerSourceText : "";
   draft.composerSourceDateInfo = source.composerSourceDateInfo && typeof source.composerSourceDateInfo === "object" ? { ...source.composerSourceDateInfo } : null;
   draft.composerSourcePlaceInfo = source.composerSourcePlaceInfo && typeof source.composerSourcePlaceInfo === "object" ? { ...source.composerSourcePlaceInfo } : null;
@@ -4338,12 +4337,7 @@ function documentaryValueMarkup(factLabel, sourceValue, referenceDateInfo = null
 
 function journeyAssociationListMarkup() {
   const list = journeyAttestationDraft.associations;
-  if (!list.length) {
-    if (journeyAttestationDraft.panel === "info") return "";
-    return `<div class="attestation-empty-text" id="journeyAssociationListEmpty">
-      <span>${journeyAttestationDraft.documentIds.length ? "Aucune information ajoutée." : "Sélectionnez d'abord un document."}</span>
-    </div>`;
-  }
+  if (!list.length) return "";
   const rows = list.map(item => {
     const documentItem = documents.find(value => value.id === item.documentId);
     const docLabel = documentItem ? documentDisplayLabel(documentItem) : "Document retiré de l’arbre";
@@ -4478,8 +4472,8 @@ function journeySourceValueLabel(target) {
   return labels[target.targetType] || "Valeur attestée";
 }
 
-/* Panneau « Ajouter une information » : quatre champs, aucun formulaire
-   superposé, refermé après validation. */
+/* Panneau de justification directe : champs contextualisés, puis ajout à la
+   liste commune sans formulaire ni modale concurrents. */
 function journeyInfoPanelMarkup(item) {
   const draft = journeyAttestationDraft;
   const factValue = draft.composerFactId;
@@ -4490,7 +4484,7 @@ function journeyInfoPanelMarkup(item) {
   const phrase = journeyRelationPhrase();
   return `<div class="attestation-panel" data-journey-attestation-panel="info" id="journeyInfoPanel">
       <div class="attestation-panel-head">
-        <h5>${draft.editingAssociationKey ? "Modifier le rapprochement" : "Nouveau rapprochement"}</h5>
+        <h5>${draft.editingAssociationKey ? "Modifier la justification" : "Justifier une information existante"}</h5>
         <button class="btn icon-btn attestation-panel-close" type="button" data-journey-panel-close aria-label="Annuler la modification de l’information" title="Annuler la modification de l’information">${icon("close")}</button>
       </div>
       <div class="attestation-field" data-attestation-field="subject">
@@ -4539,7 +4533,7 @@ function journeyInfoPanelMarkup(item) {
       </div>
       ${journeyErrorMarkup("association")}
       <div class="attestation-panel-actions attestation-panel-actions--end">
-        <button class="btn small attestation-secondary-action" type="button" data-journey-association-add>${icon(draft.editingAssociationKey ? "check" : "plus")}<span>${draft.editingAssociationKey ? "Appliquer les modifications" : "Ajouter le rapprochement"}</span></button>
+        <button class="btn small attestation-secondary-action" type="button" data-journey-association-add>${icon(draft.editingAssociationKey ? "check" : "plus")}<span>${draft.editingAssociationKey ? "Mettre à jour la justification" : "Ajouter à la liste préparée"}</span></button>
       </div>
     </div>`;
 }
@@ -4664,8 +4658,8 @@ function journeySecondPersonResultsMarkup(item) {
   }).join("");
 }
 
-/* Un seul panneau intégré : « Ajouter une information ». La recherche d'une
-   autre personne vit dans son premier champ — il n'existe pas de second CTA. */
+/* Un seul panneau intégré pour la justification directe ; la recherche du
+   sujet et le choix du fait restent dans son propre contexte. */
 function journeyAssociationPanelsMarkup(item) {
   if (!isAdminUser()) {
     return `<div class="attestation-panel"><p class="card-meta">L’ajout d’informations est réservé aux administrateurs.</p></div>`;
@@ -4681,12 +4675,35 @@ function journeyAddInfoDisabledState() {
     : { disabled: true, title: "Sélectionnez d’abord un document." };
 }
 
+function journeyAnyJustificationTargetAvailable() {
+  try {
+    return enumerateJustificationTargets({ people, families }).targets.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function journeyPanelActionsMarkup() {
-  if (!isAdminUser() || journeyAttestationDraft.panel === "info") return "";
+  const draft = journeyAttestationDraft;
   const state = journeyAddInfoDisabledState();
-  return `<div class="attestation-panel-actions attestation-panel-actions--top">
-      <button class="btn small attestation-secondary-action" type="button" data-journey-attestation-panel-open="info"${state.disabled ? " disabled" : ""} title="${esc(state.title)}">${icon("plus")}<span>Ajouter un rapprochement</span></button>
-    </div>`;
+  const selected = action => draft.collectionAction === action ? "true" : "false";
+  const record = `<button class="btn collected-action-choice" type="button" data-collected-action="record" aria-pressed="${selected("record")}"${state.disabled ? " disabled" : ""} title="${esc(state.title)}">
+      <span>${icon("plus")}<strong>Relever une information du document</strong></span>
+      <small>Conserver une découverte qui n’est pas encore dans l’arbre.</small>
+    </button>`;
+  const justify = isAdminUser() && journeyAnyJustificationTargetAvailable()
+    ? `<button class="btn collected-action-choice" type="button" data-collected-action="justify" aria-pressed="${selected("justify")}"${state.disabled ? " disabled" : ""} title="${esc(state.title)}">
+        <span>${icon("document")}<strong>Justifier une information existante</strong></span>
+        <small>Associer le document à un fait déjà présent dans l’arbre.</small>
+      </button>`
+    : "";
+  return `<div class="collected-action-choices" role="group" aria-label="Action à préparer">${justify}${record}</div>`;
+}
+
+function refreshPreparedCollectionEmptyState() {
+  const empty = document.getElementById("collectedPreparedItemsEmpty");
+  if (!empty) return;
+  empty.hidden = collectedAllItems().length + journeyAttestationDraft.associations.length > 0;
 }
 
 function renderJourneyDocumentSelection() {
@@ -4713,6 +4730,7 @@ function renderJourneyLibraryResults() {
 function renderJourneyAssociationList() {
   const host = $("journeyAssociationList");
   if (host) host.innerHTML = journeyAssociationListMarkup();
+  refreshPreparedCollectionEmptyState();
 }
 
 function renderJourneyAssociationPanels(item = journeyProofCurrentItem()) {
@@ -4740,8 +4758,38 @@ function renderJourneyAssociationPanels(item = journeyProofCurrentItem()) {
 function renderJourneyPanelActions() {
   const host = $("journeyPanelActions");
   if (host) host.innerHTML = journeyPanelActionsMarkup();
+  const action = journeyAttestationDraft.collectionAction;
+  document.querySelectorAll("[data-collection-action-panel]").forEach(panel => {
+    panel.hidden = panel.dataset.collectionActionPanel !== action;
+  });
   document.querySelectorAll("#personAttestationDialog [data-journey-attestation-save]")
-    .forEach(button => { button.disabled = journeyAttestationDraft.panel === "info"; });
+    .forEach(button => {
+      button.disabled = journeyAttestationDraft.collectionAction === "justify"
+        && journeyAttestationDraft.panel === "info";
+    });
+}
+
+function selectCollectionAction(action) {
+  if (!["record", "justify"].includes(action)) return;
+  const draft = journeyAttestationDraft;
+  if (!draft.documentIds.length) {
+    toast("Sélectionnez d’abord un document justificatif.", "error");
+    return;
+  }
+  if (action === "justify" && (!isAdminUser() || !journeyAnyJustificationTargetAvailable())) return;
+  draft.collectionAction = action;
+  if (action === "justify") {
+    if (draft.panel !== "info") {
+      draft.panel = "info";
+      renderJourneyAssociationPanels();
+      return;
+    }
+  } else if (draft.panel === "info") {
+    /* Masquer le panneau sans effacer son brouillon : l'action peut être
+       reprise après avoir préparé une information relevée. */
+    draft.panel = "";
+  }
+  renderJourneyPanelActions();
 }
 
 function renderJourneySubjectResults(item = journeyProofCurrentItem()) {
@@ -4823,7 +4871,7 @@ function journeyExistingAssociations(documentIds) {
       personIds: persons,
       familyId,
       relationshipId: familyId && typeof data.relationshipId === "string" ? data.relationshipId : null,
-      relation: PROOF_RELATION_LABELS[data.relation] ? data.relation : "supports",
+      relation: PROOF_RELATION_LABELS[data.relation] ? data.relation : "mentions",
       referenceDateInfo: data.referenceDateInfo && typeof data.referenceDateInfo === "object" ? data.referenceDateInfo : null,
       sourceValue: data.sourceValue ?? null,
       sourceDateInfo: data.sourceValue && typeof data.sourceValue === "object" && data.sourceValue.dateInfo ? data.sourceValue.dateInfo : null,
@@ -4955,10 +5003,12 @@ function editJourneyAssociation(key) {
   draft.editingAssociationKey = key;
   draft.editingAssociationSnapshot = { ...association };
   draft.panel = "info";
+  draft.collectionAction = "justify";
+  draft.justificationDirty = true;
   draft.composerSubject = journeySubjectKey(association.subjectKind, association.subjectId);
   draft.composerSubjectLabel = journeySubjectLabel(draft.composerSubject);
   draft.composerDocumentId = association.documentId;
-  draft.composerRelation = association.relation || "supports";
+  draft.composerRelation = association.relation || "mentions";
   draft.composerReferenceDateInfo = association.referenceDateInfo ? { ...association.referenceDateInfo } : null;
   draft.composerSecondId = "";
   if (JOURNEY_RELATION_FACT_KINDS.includes(association.factType)) {
@@ -5178,7 +5228,11 @@ function addJourneyAssociation() {
   draft.composerSecondId = "";
   draft.secondQuery = "";
   draft.panel = "";
+  draft.collectionAction = "";
+  draft.justificationDirty = false;
+  draft.justificationDirty = false;
   renderJourneyAssociationList();
+  refreshCollectedSectionBadges();
   renderJourneyAssociationPanels();
   toast("Information ajoutée. Elle sera enregistrée avec l’attestation.", "info");
   return true;
@@ -5195,6 +5249,8 @@ function consultJourneyAttestationDocument(documentId) {
     documentsOpen: journeyAttestationDraft.documentsOpen,
     documentQuery: journeyAttestationDraft.documentQuery,
     documentPage: journeyAttestationDraft.documentPage,
+    collectionAction: journeyAttestationDraft.collectionAction,
+    justificationDirty: journeyAttestationDraft.justificationDirty,
     subjectQuery: journeyAttestationDraft.subjectQuery,
     subjectSearchOpen: journeyAttestationDraft.subjectSearchOpen,
     secondQuery: journeyAttestationDraft.secondQuery,
@@ -6120,6 +6176,7 @@ function handlePersonPageContentClick(event) {
   }
   const journeyDateType = event.target.closest("[data-journey-date-type]");
   if (journeyDateType) {
+    if (journeyDateType.closest("#journeyInfoPanel")) journeyAttestationDraft.justificationDirty = true;
     applyJourneyDateTypeToggle(journeyDateType);
     return;
   }
@@ -6220,6 +6277,22 @@ function handlePersonPageContentClick(event) {
     }];
     return renderCollectedSection({ rebuildComposer: true });
   }
+  const collectedSubjectSuggest = event.target.closest("[data-collected-subject-suggest]");
+  if (collectedSubjectSuggest) {
+    if (!collectedComposer) collectedComposer = defaultCollectedComposer();
+    const personId = collectedSubjectSuggest.dataset.collectedSubjectSuggest;
+    const record = person(personId);
+    if (!record) return;
+    collectedComposer.subjects = [...(collectedComposer.subjects || []), {
+      personId,
+      personLabel: journeyPersonLabel(record),
+      role: "subject",
+      identification: "identified",
+      label: "",
+      identificationUncertainty: "certain"
+    }];
+    return renderCollectedSection({ rebuildComposer: true });
+  }
   const collectedSubjectRemove = event.target.closest("[data-collected-subject-remove]");
   if (collectedSubjectRemove) {
     const index = Number.parseInt(collectedSubjectRemove.dataset.collectedSubjectRemove, 10);
@@ -6234,6 +6307,7 @@ function handlePersonPageContentClick(event) {
     if (!collectedComposer) collectedComposer = defaultCollectedComposer();
     collectedComposer.subjects = [...(collectedComposer.subjects || []), {
       personId: collectedSubjectPick.dataset.collectedSubjectPick,
+      personLabel: journeyPersonLabel(person(collectedSubjectPick.dataset.collectedSubjectPick)),
       role: "subject", identification: "identified", label: "", identificationUncertainty: "certain"
     }];
     collectedComposer.subjectQuery = "";
@@ -6260,9 +6334,13 @@ function handlePersonPageContentClick(event) {
     renderJourneyAssociationPanels();
     return;
   }
+  const collectionAction = event.target.closest("[data-collected-action]");
+  if (collectionAction) return selectCollectionAction(collectionAction.dataset.collectedAction);
   const panelClose = event.target.closest("[data-journey-panel-close]");
   if (panelClose) {
     journeyAttestationDraft.panel = "";
+    journeyAttestationDraft.collectionAction = "";
+    journeyAttestationDraft.justificationDirty = false;
     journeyAttestationDraft.editingAssociationKey = "";
     journeyAttestationDraft.editingAssociationSnapshot = null;
     journeyAttestationDraft.composerSourceText = "";
@@ -6276,6 +6354,7 @@ function handlePersonPageContentClick(event) {
   }
   const secondPick = event.target.closest("[data-journey-second-pick]");
   if (secondPick) {
+    journeyAttestationDraft.justificationDirty = true;
     journeyAttestationDraft.composerSecondId = secondPick.dataset.journeySecondPick;
     journeyAttestationDraft.secondQuery = "";
     journeyAttestationDraft.secondSearchOpen = false;
@@ -6301,6 +6380,7 @@ function handlePersonPageContentClick(event) {
   const subjectPick = event.target.closest("[data-journey-subject-pick]");
   if (subjectPick) {
     const draft = journeyAttestationDraft;
+    draft.justificationDirty = true;
     draft.composerSubject = subjectPick.dataset.journeySubjectPick;
     draft.composerSubjectLabel = journeySubjectLabel(draft.composerSubject);
     draft.subjectSearchOpen = false;
@@ -6376,6 +6456,7 @@ $("personAttestationDialog").addEventListener("cancel", event => {
 /* Recherche des documents et des sujets : seules les listes sont redessinées
    pour que la saisie conserve le focus et la sélection. */
 $("personAttestationDialog").addEventListener("input", event => {
+  if (event.target.closest("#journeyInfoPanel")) journeyAttestationDraft.justificationDirty = true;
   /* Collecte documentaire : chaque champ du composer écrit dans l'état,
      jamais dans le DOM seul, pour survivre aux re-rendus. */
   const collectedField = event.target.closest("[data-collected-field]");
@@ -6487,6 +6568,7 @@ $("personAttestationDialog").addEventListener("pointerdown", event => {
   if (draft.secondSearchOpen) { draft.secondSearchOpen = false; draft.secondQuery = ""; renderJourneySecondResults(); }
 });
 $("personAttestationDialog").addEventListener("change", event => {
+  if (event.target.closest("#journeyInfoPanel")) journeyAttestationDraft.justificationDirty = true;
   /* Collecte documentaire : sélecteurs du composer et rapprochements. */
   const collectedKind = event.target.closest("[data-collected-kind-select]");
   if (collectedKind) {
@@ -16605,7 +16687,7 @@ function renderUnifiedDocumentDetails(item) {
      les justificatifs historiques sans information associée. */
   const standaloneProofs = linkedProofs.filter(proof => !genealogyRecordData(proof).assertionId);
   const proofMarkup = proofState === "loading"
-    ? ""
+    ? `<p class="document-unified-notice" role="status">Chargement des justificatifs…</p>`
     : proofState === "unavailable"
       ? `<p class="document-unified-notice">Les preuves associées sont temporairement indisponibles.</p>`
       : standaloneProofs.length
@@ -16614,11 +16696,14 @@ function renderUnifiedDocumentDetails(item) {
           const title = proofFactLabel(proofData.factType) || proofData.factId || "Preuve";
           return `<div class="document-unified-source document-unified-source--clickable" role="button" tabindex="0" data-unified-proof-card="${esc(proof.id)}" aria-label="Consulter la preuve ${esc(title)}"><div class="document-unified-source-head"><strong>${esc(title)}</strong>${genealogyStatusBadgeHtml(proofData.technicalStatus)}<span class="document-unified-source-chevron" aria-hidden="true">›</span></div></div>`;
         }).join("")
-        : `<p class="document-unified-notice">Aucun justificatif historique sans information associée.</p>`;
-  const collectActions = `<div class="document-unified-section-head"><h4>Informations relevées</h4><div class="document-unified-section-actions">${approvedUser ? `<button class="btn small contextual-action" type="button" data-collect-from-document="${esc(item.id)}">${icon("plus")}<span>Relever des informations</span></button>` : ""}</div></div>`;
+        : "";
+  const collectActions = `<div class="document-unified-section-head"><div class="document-unified-section-title"><h4>Informations relevées</h4>${exploitationHtml}</div><div class="document-unified-section-actions">${approvedUser ? `<button class="btn small contextual-action" type="button" data-collect-from-document="${esc(item.id)}">${icon("plus")}<span>Relever des informations</span></button>` : ""}</div></div>`;
   const associationsLoading = !loadedPeople || sourceState === "loading" || proofState === "loading";
   const loadingNotice = associationsLoading ? `<p class="document-unified-notice document-associations-loading" role="status" aria-live="polite">Chargement des associations…</p>` : "";
-  $("viewerDocumentDetailsContent").innerHTML = `${transcriptionCard}${loadingNotice}<section class="document-unified-section"><h4>Personnes concernées</h4>${peopleMarkup}</section><section class="document-unified-section">${collectActions}${exploitationHtml}${assertionBlock}<div class="document-unified-subblock"><h5>Justificatifs</h5>${proofMarkup}</div></section><section class="document-unified-section">${sourceHead}${sourceMarkup}</section>${historicalGrid ? `<section class="document-unified-section document-historical-details"><h4>Informations historiques</h4>${historicalGrid}</section>` : ""}${mobileFileDetails}`;
+  const proofSection = proofMarkup
+    ? `<div class="document-unified-subblock"><h5>Justificatifs</h5>${proofMarkup}</div>`
+    : "";
+  $("viewerDocumentDetailsContent").innerHTML = `${transcriptionCard}${loadingNotice}<section class="document-unified-section"><h4>Personnes concernées</h4>${peopleMarkup}</section><section class="document-unified-section">${collectActions}${assertionBlock}${proofSection}</section><section class="document-unified-section">${sourceHead}${sourceMarkup}</section>${historicalGrid ? `<section class="document-unified-section document-historical-details"><h4>Informations historiques</h4>${historicalGrid}</section>` : ""}${mobileFileDetails}`;
   $("viewerFileMetadata").innerHTML = desktopMetadata;
   $("viewerFileMetadata").title = fileMetadata;
   $("viewerFileMetadata").setAttribute("aria-label", fileMetadata);
@@ -19171,6 +19256,18 @@ function reportCollectedOutcome(summary, proofSummary = null) {
 
 async function journeySaveAttestationApply() {
   if (!journeyEditor || journeyEditor.type !== "attestation") return;
+  if (journeyAttestationDraft.collectionAction === "justify" && journeyAttestationDraft.panel === "info") {
+    toast("Ajoutez ou annulez la justification en cours avant l’enregistrement final.", "error");
+    return;
+  }
+  if (collectedComposerHasUncommittedChanges()) {
+    toast("Ajoutez ou mettez à jour l’information dans la liste préparée avant l’enregistrement final.", "error");
+    return;
+  }
+  if (journeyAttestationDraft.justificationDirty) {
+    toast("Ajoutez ou annulez la justification en cours avant l’enregistrement final.", "error");
+    return;
+  }
   if (journeyEditor.documentMode) {
     /* Unifications F-C04 : les associations du composeur (faits, foyers,
        relations) et les informations relevées s'enregistrent dans le MÊME
@@ -19187,10 +19284,6 @@ async function journeySaveAttestationApply() {
       activeCollectionContext = null;
       closeJourneyAttestationDialog();
     }
-    return;
-  }
-  if (journeyAttestationDraft.panel === "info") {
-    toast("Validez ou annulez l’information en cours avant d’enregistrer l’attestation.", "error");
     return;
   }
   clearJourneyErrors();
@@ -19328,8 +19421,21 @@ async function journeySaveAttestationApply() {
   const next = majorTarget
     ? nextAttestations
     : list.map(value => value.id === entryId ? { ...value, attestations: nextAttestations } : value);
-  const saved = majorTarget
-    ? await lifeEventWriteAttestations(majorTarget, next)
+  /* Les Rules actuelles refusent les écritures directes sur les listes legacy
+     du parcours de vie (naissance, décès, union, profession, résidence,
+     événement). Lorsqu'une collecte ou une association officielle est
+     préparée, le document et l'information sont persistés par leurs circuits
+     dédiés (assertion.create / preuve officielle) : ne pas tenter d'abord un
+     update legacy, qui serait refusé et empêcherait ces écritures. */
+  const hasPendingCollectionWork = collectedAllItems().some(information =>
+    information.selected && information.status !== "registered");
+  const hasPreparedOfficialWork = hasPendingCollectionWork
+    || journeyAttestationDraft.associations.some(association => !association.existing || association.pendingRevision)
+    || journeyAttestationDraft.removedExisting.length > 0;
+  const saved = hasPreparedOfficialWork
+    ? true
+    : majorTarget
+      ? await lifeEventWriteAttestations(majorTarget, next)
     : await journeyWriteSnapshot(item.id, field, next);
   if (!saved) return;
   const proofSummary = await journeyPersistAttestationAssociations();
@@ -19356,6 +19462,14 @@ async function journeySaveAttestationApply() {
     if (collectedSummary.blocked) parts.push("Contribution réservée aux comptes approuvés : rien n’a été enregistré.");
   }
   toast(parts.join(" "), (collectedSummary?.failed || collectedSummary?.deferred || collectedSummary?.blocked) ? "error" : undefined);
+  if (proofSummary.failed || proofSummary.blocked
+    || collectedSummary?.failed || collectedSummary?.deferred || collectedSummary?.blocked
+    || collectedSummary?.proofFailures
+    || collectedAllItems().some(information => information.selected && information.status !== "registered")) {
+    /* Les cartes et leurs erreurs restent dans la modale pour correction ou
+       nouvel essai ; aucune saisie non enregistrée n'est abandonnée. */
+    return;
+  }
   journeyEditor = null;
   journeyEditorBaseline = null;
   if (majorTarget) renderJourneyEditorSurface(entryKind);

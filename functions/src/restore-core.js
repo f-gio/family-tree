@@ -2,7 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import JSZip from "jszip";
 import { Timestamp } from "firebase-admin/firestore";
 import { Reader, TextWriter, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js";
-import { BACKUP_ARCHIVE_VERSION, BACKUP_COLLECTION_NAMES, parseBackupArchiveManifestText, readBackupZip } from "../shared/js/backup-archive.js";
+import {
+  BACKUP_ARCHIVE_VERSION,
+  BACKUP_AUXILIARY_FILE_MAX_BYTES,
+  BACKUP_DOCUMENT_INDEX_PATH,
+  BACKUP_COLLECTION_NAMES,
+  parseBackupArchiveManifestText,
+  readBackupZip,
+  validateBackupAuxiliaryFiles
+} from "../shared/js/backup-archive.js";
 import { FILE_CHUNK_BYTES, MAX_FILE_BYTES } from "../shared/js/backup-utils.js";
 
 export { FILE_CHUNK_BYTES, MAX_FILE_BYTES } from "../shared/js/backup-utils.js";
@@ -217,7 +225,12 @@ export async function validateArchiveBytes(bytes) {
     throw new Error("L’archive contient des fichiers absents.");
   }
   if ((manifest.assets || []).length > RESTORE_MAX_ZIP_ENTRIES) throw new Error("Nombre de fichiers supérieur à la limite.");
-  const referencedPaths = new Set([ "family-tree.json", ...(manifest.assets || []).map(asset => asset.archivePath).filter(Boolean) ]);
+  const auxiliaryFiles = validateBackupAuxiliaryFiles(manifest);
+  const referencedPaths = new Set([
+    "family-tree.json",
+    ...(manifest.assets || []).map(asset => asset.archivePath).filter(Boolean),
+    ...auxiliaryFiles.map(file => file.path)
+  ]);
   for (const path of zipInspection.paths) {
     const isReferencedDirectory = path.endsWith("/") && [...referencedPaths].some(reference => reference.startsWith(path));
     if (!referencedPaths.has(path) && !isReferencedDirectory) throw new Error(`Fichier ZIP non référencé par le manifeste : ${path}`);
@@ -312,6 +325,7 @@ export async function validateStoredZip({ zip, entries }) {
     if (expandedSize > RESTORE_MAX_EXPANDED_BYTES
       || (name.startsWith("assets/") && expandedSize > MAX_FILE_BYTES)
       || (name === "family-tree.json" && expandedSize > 64 * 1024 * 1024)
+      || (name === BACKUP_DOCUMENT_INDEX_PATH && expandedSize > BACKUP_AUXILIARY_FILE_MAX_BYTES)
       || (compressedSize === 0 && expandedSize > 0)
       || (compressedSize > 0 && expandedSize / compressedSize > 250)) {
       throw new Error(`Entrée ZIP hors limites : ${name}`);
@@ -334,7 +348,8 @@ export async function validateStoredZip({ zip, entries }) {
     || (manifest.assets || []).some(asset => asset.state !== "present")) {
     throw new Error("L’archive contient des données ou fichiers absents.");
   }
-  const expected = new Set(["family-tree.json"]);
+  const auxiliaryFiles = validateBackupAuxiliaryFiles(manifest);
+  const expected = new Set(["family-tree.json", ...auxiliaryFiles.map(file => file.path)]);
   const assetInfo = new Map();
   const errors = [];
   for (const asset of manifest.assets || []) {
@@ -364,6 +379,28 @@ export async function validateStoredZip({ zip, entries }) {
     }
     assetInfo.set(asset.resourceRef, { archivePath: asset.archivePath, sizeBytes: byteLength, sha256: actual });
   }
+  for (const file of auxiliaryFiles) {
+    const entry = byName.get(file.path);
+    if (!entry || entry.directory) {
+      errors.push({ code: "FILE_MISSING", path: file.path });
+      continue;
+    }
+    if (Number(entry.uncompressedSize) !== file.sizeBytes) {
+      errors.push({ code: "FILE_SIZE_MISMATCH", path: file.path });
+      continue;
+    }
+    const hash = createHash("sha256");
+    let byteLength = 0;
+    await entry.getData(new WritableStream({
+      write(chunk) {
+        byteLength += chunk.byteLength;
+        hash.update(chunk);
+      }
+    }));
+    if (byteLength !== file.sizeBytes || hash.digest("hex") !== file.sha256) {
+      errors.push({ code: "SHA256_MISMATCH", path: file.path });
+    }
+  }
   if (errors.length) throw new Error(`Intégrité archive invalide : ${errors.map(item => item.code).join(", ")}.`);
   for (const entry of entries) {
     if (!entry.directory && !expected.has(entry.filename)) {
@@ -371,7 +408,11 @@ export async function validateStoredZip({ zip, entries }) {
     }
   }
   if ((manifest.assets || []).length > RESTORE_MAX_ZIP_ENTRIES) throw new Error("Nombre de fichiers supérieur à la limite.");
-  const referencedPaths = new Set(["family-tree.json", ...(manifest.assets || []).map(asset => asset.archivePath)]);
+  const referencedPaths = new Set([
+    "family-tree.json",
+    ...(manifest.assets || []).map(asset => asset.archivePath),
+    ...auxiliaryFiles.map(file => file.path)
+  ]);
   for (const entry of entries) {
     if (entry.directory && [...referencedPaths].some(path => path.startsWith(entry.filename))) continue;
     if (!entry.directory && !referencedPaths.has(entry.filename)) throw new Error(`Fichier ZIP non référencé par le manifeste : ${entry.filename}`);
