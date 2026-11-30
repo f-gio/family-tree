@@ -228,6 +228,7 @@ window.__conn = {
   },
   modal() {
     const dialog = document.getElementById("personAttestationDialog");
+    const target = journeyComposerTargets().find(item => item.id === journeyAttestationDraft.composerFactId) || null;
     return {
       open: dialog.open,
       items: [...dialog.querySelectorAll("#collectionInformations [data-collected-item]")].map(card => card.innerText.replace(/\\s+/g, " ")),
@@ -237,6 +238,27 @@ window.__conn = {
       selectedSubjects: [...dialog.querySelectorAll(".collected-subject-name")].map(node => node.textContent.trim()),
       composerSubjects: (collectedComposer?.subjects || []).map(subject => subject.personId || subject.label),
       suggestedSubjects: [...dialog.querySelectorAll("[data-collected-subject-suggest]")].map(node => node.textContent.trim()),
+      contextSubjectRows: [...dialog.querySelectorAll("#collectionInformations [data-collected-subject-pick]")]
+        .map((node, position) => ({
+          personId: node.dataset.collectedSubjectPick,
+          label: node.querySelector(".attestation-association-copy strong")?.textContent.trim() || "",
+          selected: node.getAttribute("aria-pressed") === "true",
+          position
+        })),
+      context: {
+        personId: activeCollectionContext?.personId || null,
+        documentId: activeCollectionContext?.documentId || null,
+        entryKind: journeyEditor?.entryKind || null,
+        entryId: journeyEditor?.entryId || null,
+        suggestedSubjectId: collectedComposer?.suggestedSubjectId || "",
+        justificationSubject: journeyAttestationDraft.composerSubject,
+        justificationFact: target ? {
+          id: target.id,
+          targetType: target.targetType,
+          ownerKind: target.owner?.kind || "",
+          ownerId: target.owner?.id || ""
+        } : null
+      },
       preparedJustifications: dialog.querySelectorAll("#journeyAssociationList [data-journey-association]").length
     };
   },
@@ -287,11 +309,6 @@ window.__conn = {
     const confirm = document.querySelector("[data-collected-unknown-confirm]");
     confirm?.click();
     return Boolean(confirm);
-  },
-  addSuggestedSubject() {
-    const button = document.querySelector("[data-collected-subject-suggest]");
-    button?.click();
-    return Boolean(button);
   },
   fillField(name, value) {
     const input = document.querySelector(\`[data-collected-field="\${name}"]\`);
@@ -738,9 +755,9 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     }
 
     await page.reload({ waitUntil: "load" });
-    await page.waitForSelector("#loginEmail", { timeout: 15000 }).catch(() => {});
-    const stillLogged = await page.evaluate(() => document.getElementById("authScreen")?.hidden === true);
-    if (!stillLogged) {
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
       await page.fill("#loginEmail", ADMIN_EMAIL);
       await page.fill("#loginPassword", ADMIN_PASSWORD);
       await page.click("#loginBtn");
@@ -860,22 +877,78 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       assert.equal(await page.evaluate(open), true, `${label} : bouton contextuel disponible`);
       await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])", { timeout: 10000 });
       const subjectState = await page.evaluate(() => window.__conn.modal());
+      const expectedContext = {
+        décès: { entryKind: "death", targetType: "person.death.date", ownerKind: "person", ownerId: PERSON_PRINCIPALE, subject: `person:${PERSON_PRINCIPALE}` },
+        mariage: { entryKind: "marriage", targetType: "family.union.date", ownerKind: "family", ownerId: "conn-family-marriage", subject: "family:conn-family-marriage" },
+        profession: { entryKind: "profession", targetType: "person.profession.label", ownerKind: "person", ownerId: PERSON_PRINCIPALE, subject: `person:${PERSON_PRINCIPALE}` },
+        résidence: { entryKind: "residence", targetType: "person.residence.place", ownerKind: "person", ownerId: PERSON_PRINCIPALE, subject: `person:${PERSON_PRINCIPALE}` }
+      }[label];
+      assert.ok(expectedContext, `${label} : contexte attendu défini`);
+      assert.deepEqual({
+        personId: subjectState.context.personId,
+        documentId: subjectState.context.documentId,
+        entryKind: subjectState.context.entryKind,
+        suggestedSubjectId: subjectState.context.suggestedSubjectId,
+        justificationSubject: subjectState.context.justificationSubject,
+        factType: subjectState.context.justificationFact?.targetType || "",
+        factOwnerKind: subjectState.context.justificationFact?.ownerKind || "",
+        factOwnerId: subjectState.context.justificationFact?.ownerId || ""
+      }, {
+        personId: PERSON_PRINCIPALE,
+        documentId: null,
+        entryKind: expectedContext.entryKind,
+        suggestedSubjectId: PERSON_PRINCIPALE,
+        justificationSubject: expectedContext.subject,
+        factType: expectedContext.targetType,
+        factOwnerKind: expectedContext.ownerKind,
+        factOwnerId: expectedContext.ownerId
+      }, `${label} : personne, sujet présélectionné et fait correspondent au contexte courant, sans fait résiduel`);
+      assert.equal(subjectState.documentChips, 0, `${label} : aucun document ne fuit d’une collecte précédente`);
+      assert.deepEqual(subjectState.composerSubjects, [],
+        `${label} : une nouvelle affirmation documentaire exige un choix explicite de sujet`);
       assert.deepEqual(subjectState.selectedSubjects, [],
-        `${label} : le contexte ne devient pas automatiquement sujet de l’information`);
-      assert.ok(subjectState.suggestedSubjects.some(label => label.includes("Carlo Rossi")),
-        `${label} : la personne de la fiche est proposée sans être attribuée`);
+        `${label} : aucun sujet n’est attribué automatiquement à l’affirmation`);
+      assert.deepEqual(subjectState.contextSubjectRows[0], {
+        personId: PERSON_PRINCIPALE,
+        label: "Carlo Rossi",
+        selected: false,
+        position: 0
+      }, `${label} : personne contextuelle en tête de la liste principale, sans doublon ni présélection documentaire`);
+      assert.deepEqual(subjectState.suggestedSubjects, [],
+        `${label} : aucun bouton redondant « Ajouter la personne de la fiche »`);
       assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), documentId), true,
         `${label} : document sélectionné`);
       await page.locator('#personAttestationDialog[open] [data-collection-step="informations"]').click();
       await page.evaluate(() => window.__conn.startRecording());
       await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
-      assert.equal(await page.evaluate(() => window.__conn.addSuggestedSubject()), true,
-        `${label} : le sujet est choisi explicitement`);
+      const contextualSubject = page.locator(`#collectionInformations [data-collected-subject-pick="${PERSON_PRINCIPALE}"]`);
+      assert.equal(await contextualSubject.count(), 1, `${label} : personne contextuelle dans le sélecteur principal`);
+      await contextualSubject.click();
+      assert.equal(await contextualSubject.getAttribute("aria-pressed"), "true",
+        `${label} : sélection explicite par la ligne entière`);
+      assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE],
+        `${label} : sélection conservée dans le brouillon du composeur`);
+      await page.locator("[data-collected-subject-search]").fill("Giulia");
+      await page.waitForFunction(personId => {
+        const rows = [...document.querySelectorAll("#collectionInformations [data-collected-subject-pick]")];
+        return rows.some(row => row.dataset.collectedSubjectPick === personId && row.getAttribute("aria-pressed") === "true")
+          && rows.some(row => row.innerText.includes("Giulia"));
+      }, PERSON_PRINCIPALE);
+      assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE],
+        `${label} : sélection conservée pendant une autre recherche`);
+      await page.locator("[data-collected-subject-search]").fill("");
+      await page.waitForFunction(personId => document.querySelector(
+        `#collectionInformations [data-collected-subject-pick="${personId}"][aria-pressed="true"]`
+      ), PERSON_PRINCIPALE);
       assert.equal(await page.evaluate(() => window.__conn.pickKind("free-text")), true);
       await page.evaluate(name => window.__conn.fillField("freeLabel", `Mention ${name}`), label);
       await page.evaluate(name => window.__conn.fillField("literalValue", `Information ${name} conservée`), label);
+      assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE],
+        `${label} : sélection conservée après le rendu des champs documentaires`);
       await page.evaluate(() => window.__conn.addInformation());
       await page.waitForTimeout(180);
+      assert.ok((await page.evaluate(() => window.__conn.modal())).items.some(item => item.includes("Carlo Rossi")),
+        `${label} : sujet visible sur l’élément préparé`);
       await page.evaluate(() => window.__conn.save());
       await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 25000 });
       if (await page.locator("#familyDetailsDialog").evaluate(dialog => dialog.open)) {
@@ -891,6 +964,8 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       assert.ok(revision, `${label} : valeur documentaire persistée`);
       const head = heads.docs.find(snapshot => snapshot.id === revision.data().objectId);
       assert.equal(head?.data().documentId, documentId, `${label} : document d’origine porté par l’affirmation`);
+      assert.deepEqual(revision.data().data.subjects.filter(subject => subject.personId).map(subject => subject.personId),
+        [PERSON_PRINCIPALE], `${label} : sujet choisi réellement persisté dans Firestore Emulator`);
     };
 
     await page.locator("#personPageEditBtn").click();
@@ -1802,8 +1877,29 @@ test("Profession autonome : révision et retrait logique depuis la session Perso
     assert.deepEqual((await getDoc(revisionOneRef)).data(), initialRevision, "la révision historique demeure intacte");
 
     await page.reload({ waitUntil: "load" });
-    await page.waitForSelector("#loginEmail", { timeout: 15000 }).catch(() => {});
-    if (!(await page.evaluate(() => document.getElementById("authScreen")?.hidden === true))) {
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      const loginSurface = await page.evaluate(() => {
+        const auth = document.getElementById("authScreen");
+        const button = document.getElementById("loginBtn");
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        const views = ["appMain", "directoryView", "documentsView", "genealogyView", "documentDetailView", "personDetailView"];
+        return {
+          authVisible: !auth.hidden && getComputedStyle(auth).display !== "none",
+          visibleViews: views.filter(id => {
+            const view = document.getElementById(id);
+            return view && !view.hidden && getComputedStyle(view).display !== "none";
+          }),
+          loginButtonReceivesPointer: hit === button || button.contains(hit)
+        };
+      });
+      assert.deepEqual(loginSurface, {
+        authVisible: true,
+        visibleViews: [],
+        loginButtonReceivesPointer: true
+      }, `après authentification initialisée, la surface de connexion est stable et non recouverte : ${JSON.stringify(loginSurface)}`);
       await page.fill("#loginEmail", ADMIN_EMAIL);
       await page.fill("#loginPassword", ADMIN_PASSWORD);
       await page.click("#loginBtn");
@@ -1835,8 +1931,9 @@ test("Profession autonome : révision et retrait logique depuis la session Perso
     assert.equal((await getDoc(headRef)).data().state, "active", "Annuler abandonne le retrait sans écraser la révision concurrente");
 
     await page.reload({ waitUntil: "load" });
-    await page.waitForSelector("#loginEmail", { timeout: 15000 }).catch(() => {});
-    if (!(await page.evaluate(() => document.getElementById("authScreen")?.hidden === true))) {
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
       await page.fill("#loginEmail", ADMIN_EMAIL);
       await page.fill("#loginPassword", ADMIN_PASSWORD);
       await page.click("#loginBtn");

@@ -174,8 +174,22 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
   const descriptor = template?.items.find(item => item.key === composer.templateKey) || null;
   /* GF06 : aucun type présélectionné à l'ouverture — l'utilisateur choisit
      explicitement, soit une suggestion documentaire, soit un type structuré. */
-  const kindOptions = `<option value=""${composer.kind ? "" : " selected"}>Choisir un type d’information</option>`
-    + optionList(Object.keys(COMMON_KIND_LABELS), composer.kind, COMMON_KIND_LABELS);
+  const kindOptionGroups = [
+    ["Identité", ["person-name"]],
+    ["Événements et dates", ["date", "place"]],
+    ["Famille et unions", ["relationship"]],
+    ["Parcours", ["occupation", "event"]],
+    ["Autres", ["administrative-reference", "free-text"]]
+  ];
+  const kindOptions = `<option value=""${composer.kind || composer.templateKey ? "" : " selected"}>Choisir un type d’information</option>`
+    + kindOptionGroups.map(([group, kinds]) => `<optgroup label="${escapeHtml(group)}">${kinds.map(kind =>
+      `<option value="${escapeHtml(kind)}"${!composer.templateKey && kind === composer.kind ? " selected" : ""}>${escapeHtml(COMMON_KIND_LABELS[kind])}</option>`
+    ).join("")}</optgroup>`).join("")
+    + (template?.items?.length
+      ? `<optgroup label="Types précis de ce document">${template.items.map(item =>
+        `<option value="template:${escapeHtml(item.key)}"${composer.templateKey === item.key ? " selected" : ""}>${escapeHtml(item.label)}</option>`
+      ).join("")}</optgroup>`
+      : "");
   const isFree = composer.kind === "free-text";
   const customLabel = isFree && (!descriptor || descriptor.mode === "free");
   const fixedSuggestion = Boolean(descriptor && descriptor.mode !== "free");
@@ -198,14 +212,6 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
     identity: "De qui parle cette information ?",
     "deceased-identity": "De qui parle cette information ?"
   })[descriptor?.key] || "De qui parle cette information ?";
-  const suggestedSubject = composer.suggestedSubjectId
-    ? personLabelFromComposer(composer, composer.suggestedSubjectId)
-    : "";
-  const suggestedSubjectPresent = suggestedSubject
-    && (composer.subjects || []).some(subject => subject.personId === composer.suggestedSubjectId);
-  const suggestedSubjectMarkup = suggestedSubject && !suggestedSubjectPresent
-    ? `<button class="btn small tertiary collected-subject-suggestion" type="button" data-collected-subject-suggest="${escapeHtml(composer.suggestedSubjectId)}">Ajouter la personne de la fiche : ${escapeHtml(suggestedSubject)}</button>`
-    : "";
   const primaryDateKey = ({ referenceDateInfo: "reference", actDateInfo: "act", collectionDateInfo: "collection", attestedPeriod: "period" })[descriptor?.dateField] || "event";
   const dateMap = composer.dates || Object.fromEntries(Object.entries({ event: "eventDateInfo", reference: "referenceDateInfo", act: "actDateInfo", collection: "collectionDateInfo", period: "attestedPeriod" }).map(([key, field]) => [field, composer.dateInputs?.[key] ? { type: composer.dateInputs[key].type, value: composer.dateInputs[key].value } : null]));
   const dateField = (key, label) => `<div class="collected-field"><span class="field-label">${label}</span>${dateEditor(key, dateMap[({ event: "eventDateInfo", reference: "referenceDateInfo", act: "actDateInfo", collection: "collectionDateInfo", period: "attestedPeriod" })[key]] || null)}</div>`;
@@ -216,10 +222,10 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
        </div>`
      : "";
   return `<div class="collected-composer" data-collected-composer>
-    <details class="collected-suggestions" data-collected-suggestions${composer.suggestionsOpen ? " open" : ""}>
-      <summary data-collected-suggestions-summary>${template?.id.endsWith("-act") ? "Suggestions pour cet acte" : "Suggestions pour ce document"}</summary>
-      <div class="collected-suggestion-list">${suggestions || `<span class="card-meta">Aucune suggestion : saisissez librement l’information relevée.</span>`}</div>
-    </details>
+     ${suggestions ? `<details class="collected-suggestions" data-collected-suggestions${composer.suggestionsOpen ? " open" : ""}>
+       <summary data-collected-suggestions-summary>${template?.id.endsWith("-act") ? "Suggestions pour cet acte" : "Suggestions pour ce document"}</summary>
+       <div class="collected-suggestion-list">${suggestions}</div>
+     </details>` : ""}
     <div class="collected-composer-grid">
        <div class="collected-field collected-field--kind${fixedSuggestion ? " hidden" : ""}">
          ${fixedSuggestion
@@ -243,8 +249,7 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
        <div class="collected-subject-actions">
         <label class="sr-only" for="collectedSubjectSearch">Rechercher une personne</label>
        <input class="field" id="collectedSubjectSearch" type="search" data-collected-subject-search placeholder="Rechercher une personne..." autocomplete="off" value="${escapeHtml(composer.subjectQuery || "")}">
-        ${suggestedSubjectMarkup}
-        <div class="attestation-association-list" data-collected-subject-results></div>
+         <div class="attestation-association-list" data-collected-subject-results></div>
         <button class="btn small tertiary" type="button" data-collected-subject-add-unknown>Mentionner une personne absente de l’arbre</button>
         ${composer.unknownOpen ? `<label>Nom ou description figurant dans le document<input class="field" data-collected-field="unknownLabel" value="${escapeHtml(composer.unknownLabel || "")}" maxlength="500"></label><button class="btn small" type="button" data-collected-unknown-confirm>Conserver cette mention</button>` : ""}
       </div>
@@ -293,12 +298,6 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
   </div>`;
 }
 
-function personLabelFromComposer(composer, personId) {
-  const subject = (composer.subjects || []).find(entry => entry.personId === personId);
-  if (subject?.personLabel) return subject.personLabel;
-  return composer.suggestedSubjectLabel || "Personne de la fiche";
-}
-
 /** Carte compacte d'une information relevée : valeur, statut, document,
     erreurs par information, doublons potentiels, rapprochement facultatif. */
 export function collectedItemCardMarkup(item, { factOptions = [], relationLabels = {}, canReconcile = false, documentLabels = {}, personLabels = {}, canEdit = true } = {}) {
@@ -311,8 +310,8 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
   const registered = item.status === "registered";
   const actions = canEdit && !registered
     ? `<div class="collected-item-actions">
-        <button class="btn small" type="button" data-collected-edit="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}">Modifier</button>
-        <button class="btn icon-btn life-delete-icon" type="button" data-collected-remove="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Retirer l’information ${escapeHtml(title)}" title="Retirer cette information">${escapeHtml("🗑")}</button>
+        <button class="btn icon-btn" type="button" data-collected-edit="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Modifier ${escapeHtml(title)}" title="Modifier">${icon("edit")}</button>
+        <button class="btn icon-btn life-delete-icon" type="button" data-collected-remove="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Supprimer ${escapeHtml(title)}" title="Supprimer">${icon("trash")}</button>
       </div>`
     : "";
   const reconciliation = canReconcile ? collectedReconciliationMarkup(item, { factOptions, relationLabels }) : "";
@@ -320,7 +319,7 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
     <div class="collected-item-head">
       <strong>${escapeHtml(title)}</strong>
       ${value ? `<span class="collected-item-value">${escapeHtml(value)}</span>` : ""}
-      ${dateLabel ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}
+      ${dateLabel && dateLabel !== value ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}
       ${collectedStatusChip(item.status)}
     </div>
     <div class="collected-item-meta">

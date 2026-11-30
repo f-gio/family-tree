@@ -125,6 +125,10 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
   });
   const page = await context.newPage();
   const nativeDialogs = [];
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  page.on("pageerror", error => pageErrors.push(error.stack || error.message));
   page.on("dialog", dialog => { nativeDialogs.push(dialog.message()); dialog.accept().catch(() => {}); });
   try {
     if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
@@ -316,6 +320,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
        await expandCollectedSections(page);
       await page.waitForTimeout(180);
+      const initialModalFocusId = await page.evaluate(() => document.activeElement?.id || "");
       /* F-C02 : la section Documents se replie quand un document est déjà
          sélectionné ; le sous-test mesure la bibliothèque, donc la déplier. */
       await page.evaluate(() => {
@@ -324,57 +329,120 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       });
       await page.waitForTimeout(120);
       if (width === 375 || width === 390) await captureAttestationScreenshot(page, `attestation-${width}-documents.png`);
+      /* Les associations vivent dans l’étape Informations, masquée pendant
+         l’étape Documents du parcours à trois étapes. */
+      await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+      await page.waitForFunction(() => {
+        const section = document.querySelector('#personAttestationDialog [data-collected-section="informations"]');
+        return Boolean(section && !section.hidden);
+      });
+      if (width === 375 || width === 390) await captureAttestationScreenshot(page, `attestation-${width}-informations.png`);
       const associationCapsules = await page.locator("#journeyAssociationList .documentary-qualification").evaluateAll(nodes => nodes.map(node => ({ text: node.textContent.trim(), tag: node.tagName, background: getComputedStyle(node).backgroundColor, color: getComputedStyle(node).color })));
       assert.deepEqual(associationCapsules.map(item => item.text), ["Confirme", "Contredit", "Mentionne", "Ambiguë"], `${width}px qualifications des informations concernées`);
       assert.ok(associationCapsules.every(item => item.tag === "SPAN"), `${width}px capsules informatives non cliquables`);
       assert.equal(new Set(associationCapsules.map(item => item.background)).size, 4, `${width}px fonds sémantiques distincts`);
       assert.equal(new Set(associationCapsules.map(item => item.color)).size, 4, `${width}px couleurs de texte sémantiques distinctes`);
       if (width >= 761) {
-        const desktopTable = await page.locator("#journeyAssociationList .attestation-table").evaluate(table => ({
-          display: getComputedStyle(table).display,
-          layout: getComputedStyle(table).tableLayout,
-          headers: table.querySelectorAll("thead th").length,
-          cellWidths: [...table.querySelectorAll("tbody tr:first-child td")].map(cell => Math.round(cell.getBoundingClientRect().width))
+        const desktopCards = await page.locator("#journeyAssociationList .collected-items-list").evaluate(list => ({
+          display: getComputedStyle(list).display,
+          count: list.querySelectorAll(":scope > [data-journey-association]").length,
+          cards: [...list.querySelectorAll(":scope > [data-journey-association]")].map(card => ({
+            subject: card.querySelector(".collected-item-meta > .card-meta:first-child")?.textContent.trim() || "",
+            fact: card.querySelector(".documentary-fact-label")?.textContent.trim() || "",
+            value: card.querySelector(".documentary-fact-value")?.textContent.trim() || "",
+            document: card.querySelector(".collected-item-meta > .card-meta:nth-child(2)")?.textContent.trim() || "",
+            qualification: card.querySelector(".documentary-qualification")?.textContent.trim() || ""
+          }))
         }));
-        assert.equal(desktopTable.display, "table", "desktop : le tableau garde sa structure native");
-        assert.equal(desktopTable.layout, "fixed", "desktop : disposition tabulaire fixe préservée");
-        assert.equal(desktopTable.headers, 5, "desktop : cinq colonnes métier conservées");
-        assert.equal(desktopTable.cellWidths.length, 5, "desktop : largeurs des cinq colonnes présentes");
+        assert.equal(desktopCards.count, 4, "desktop : les quatre justifications restent présentées en cartes homogènes");
+        assert.equal(desktopCards.display, "grid", "desktop : la liste de cartes suit la grille de collecte");
+        assert.deepEqual(desktopCards.cards.map(card => card.qualification), ["Confirme", "Contredit", "Mentionne", "Ambiguë"],
+          "desktop : chaque carte conserve sa qualification métier");
+        assert.ok(desktopCards.cards.every(card => /Carlo Bartolomeo Giovannoni/.test(card.subject)
+          && /Registre paroissial ancien/.test(card.document)), "desktop : chaque carte conserve sujet et document d’origine");
+        assert.ok(desktopCards.cards.some(card => /Lieu de résidence/.test(card.fact) && /Orino/.test(card.value)),
+          "desktop : fait et valeur documentaire restent associés");
         assert.match(await page.locator("#journeyDocumentSelection").innerText(), /FICHIER_TECHNIQUE_DO_NOT_RENDER_001_2026_03\.pdf/, "desktop : métadonnée fichier de la tuile sélectionnée inchangée");
       }
       if (width < 761) {
-        const mobile = await page.locator("#personAttestationDialog").evaluate(dialog => {
-          const rect = selector => { const el = dialog.querySelector(selector); const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, width: b.width, height: b.height, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }; };
-          const card = dialog.querySelector("#journeyAssociationList tr[data-journey-association]");
-          const subject = card.querySelector('[data-col="subject"]');
-          const information = card.querySelector('[data-col="fact"]');
-          const documentLine = card.querySelector('[data-col="document"]');
-          const qualification = card.querySelector('[data-col="qualification"]');
-          const actions = card.querySelector('[data-col="action"]');
-          const footerButtons = [...dialog.querySelectorAll(":scope > .modal-actions .right .btn")].map(el => { const b = el.getBoundingClientRect(); return { text: el.textContent.trim(), x: b.x, y: b.y, right: b.right, width: b.width, height: Math.round(b.height) }; });
-          const close = dialog.querySelector("#closePersonAttestationDialogBtn");
-          const closeBox = close.getBoundingClientRect();
+        const informationMetrics = await page.locator("#personAttestationDialog").evaluate(dialog => {
+          const card = dialog.querySelector("#journeyAssociationList [data-journey-association]");
+          const subject = card.querySelector(".collected-item-meta > .card-meta:first-child");
+          const information = card.querySelector(".collected-item-value");
+          const documentLine = card.querySelector(".collected-item-meta > .card-meta:nth-child(2)");
+          const qualification = card.querySelector(".documentary-qualification");
+          const actions = card.querySelector(".collected-item-actions");
+          const rect = element => {
+            const b = element.getBoundingClientRect();
+            return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, width: b.width, height: b.height,
+              scrollWidth: element.scrollWidth, clientWidth: element.clientWidth, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight };
+          };
+          const footerButtons = [...dialog.querySelectorAll(":scope > .modal-actions .right .btn")]
+            .filter(el => !el.hidden && getComputedStyle(el).display !== "none")
+            .map(el => { const b = el.getBoundingClientRect(); return { text: el.textContent.trim(), x: b.x, y: b.y, right: b.right, width: b.width, height: Math.round(b.height) }; });
           return {
             overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-            card: rect("#journeyAssociationList tr[data-journey-association]"),
+            card: rect(card),
             listWidth: dialog.querySelector("#journeyAssociationList").getBoundingClientRect().width,
             cardOverflow: card.scrollWidth - card.clientWidth,
             nameWidth: subject.getBoundingClientRect().width,
             nameText: subject.innerText,
             infoY: information.getBoundingClientRect().top,
             documentY: documentLine.getBoundingClientRect().top,
-            documentIcon: getComputedStyle(documentLine.querySelector(".attestation-mobile-document-icon")).display,
-            labelVisible: [...card.querySelectorAll("td")].some(td => getComputedStyle(td, "::before").content !== "none"),
-            qualificationCenter: (qualification.getBoundingClientRect().top + qualification.getBoundingClientRect().bottom) / 2,
-            actionCenter: (actions.getBoundingClientRect().top + actions.getBoundingClientRect().bottom) / 2,
+            documentIcon: getComputedStyle(documentLine.querySelector(".ui-icon")).display,
+            qualificationInsideCard: qualification.getBoundingClientRect().left >= card.getBoundingClientRect().left
+              && qualification.getBoundingClientRect().right <= card.getBoundingClientRect().right,
+            actionsInsideCard: actions.getBoundingClientRect().left >= card.getBoundingClientRect().left
+              && actions.getBoundingClientRect().right <= card.getBoundingClientRect().right,
             qualification: qualification.innerText,
+            actionHeights: [...actions.querySelectorAll(".btn")].map(button => Math.round(button.getBoundingClientRect().height)),
+            footerButtons,
+            factText: card.querySelector(".collected-item-head").innerText
+          };
+        });
+        await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
+        await page.waitForFunction(() => {
+          const section = document.querySelector('#personAttestationDialog [data-collected-section="documents"]');
+          return Boolean(section && !section.hidden);
+        });
+        const documentMetrics = await page.locator("#personAttestationDialog").evaluate(dialog => {
+          const rect = selector => { const el = dialog.querySelector(selector); const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, width: b.width, height: b.height, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }; };
+          const card = dialog.querySelector("#journeyAssociationList [data-journey-association]");
+          const subject = card.querySelector(".collected-item-meta > .card-meta:first-child");
+          const information = card.querySelector(".collected-item-value");
+          const documentLine = card.querySelector(".collected-item-meta > .card-meta:nth-child(2)");
+          const qualification = card.querySelector(".documentary-qualification");
+          const actions = card.querySelector(".collected-item-actions");
+          const footerButtons = [...dialog.querySelectorAll(":scope > .modal-actions .right .btn")]
+            .filter(el => !el.hidden && getComputedStyle(el).display !== "none")
+            .map(el => { const b = el.getBoundingClientRect(); return { text: el.textContent.trim(), x: b.x, y: b.y, right: b.right, width: b.width, height: Math.round(b.height) }; });
+          const close = dialog.querySelector("#closePersonAttestationDialogBtn");
+          const closeBox = close.getBoundingClientRect();
+          const cardElement = card;
+          const removeButton = actions.querySelector("[data-journey-association-remove]");
+          return {
+            overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            card: rect("#journeyAssociationList [data-journey-association]"),
+            listWidth: dialog.querySelector("#journeyAssociationList").getBoundingClientRect().width,
+            cardOverflow: cardElement.scrollWidth - cardElement.clientWidth,
+            nameWidth: subject.getBoundingClientRect().width,
+            nameText: subject.innerText,
+            infoY: information.getBoundingClientRect().top,
+            documentY: documentLine.getBoundingClientRect().top,
+            documentIcon: getComputedStyle(documentLine.querySelector(".ui-icon")).display,
+            qualificationInsideCard: qualification.getBoundingClientRect().left >= card.getBoundingClientRect().left
+              && qualification.getBoundingClientRect().right <= card.getBoundingClientRect().right,
+            actionsInsideCard: actions.getBoundingClientRect().left >= card.getBoundingClientRect().left
+              && actions.getBoundingClientRect().right <= card.getBoundingClientRect().right,
+            qualification: qualification.innerText,
+            actionWidths: [...actions.querySelectorAll(".btn")].map(button => Math.round(button.getBoundingClientRect().width)),
+            actionHeights: [...actions.querySelectorAll(".btn")].map(button => Math.round(button.getBoundingClientRect().height)),
             footerButtons,
             closeSize: { width: Math.round(closeBox.width), height: Math.round(closeBox.height) },
             closeBorder: getComputedStyle(close).borderTopColor,
             closeOutline: getComputedStyle(close).outlineStyle,
             closeOutlineWidth: getComputedStyle(close).outlineWidth,
             closeFocusVisible: close.matches(":focus-visible"),
-            initialFocusId: document.activeElement?.id || "",
             titleOutline: getComputedStyle(dialog.querySelector("#personAttestationDialogTitle")).outlineStyle,
             selectedText: dialog.querySelector("#journeyDocumentSelection").innerText,
             selectedChip: (() => {
@@ -398,10 +466,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
                 removeHeight: Math.round(removeBox.height) };
             })(),
             filenameVisible: dialog.querySelector("#journeyDocumentSelection").innerText.includes("FICHIER_TECHNIQUE_DO_NOT_RENDER_001_2026_03.pdf"),
-            factText: information.innerText,
-            documentBorder: getComputedStyle(documentLine).borderBottomWidth,
-            qualificationBorderTop: getComputedStyle(qualification).borderTopWidth,
-            actionBorderTop: getComputedStyle(actions).borderTopWidth,
+            factText: card.querySelector(".collected-item-head").innerText,
             pickRows: [...dialog.querySelectorAll("#journeyQuickDocumentList .attestation-pick-row")].map(row => {
               const title = row.querySelector(".attestation-document-title");
               const titleBox = title.getBoundingClientRect();
@@ -417,7 +482,10 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
               const titleLines = lineRects(title);
               const typeLines = type ? lineRects(type) : [];
               return { titleText: title.innerText, selected: row.classList.contains("is-selected"), rowHeight: rowBox.height, rowTop: rowBox.top, rowBottom: rowBox.bottom, rowLeft: rowBox.left, rowRight: rowBox.right,
+                rowDisplay: getComputedStyle(row).display, rowCssHeight: getComputedStyle(row).height, rowMinHeight: getComputedStyle(row).minHeight, rowGridRows: getComputedStyle(row).gridTemplateRows, rowFlexBasis: getComputedStyle(row).flexBasis, rowBoxSizing: getComputedStyle(row).boxSizing, rowInlineStyle: row.getAttribute("style"), rowOverflow: getComputedStyle(row).overflow, rowPadding: getComputedStyle(row).padding,
                 titleHeight: titleBox.height, titleScrollHeight: title.scrollHeight, titleClientHeight: title.clientHeight,
+                copyHeight: row.querySelector(".attestation-association-copy").getBoundingClientRect().height,
+                copyDisplay: getComputedStyle(row.querySelector(".attestation-association-copy")).display,
                 titleFits: titleLines.length > 0 && titleLines.every(rect => rect.top >= rowBox.top - 0.5 && rect.bottom <= rowBox.bottom + 0.5 && rect.left >= rowBox.left - 0.5 && rect.right <= rowBox.right + 0.5),
                 titleFontSize: getComputedStyle(title).fontSize,
                 titleFontWeight: getComputedStyle(title).fontWeight,
@@ -432,25 +500,34 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
             })
           };
         });
+        const mobile = { ...documentMetrics, ...informationMetrics };
         assert.equal(mobile.overflow, 0, `${width}px modale sans débordement horizontal`);
         assert.equal(mobile.cardOverflow, 0, `${width}px carte d’information sans débordement`);
-        assert.ok(mobile.card.width >= mobile.listWidth - 1, `${width}px carte indépendante des colonnes desktop, carte/liste ${mobile.card.width}/${mobile.listWidth}`);
-        assert.ok(mobile.nameWidth > 180 && /Carlo Bartolomeo Giovannoni/.test(mobile.nameText), `${width}px nom complet sur toute la carte`);
+        assert.ok(mobile.card.width >= mobile.listWidth - 1, `${width}px carte occupe la largeur de sa liste, carte/liste ${mobile.card.width}/${mobile.listWidth}`);
+        assert.ok(mobile.nameWidth > 100 && /Carlo Bartolomeo Giovannoni/.test(mobile.nameText),
+          `${width}px nom complet conservé dans la carte : ${JSON.stringify({ width: mobile.nameWidth, text: mobile.nameText })}`);
         assert.ok(mobile.documentY > mobile.infoY && mobile.documentIcon !== "none", `${width}px document en ligne secondaire avec pictogramme`);
-        assert.equal(mobile.labelVisible, false, `${width}px libellés de colonnes masqués`);
-        assert.ok(Math.abs(mobile.qualificationCenter - mobile.actionCenter) <= 1, `${width}px capsule et actions alignées sur la même ligne`);
-        assert.deepEqual(mobile.footerButtons.map(button => button.text), ["Annuler", "Enregistrer"], `${width}px ordre secondaire puis principal`);
-        assert.ok(mobile.footerButtons.every(button => button.height >= 44), `${width}px deux CTA de 44 px minimum`);
-        assert.ok(Math.abs(mobile.footerButtons[0].y - mobile.footerButtons[1].y) <= 1, `${width}px CTA côte à côte`);
-        assert.ok(Math.abs(mobile.footerButtons[0].width - mobile.footerButtons[1].width) <= 1, `${width}px CTA de largeurs égales`);
+        assert.equal(mobile.qualificationInsideCard && mobile.actionsInsideCard, true,
+          `${width}px qualification et actions restent dans la carte`);
+        assert.ok(mobile.actionHeights.every(height => height >= 44), `${width}px actions de carte atteignent 44 px`);
+        assert.deepEqual(mobile.footerButtons.map(button => button.text), ["Annuler", "Précédent", "Continuer"],
+          `${width}px pied de l’étape Informations : ${JSON.stringify(mobile.footerButtons)}`);
+        assert.ok(mobile.footerButtons.every(button => button.height >= 44), `${width}px commandes visibles du pied ≥ 44 px`);
+        assert.ok(Math.abs(mobile.footerButtons[0].y - mobile.footerButtons[1].y) <= 1,
+          `${width}px Annuler et Précédent côte à côte`);
+        assert.ok(mobile.footerButtons.every((button, index, buttons) =>
+          buttons.slice(index + 1).every(other => button.right <= other.x || other.right <= button.x
+            || button.y + button.height <= other.y || other.y + other.height <= button.y)),
+        `${width}px commandes du pied sans chevauchement`);
         assert.ok(mobile.closeSize.width >= 44 && mobile.closeSize.height >= 44, `${width}px croix de 44 × 44 minimum`);
         assert.equal(mobile.closeBorder, "rgba(0, 0, 0, 0)", `${width}px croix sans bordure permanente`);
-        assert.equal(mobile.initialFocusId, "personAttestationDialogTitle", `${width}px focus initial placé sur le titre plutôt que sur la croix`);
+        assert.equal(initialModalFocusId, "personAttestationDialogTitle", `${width}px focus initial placé sur le titre plutôt que sur la croix`);
         assert.equal(mobile.titleOutline, "none", `${width}px titre focalisé sans contour décoratif`);
         assert.equal(mobile.closeFocusVisible, false, `${width}px aucune bordure de focus automatique sur la croix`);
         assert.ok(mobile.closeFocusVisible ? mobile.closeOutlineWidth === "3px" : mobile.closeOutline === "none", `${width}px contour initial simple, indicateur clavier conservé`);
         assert.equal(mobile.selectedChip.scrollWidth, mobile.selectedChip.clientWidth, `${width}px tuile sélectionnée sans débordement horizontal`);
-        assert.ok(mobile.selectedChip.titleFits && mobile.selectedChip.height >= 44, `${width}px titre sélectionné contenu dans la tuile`);
+        assert.ok(mobile.selectedChip.titleFits && mobile.selectedChip.height >= 44,
+          `${width}px titre sélectionné contenu dans la tuile : ${JSON.stringify(mobile.selectedChip)}`);
         assert.equal(mobile.selectedChip.titleFontSize, "14px", `${width}px titre sélectionné calculé à 14px`);
         assert.equal(mobile.selectedChip.typeFits, true, `${width}px type sélectionné contenu dans la tuile`);
         assert.equal(mobile.selectedChip.typeFontSize, "12px", `${width}px type sélectionné calculé à 12px`);
@@ -473,9 +550,6 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         assert.equal(new Set(mobile.pickRows.map(row => Math.round(row.rowTop * 10) / 10)).size, mobile.pickRows.length, `${width}px chaque tuile commence sur sa propre rangée`);
         assert.equal(mobile.factText.split("\n").some(line => line.trim() === ":"), false, `${width}px aucune ligne contenant uniquement les deux-points`);
         assert.match(mobile.factText, /Lieu de résidence\s*:\s*Orino \(ITA\) en 1932/, `${width}px catégorie et valeur attachées par la ponctuation`);
-        assert.equal(mobile.documentBorder, "1px", `${width}px séparateur unique sous le document`);
-        assert.equal(mobile.qualificationBorderTop, "0px", `${width}px aucun fragment de séparateur sur la qualification`);
-        assert.equal(mobile.actionBorderTop, "0px", `${width}px aucun fragment de séparateur sur les actions`);
         await page.fill("#journeyDocumentSearch", "Archives paroissiales");
         const libraryRow = page.locator('#journeyLibraryResults [data-journey-document-pick="ux-doc-library"]');
         await libraryRow.waitFor({ state: "visible" });
@@ -500,7 +574,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         await libraryRow.click();
         assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 2, `${width}px sélection bibliothèque fonctionnelle`);
         const selectedLibraryPick = await page.locator('#journeyLibraryResults [data-journey-document-pick="ux-doc-library"]').evaluate(row => ({ selected: row.getAttribute("aria-pressed"), classSelected: row.classList.contains("is-selected"), icon: row.querySelector(".attestation-pick-check use")?.getAttribute("href"), background: getComputedStyle(row).backgroundColor }));
-        assert.deepEqual(selectedLibraryPick, { selected: "true", classSelected: true, icon: "#icon-check", background: "rgb(231, 239, 232)" }, `${width}px coche et fond vert pâle préservés après sélection`);
+        assert.deepEqual(selectedLibraryPick, { selected: "true", classSelected: true, icon: "#icon-check", background: "rgb(232, 239, 233)" }, `${width}px coche et fond vert pâle du design system après sélection`);
         assert.doesNotMatch(await page.locator("#journeyDocumentSelection").innerText(), /FICHIER_TECHNIQUE_DO_NOT_RENDER|FICHIER_TECHNIQUE_LIBRARY/, `${width}px noms de fichiers techniques masqués`);
         const selectedLibraryMetrics = await page.locator('#journeyDocumentSelection .attestation-document-chip').filter({ has: page.locator('[data-journey-document-remove="ux-doc-library"]') }).evaluate(chip => {
           const box = chip.getBoundingClientRect();
@@ -523,17 +597,22 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         await page.locator('#journeyDocumentSelection [data-journey-document-remove="ux-doc-library"]').click();
         assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, `${width}px retrait de document sélectionné fonctionnel`);
         await page.fill("#journeyDocumentSearch", "");
+        await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+        await page.waitForFunction(() => !document.querySelector('#personAttestationDialog [data-collected-section="informations"]')?.hidden);
         await page.locator("#journeyAssociationList [data-journey-association-edit]").first().click();
         assert.match(await page.locator("#journeySourceValue").inputValue(), /Orino/, `${width}px crayon d’information ouvre l’édition préremplie`);
         await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
-        await page.locator('#personAttestationDialog [data-journey-attestation-panel-open="info"]').click();
+        await page.locator('#personAttestationDialog [data-collected-action="justify"]').click();
         const panelMetrics = await page.locator("#journeyInfoPanel").evaluate(panel => {
-          const add = panel.querySelector("[data-journey-association-add]").getBoundingClientRect();
-          const body = document.querySelector("#personAttestationDialog .person-attestation-modal-body").getBoundingClientRect();
           const fields = [...panel.querySelectorAll(".field")].map(field => field.getBoundingClientRect().height);
-          return { addWidth: add.width, actionWidth: panel.querySelector(".attestation-panel-actions--end").getBoundingClientRect().width, panelWidth: panel.getBoundingClientRect().width, fields };
+          const cta = document.querySelector("#personAttestationDialogActions [data-collection-next]");
+          return { internalAddCount: panel.querySelectorAll("[data-journey-association-add]").length,
+            footerLabel: cta.textContent.trim(), footerHeight: cta.getBoundingClientRect().height,
+            panelWidth: panel.getBoundingClientRect().width, fields };
         });
-        assert.ok(panelMetrics.addWidth >= panelMetrics.actionWidth - 2, `${width}px CTA interne pleine largeur : ${JSON.stringify(panelMetrics)}`);
+        assert.equal(panelMetrics.internalAddCount, 0, `${width}px aucun CTA d’ajout dupliqué dans le formulaire`);
+        assert.equal(panelMetrics.footerLabel, "Ajouter le justificatif", `${width}px CTA principal contextualisé dans le pied`);
+        assert.ok(panelMetrics.footerHeight >= 44, `${width}px CTA de pied ≥ 44 px`);
         assert.ok(panelMetrics.fields.filter(height => height > 0).every(height => height >= 44), `${width}px champs et sélecteurs natifs de 44 px minimum`);
         /* §10.3 — champs numérotés alignés sur la marge du panneau (référence
            « Lieu attesté »), dimensions et polices calculées identiques. */
@@ -671,20 +750,20 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         assert.ok(Math.abs(secondMetrics.x - formMetrics.sourceLeft) <= 2, `${width}px deuxième personne sur la même marge (${secondMetrics.x}/${formMetrics.sourceLeft})`);
         assert.ok(Math.abs(secondMetrics.w - formMetrics.controls[0].w) <= 2, `${width}px deuxième personne de même largeur`);
         assert.ok(secondMetrics.h >= 44 && secondMetrics.font === "16px", `${width}px deuxième personne ≥ 44 px et police 16 px`);
-        /* CTA interne atteignable malgré le pied de modale. */
-        await page.locator("#journeyInfoPanel [data-journey-association-add]").scrollIntoViewIfNeeded();
+        /* Le pied de modale est l’unique point d’ajout et reste visible. */
         const ctaReach = await page.evaluate(() => {
-          const add = document.querySelector("#journeyInfoPanel [data-journey-association-add]").getBoundingClientRect();
+          const add = document.querySelector("#personAttestationDialogActions [data-collection-next]").getBoundingClientRect();
           const footer = document.querySelector("#personAttestationDialog > .modal-actions").getBoundingClientRect();
-          return { addBottom: Math.round(add.bottom), footerTop: Math.round(footer.top) };
+          return { addTop: Math.round(add.top), addBottom: Math.round(add.bottom), footerTop: Math.round(footer.top), footerBottom: Math.round(footer.bottom) };
         });
-        assert.ok(ctaReach.addBottom <= ctaReach.footerTop + 1, `${width}px dernier CTA interne atteignable par défilement (${JSON.stringify(ctaReach)})`);
+        assert.ok(ctaReach.addTop >= ctaReach.footerTop - 1 && ctaReach.addBottom <= ctaReach.footerBottom + 1,
+          `${width}px CTA unique atteignable dans le pied sticky (${JSON.stringify(ctaReach)})`);
         await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
         /* Corbeille : retrait d'une information du brouillon (dernier passage). */
         if (width === 320) {
-          const rowsBefore = await page.locator("#journeyAssociationList tr[data-journey-association]").count();
+          const rowsBefore = await page.locator("#journeyAssociationList [data-journey-association]").count();
           await page.locator("#journeyAssociationList [data-journey-association-remove]").first().click();
-          const rowsAfter = await page.locator("#journeyAssociationList tr[data-journey-association]").count();
+          const rowsAfter = await page.locator("#journeyAssociationList [data-journey-association]").count();
           assert.equal(rowsAfter, rowsBefore - 1, "corbeille retire l’information du brouillon");
         }
       }
@@ -695,10 +774,11 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         assert.equal(await addAttestation.count(), 1, "mode Ajouter : entrée d’ajout d’attestation disponible");
         await page.evaluate(() => window.__finalAttestationUX.openNewAttestation());
         await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-         await expandCollectedSections(page);
+        await expandCollectedSections(page);
         assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif", "mode Ajouter identifié dans la modale");
         await page.evaluate(() => window.__finalAttestationUX.prepareNewAttestationDocument());
-        await page.locator('#personAttestationDialog [data-journey-attestation-panel-open="info"]').click();
+        await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+        await page.locator('#personAttestationDialog [data-collected-action="justify"]').click();
         const addResidenceFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.includes("Lieu de résidence"))?.value || "");
         assert.ok(addResidenceFact, "mode Ajouter : fait résidentiel disponible");
         await page.locator("#journeyAssociationFact").selectOption(addResidenceFact);
@@ -727,18 +807,25 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     }
 
-    /* Seules des confirmations métier connues : chaque annulation attendue est
-       présente, et les réévaluations légitimes du G01 (qualification
-       « Mentionne » appliquée à l'édition d'une association existante) peuvent
-       ajouter une demande d'abandon — jamais un autre message. */
+    /* Seules des confirmations métier connues : abandon du formulaire, abandon
+       explicite du brouillon de justification et retrait préparé. */
     const unexpected = nativeDialogs.filter(message =>
-      !/Abandonner les modifications/.test(message) && !/Retirer l’information/.test(message));
+      !/Abandonner les modifications/.test(message)
+      && !/Abandonner uniquement cette justification en cours/.test(message)
+      && !/Retirer l’information/.test(message));
     assert.deepEqual(unexpected, [], `aucune confirmation inattendue : ${JSON.stringify(nativeDialogs)}`);
     assert.ok(nativeDialogs.filter(message => /Abandonner les modifications/.test(message)).length >= 2,
       `abandons du formulaire Ajouter et du brouillon Modifier attendus : ${JSON.stringify(nativeDialogs)}`);
+    assert.ok(nativeDialogs.some(message => /Abandonner uniquement cette justification en cours/.test(message)),
+      "l’abandon explicite d’une justification inachevée est confirmé sans supprimer les éléments préparés");
     assert.equal(nativeDialogs.filter(message => /Retirer l’information/.test(message)).length, 1,
       `une seule confirmation de retrait d’information : ${JSON.stringify(nativeDialogs)}`);
     assert.match(nativeDialogs.find(message => /Retirer l’information/.test(message)), /Lieu de résidence/, "retrait de l’information de résidence demandé");
+    assert.deepEqual(pageErrors, [], `aucune erreur d’exécution WebKit : ${JSON.stringify(pageErrors)}`);
+    const unexpectedConsoleErrors = consoleErrors.filter(message =>
+      !/Could not reach Cloud Firestore backend[\s\S]*client will operate in offline mode/.test(message));
+    assert.deepEqual(unexpectedConsoleErrors, [],
+      `aucune erreur console applicative WebKit; l’avertissement Firestore hors ligne du test statique est attendu : ${JSON.stringify(consoleErrors)}`);
   } finally {
     await context.close();
     await browser.close();

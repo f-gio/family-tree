@@ -1091,6 +1091,7 @@ html.tree-fullscreen-active #appMain .tree-controls {
 
 .toast[data-type="success"] { background: var(--color-success); }
 .toast[data-type="error"] { background: var(--color-danger); }
+.toast[data-type="warning"] { background: var(--color-warning); }
 .toast[data-type="info"] { background: var(--color-brand); }
 .toast-icon { display: grid; place-items: center; }
 .toast-message { min-width: 0; font-size: var(--text-md); font-weight: var(--weight-medium); }
@@ -1843,14 +1844,6 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
   font-weight: var(--weight-regular);
 }
 
-/* ---- Refonte UX : modale plus large, défilement unique ---- */
-@media (min-width: 761px) {
-  #personAttestationDialog[open] {
-    width: min(1400px, calc(100vw - 3rem), 90vw);
-    max-height: min(90vh, 90dvh);
-  }
-}
-
 /* ---- États vides compacts ---- */
 .person-attestation-dialog .attestation-empty {
   display: grid;
@@ -2474,17 +2467,21 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
   #personAttestationDialog .attestation-pick-row .attestation-association-copy small { font-size: 12px; line-height: 1.35; }
   .person-attestation-dialog .btn { font-size: 14px; }
   .person-attestation-dialog .attestation-pick-row {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+    grid-template-rows: min-content;
     align-items: center;
-    height: auto;
+    align-content: center;
+    height: max-content;
     max-height: none;
     min-height: var(--control-touch);
-    flex: 0 0 auto;
+    flex: none;
     padding-block: var(--space-2);
     line-height: 1.35;
     overflow: visible;
   }
-  .person-attestation-dialog .attestation-pick-check { flex: 0 0 1.25rem; align-self: center; }
-  .person-attestation-dialog .attestation-pick-row .attestation-association-copy { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 0; align-self: stretch; align-content: center; min-width: 0; height: auto; max-height: none; overflow: visible; gap: 3px; line-height: 1.35; }
+  .person-attestation-dialog .attestation-pick-check { justify-self: center; align-self: center; }
+  .person-attestation-dialog .attestation-pick-row .attestation-association-copy { display: grid; grid-template-columns: minmax(0, 1fr); align-self: stretch; align-content: center; min-width: 0; height: auto; max-height: none; overflow: visible; gap: 3px; line-height: 1.35; }
   .person-attestation-dialog .attestation-document-title { display: block; width: 100%; min-width: 0; height: auto; max-height: none; margin: 0; overflow: visible; white-space: normal; overflow-wrap: anywhere; word-break: normal; font-size: 14px; font-weight: 500; line-height: 1.35; }
   .person-attestation-dialog .attestation-document-type { display: block; min-width: 0; height: auto; max-height: none; margin: 0; overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: 12px; font-weight: var(--weight-regular); line-height: 1.35; }
   .person-attestation-dialog .attestation-document-chip { align-items: center; height: auto; max-height: none; }
@@ -8730,10 +8727,12 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .collected-items-list { display: grid; gap: var(--space-3); margin-top: var(--space-3); }
 .collected-action-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin-bottom: var(--space-3); }
 .collected-action-choice { display: grid; align-content: center; justify-items: start; gap: var(--space-1); min-width: 0; min-height: var(--control-touch); padding: var(--space-2) var(--space-3); text-align: left; white-space: normal; }
-.collected-action-choice[aria-pressed="true"] { border-color: var(--color-brand); background: var(--color-surface-muted); }
-.collected-action-choice > span { display: flex; align-items: center; gap: var(--space-2); }
+.collected-action-choice[aria-pressed="true"] { border-color: var(--color-brand); background: var(--color-brand); color: var(--color-surface-raised); }
+.collected-action-choice[aria-pressed="true"] small { color: currentColor; }
+.collected-action-choice > span { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .collected-action-choice strong, .collected-action-choice small { overflow-wrap: anywhere; }
 .collected-action-choice small { color: var(--color-text-muted); }
+.collected-action-choice .collection-action-short { display: none; }
 .collected-action-panel[hidden] { display: none !important; }
 .collected-prepared-items { margin-top: var(--space-3); }
 .collected-prepared-items > h5 { margin: 0 0 var(--space-2); }
@@ -8741,14 +8740,17 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .collected-subject-suggestion { min-height: var(--control-touch); text-align: left; white-space: normal; }
 .collected-item { border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-3); background: var(--color-surface); }
 .collected-item--registered { border-color: var(--color-success, var(--color-border-strong, var(--ink))); }
-.collected-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
+.collected-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
 .collected-item-value { font-weight: 600; }
 .collected-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
 .collected-status { border: var(--border-default); border-radius: var(--radius-pill, var(--radius-md)); padding: 0.05rem 0.5rem; font-size: var(--text-sm); background: var(--color-surface-muted); }
 .collected-status--registered { background: var(--color-surface-strong, var(--color-surface)); font-weight: 600; }
 .collected-error { margin: var(--space-1) 0 0; }
 .collected-duplicate { display: inline-block; margin: var(--space-1) var(--space-2) 0 0; font-size: var(--text-sm); color: var(--color-text-muted); }
-.collected-item-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
+.collected-item-actions { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-1); margin-top: var(--space-2); }
+.collected-item-actions .btn { min-height: var(--control-touch); }
+.collected-item-actions .icon-btn { flex: 0 0 var(--control-touch); width: var(--control-touch); min-width: var(--control-touch); min-height: var(--control-touch); }
+.collected-item-actions .ui-icon { width: 1.1rem; height: 1.1rem; }
 .collected-reconciliation { margin-top: var(--space-2); display: grid; gap: var(--space-2); }
 .collected-reconciliation-detail { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .collected-reconciliation-detail .field { min-height: var(--control-touch); }
@@ -8836,6 +8838,9 @@ details.attestation-form-section:not([open]) > summary.attestation-section-head 
 .collected-step .collected-action-choice strong { font-size: var(--text-sm); }
 .collected-step .collected-action-choice small { display: none; }
 .collected-step .collected-action-choice[aria-pressed="true"] { border-color: var(--color-brand); background: var(--color-brand); color: var(--color-surface-raised); }
+.collected-step .collected-action-choice[aria-pressed="true"] .ui-icon { color: currentColor; }
+.collected-step .collected-action-choice .collection-action-long { display: inline; }
+.collected-step .collected-action-choice .collection-action-short { display: none; }
 .collected-step .collected-action-panel[hidden] { display: none !important; }
 .collected-step .collected-action-panel { margin-block: var(--space-3); }
 .collected-step .collected-composer-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
@@ -8846,9 +8851,11 @@ details.attestation-form-section:not([open]) > summary.attestation-section-head 
 .collected-step .attestation-pick-row.is-selected { border-color: var(--color-brand); background: var(--color-brand-soft); }
 .collected-step .attestation-pick-check { display: grid; place-items: center; width: var(--control-touch); height: var(--control-touch); color: var(--color-brand); }
 .collected-step .collected-date-editor { display: grid; grid-template-columns: minmax(7rem, .7fr) minmax(0, 1.3fr); gap: var(--space-2); }
-.collection-summary-block { display: grid; gap: var(--space-2); min-width: 0; }
+.collection-summary-block { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: var(--border-subtle); border-radius: var(--radius-md); background: var(--color-surface-soft); }
 .collection-summary-block h4 { margin: 0; }
-.collection-summary-block ul { margin: 0; padding-left: var(--space-5); }
+.collection-summary-documents { display: grid; gap: var(--space-1); min-width: 0; }
+.collection-summary-documents .attestation-document-chip { padding: var(--space-2); border: var(--border-subtle); background: var(--color-surface); }
+.collection-summary-block > .collected-items-list { margin-top: 0; }
 .person-attestation-dialog #personAttestationDialogActions { position: sticky; bottom: 0; z-index: 2; padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); background: var(--color-surface); }
 .person-attestation-dialog #personAttestationDialogActions .right { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .person-attestation-dialog #personAttestationDialogActions .btn { min-height: var(--control-touch); }
@@ -8859,4 +8866,9 @@ details.attestation-form-section:not([open]) > summary.attestation-section-head 
   .collected-step .collected-date-editor { grid-template-columns: minmax(0, 1fr); }
   .collected-step .collected-action-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .person-attestation-dialog #personAttestationDialogActions .right { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+}
+@media (max-width: 760px) {
+  .collected-step .collected-action-choice .collection-action-long { display: none; }
+  .collected-step .collected-action-choice .collection-action-short { display: inline; }
+  .collected-step .collected-action-choice > span { display: flex; align-items: center; justify-content: center; }
 }

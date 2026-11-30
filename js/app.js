@@ -758,9 +758,22 @@ function setContentMode(section, mode, persist = true) {
 }
 
 let toastTimer = 0;
+function activeModalDialog() {
+  return [...document.querySelectorAll("dialog[open]")].at(-1) || null;
+}
+
 function toast(message, type = "success") {
-  const normalizedType = ["success", "error", "info"].includes(type) ? type : "info";
+  const normalizedType = ["success", "error", "warning", "info"].includes(type) ? type : "info";
   const toastElement = $("toast");
+  const dialog = activeModalDialog();
+  if (dialog) {
+    dialog.append(toastElement);
+    dialog.addEventListener("close", () => {
+      (activeModalDialog() || document.body).append(toastElement);
+    }, { once: true });
+  } else if (toastElement.parentElement !== document.body) {
+    document.body.append(toastElement);
+  }
   toastElement.dataset.type = normalizedType;
   toastElement.setAttribute("role", normalizedType === "error" ? "alert" : "status");
   $("toastIcon").innerHTML = icon(normalizedType === "error" ? "error" : normalizedType === "success" ? "check" : "info");
@@ -3381,14 +3394,22 @@ function renderCollectionSummary() {
   if (!host) return;
   const docs = journeyAttestationDraft.documentIds.map(id => {
     const record = documents.find(item => item.id === id);
-    return `<li>${esc(record ? documentDisplayLabel(record) : "Document retiré de l’arbre")}</li>`;
+    if (!record) return `<article class="attestation-association-option attestation-document-chip"><span class="attestation-association-copy"><strong>Document retiré de l’arbre</strong></span></article>`;
+    const label = documentDisplayLabel(record);
+    const type = typeof record.type === "string" ? record.type.trim() : "";
+    const metadata = [type && type !== label ? type : "", record.fileName || ""].filter(Boolean).join(" · ");
+    const thumbnail = personDocThumbSource(record);
+    return `<article class="attestation-association-option attestation-document-chip">
+      ${thumbnail ? `<img class="attestation-doc-thumb" src="${esc(thumbnail)}" alt="" loading="lazy">` : `<span class="attestation-doc-thumb attestation-doc-thumb--empty" aria-hidden="true">${icon("document")}</span>`}
+      <span class="attestation-association-copy"><strong>${esc(label)}</strong>${metadata ? `<small>${esc(metadata)}</small>` : ""}</span>
+    </article>`;
   }).join("");
   const items = collectedAllItems().map(item => collectedItemCardMarkup(item, {
     documentLabels: collectedDocumentLabels(), personLabels: collectedPersonLabels(), canEdit: true
   })).join("");
   const proofs = journeyAssociationListMarkup();
-  host.innerHTML = `<section class="collection-summary-block"><h4>Documents justificatifs</h4><ul>${docs || "<li>Aucun document</li>"}</ul></section>
-    <section class="collection-summary-block"><h4>Informations et justificatifs</h4>${items}${proofs || (items ? "" : "<p>Aucun élément préparé.</p>")}</section>`;
+  host.innerHTML = `<section class="collection-summary-block"><h4>Documents sélectionnés</h4><div class="collection-summary-documents">${docs || "<p>Aucun document sélectionné.</p>"}</div></section>
+    <section class="collection-summary-block"><h4>Informations et justificatifs préparés</h4>${items}${proofs || (items ? "" : "<p>Aucun élément préparé.</p>")}</section>`;
 }
 
 function refreshCollectionNavigation() {
@@ -3464,9 +3485,9 @@ function journeyPrefillComposerFactForEntry(entryKind, entryId) {
   };
   const preferredType = preferredTypes[entryKind];
   if (!preferredType) return false;
-  const target = journeyComposerTargets().find(item =>
-    item.targetType === preferredType
-    && (String(item.owner?.id || "") === String(entryId) || item.owner?.id == null));
+  const target = journeyComposerTargets().find(item => item.targetType === preferredType
+    && (String(item.owner?.id || "") === String(entryId)
+      || String(item.path?.fields?.[1] || "") === String(entryId)));
   if (!target) return false;
   try {
     journeyAttestationDraft.composerFactId = proofFactIdForTarget(target);
@@ -3843,7 +3864,10 @@ function addCollectedFromComposer() {
   const isTemplateSuggestion = Boolean(collectedComposer.templateKey);
   const freeLabel = collectedComposer.freeLabel?.trim() || "";
   const kindLabel = COMMON_KIND_LABELS[collectedComposer.kind] || collectedComposer.kind;
-  if (collectedComposer.kind === "free-text" && !isTemplateSuggestion && !freeLabel) {
+  const templateDescriptor = isTemplateSuggestion
+    ? findCollectionTemplate(collectedTemplateId())?.items.find(item => item.key === collectedComposer.templateKey) || null
+    : null;
+  if (collectedComposer.kind === "free-text" && (!isTemplateSuggestion || templateDescriptor?.mode === "free") && !freeLabel) {
     toast("Indiquez l’intitulé de cette autre information.", "error");
     return;
   }
@@ -3856,17 +3880,21 @@ function addCollectedFromComposer() {
          rapprochement préparé (G01). */
       nextState = updateCollectionItem(state, editingItemId, {
         entry,
-        label: isTemplateSuggestion
-          ? (findCollectionTemplate(collectedTemplateId())?.items.find(item => item.key === collectedComposer.templateKey)?.label || collectedComposer.kind)
+        label: isTemplateSuggestion && templateDescriptor?.mode !== "free"
+          ? (templateDescriptor?.label || collectedComposer.kind)
           : (freeLabel || kindLabel),
         kind: collectedComposer.customKind ? collectedComposer.kind : (isTemplateSuggestion ? undefined : "free-text"),
         templateKey: isTemplateSuggestion ? collectedComposer.templateKey : null,
         selected: true
       });
-    } else if (isTemplateSuggestion) {
+    } else if (isTemplateSuggestion && templateDescriptor?.mode !== "free") {
       /* La suggestion n'ajoute jamais une information vide : l'ajout reste un
          geste explicite de l'utilisateur. */
-      nextState = addGuidedItem(state, { templateKey: collectedComposer.templateKey, entry, selected: true });
+      nextState = addGuidedItem(state, {
+        templateKey: collectedComposer.templateKey,
+        entry,
+        selected: true
+      });
     } else {
       const kind = collectedComposer.customKind ? collectedComposer.kind : "free-text";
       nextState = addFreeItem(state, { label: freeLabel || kindLabel, kind, entry, selected: true });
@@ -4060,6 +4088,14 @@ function renderCollectedSubjectResults() {
       || journeyNormalizeText(record.marriedName || "").includes(needle))
     : journeySubjectOptions(journeyProofCurrentItem(), "").filter(option => option.key.startsWith("person:"))
       .map(option => person(option.key.slice("person:".length))).filter(Boolean);
+  const suggestedContextPerson = !query && collectedComposer.suggestedSubjectId
+    ? person(collectedComposer.suggestedSubjectId)
+    : null;
+  if (suggestedContextPerson) {
+    const existingIndex = matches.findIndex(record => record.id === suggestedContextPerson.id);
+    if (existingIndex >= 0) matches.splice(existingIndex, 1);
+    matches.unshift(suggestedContextPerson);
+  }
   const selected = (collectedComposer.subjects || []).filter(subject => subject.personId).map(subject => person(subject.personId)).filter(Boolean);
   for (const record of selected) if (!matches.some(value => value.id === record.id)) matches.unshift(record);
   const limited = matches.slice(0, Math.max(JOURNEY_SUBJECT_RESULT_LIMIT, selected.length));
@@ -7121,9 +7157,15 @@ $("personAttestationDialog").addEventListener("change", event => {
   const collectedKind = event.target.closest("[data-collected-kind-select]");
   if (collectedKind) {
     if (!collectedComposer) collectedComposer = defaultCollectedComposer();
-    collectedComposer.kind = collectedKind.value;
-    collectedComposer.templateKey = "";
-    collectedComposer.customKind = collectedKind.value !== "free-text" && collectedKind.value !== "";
+    const selectedTemplateKey = collectedKind.value.startsWith("template:")
+      ? collectedKind.value.slice("template:".length)
+      : "";
+    const selectedDescriptor = selectedTemplateKey
+      ? findCollectionTemplate(collectedTemplateId())?.items.find(item => item.key === selectedTemplateKey) || null
+      : null;
+    collectedComposer.kind = selectedDescriptor?.kind || collectedKind.value;
+    collectedComposer.templateKey = selectedDescriptor ? selectedTemplateKey : "";
+    collectedComposer.customKind = !selectedDescriptor && collectedKind.value !== "free-text" && collectedKind.value !== "";
     collectedComposer.kindError = false;
     journeyAttestationDraft.collectionAction = "record";
     journeyAttestationDraft.step = "informations";

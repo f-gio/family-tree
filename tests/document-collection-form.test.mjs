@@ -163,7 +163,7 @@ test("les suggestions contextualisent les champs et cachent type/intitulé déj�
   assert.match(eyes, /data-collected-field="literalValue"/);
 });
 
-test("la personne de contexte est proposée sans être ajoutée automatiquement comme sujet", () => {
+test("la personne de contexte n’est ni ajoutée ni présentée dans une liste secondaire", () => {
   const suggested = collectedComposerMarkup({
     composer: {
       kind: "free-text",
@@ -174,7 +174,7 @@ test("la personne de contexte est proposée sans être ajoutée automatiquement 
     },
     documentOptions: [{ id: "doc-1", label: "Acte" }]
   });
-  assert.match(suggested, /Ajouter la personne de la fiche : Carlo Rossi/);
+  assert.doesNotMatch(suggested, /Ajouter la personne de la fiche : Carlo Rossi/);
   assert.doesNotMatch(suggested, /data-collected-subject-row=/);
 
   const explicitlyAdded = collectedComposerMarkup({

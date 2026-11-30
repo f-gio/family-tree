@@ -198,6 +198,10 @@ window.__collectionUiTest = {
       valueLabel: document.querySelector("label[for='collectedComposerValue']")?.textContent.trim() || "",
       subjectPrompt: document.querySelector(".collected-subjects legend")?.textContent.replace(/\\s+/g, " ").trim() || "",
       selectedSubjects: [...document.querySelectorAll("[data-collected-subject-pick].is-selected .attestation-association-copy strong")].map(node => node.textContent.trim()),
+      contextSubjectRows: [...document.querySelectorAll("[data-collected-subject-pick]")].map(node => ({
+        label: node.querySelector(".attestation-association-copy strong")?.textContent.trim() || "",
+        selected: node.getAttribute("aria-pressed") === "true"
+      })),
       selectedDocumentCount: document.querySelectorAll("#journeyDocumentSelection [data-journey-document-remove]").length,
       suggestedSubjects: [...document.querySelectorAll("[data-collected-subject-suggest]")].map(node => node.textContent.trim()),
       composerAddLabel: dialog.querySelector("[data-collected-add]")?.textContent.trim() || "",
@@ -227,12 +231,41 @@ window.__collectionUiTest = {
       relation: document.getElementById("journeyAssociationRelation")?.value || ""
     };
   },
+  justificationContext() {
+    const fact = document.getElementById("journeyAssociationFact");
+    return {
+      options: [...(fact?.options || [])].filter(option => option.value).map(option => ({ value: option.value, label: option.textContent.trim() })),
+      selectedFact: fact?.value || "",
+      subject: document.getElementById("journeyAssociationSubjectSearch")?.value || "",
+      source: document.getElementById("journeySourceValue")?.value || "",
+      relation: document.getElementById("journeyAssociationRelation")?.value || "",
+      referenceDateVisible: !document.querySelector("[data-journey-reference-date]")?.hidden,
+      relationDetailsVisible: !document.querySelector("[data-journey-relation-block]")?.hidden,
+      dialogOpen: document.getElementById("personAttestationDialog")?.open || false,
+      selectedDocuments: document.querySelectorAll("#journeyDocumentSelection [data-journey-document-remove]").length,
+      panelHtml: document.getElementById("journeyInfoPanel")?.innerText || ""
+    };
+  },
   pickSuggestion(key) {
     document.querySelector('[data-collected-suggest="' + key + '"]')?.click();
   },
   startRecording() {
     document.querySelector('[data-collection-step="informations"]')?.click();
     document.querySelector('[data-collected-action="record"]')?.click();
+  },
+  toastInDialog() {
+    toast("Notification de test", "warning");
+    const element = document.getElementById("toast");
+    element.style.pointerEvents = "auto";
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    element.style.pointerEvents = "";
+    return {
+      parentIsDialog: element.parentElement === document.getElementById("personAttestationDialog"),
+      type: element.dataset.type,
+      hitToast: Boolean(hit && (hit === element || element.contains(hit))),
+      visible: getComputedStyle(element).display !== "none" && rect.width > 0 && rect.height > 0
+    };
   },
   ensureCollectionOpen() {
     const dialog = document.getElementById("personAttestationDialog");
@@ -478,6 +511,12 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(contextual.kindHidden, true, "le type déjà fixé par la suggestion n’est pas redemandé");
       assert.match(contextual.valueLabel, /Couleur des yeux indiquée/);
       assert.match(contextual.subjectPrompt, /À qui correspond cette description/);
+      assert.ok(contextual.contextSubjectRows.some(row => row.label === "Carlo Rossi" && !row.selected),
+        "la personne de contexte est proposée dans la liste principale, sans présélection ni ajout automatique");
+      assert.deepEqual(contextual.suggestedSubjects, [], "aucun bouton contextuel redondant hors sélecteur");
+      const notification = await page.evaluate(() => window.__collectionUiTest.toastInDialog());
+      assert.deepEqual(notification, { parentIsDialog: true, type: "warning", hitToast: true, visible: true },
+        "une notification reste visible et atteignable au-dessus de la modale native");
 
       await page.locator("#collectedComposerValue").fill("noisette");
       await page.evaluate(() => window.__collectionUiTest.startJustifying());
@@ -547,6 +586,27 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.locator("[data-collection-discard]").click();
       assert.equal(await page.evaluate(() => window.__collectionUiTest.collectionState().composer.kind), "",
         "abandonner cette saisie conserve les éléments déjà préparés et réinitialise le brouillon non ajouté");
+    });
+
+    await t.test("REC-27 : le changement de fait réinitialise les données incompatibles sans perdre le sujet", async () => {
+      await page.evaluate(() => window.__collectionUiTest.ensureSeed());
+      await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
+      await page.evaluate(() => window.__collectionUiTest.startJustifying());
+      await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
+      await page.locator("#journeySubjectResults [data-journey-subject-pick]").first().click();
+      const initial = await page.evaluate(() => window.__collectionUiTest.justificationContext());
+      const profession = initial.options.find(option => /profession/i.test(option.label));
+      const identity = initial.options.find(option => /nom|prénom/i.test(option.label));
+      assert.ok(profession && identity, `faits fictifs de profession et d’identité disponibles : ${JSON.stringify(initial)}`);
+      await page.locator("#journeyAssociationFact").selectOption(profession.value);
+      await page.locator("#journeySourceValue").fill("Muratore");
+      await page.locator("#journeyAssociationRelation").selectOption("supports");
+      await page.locator("#journeyAssociationFact").selectOption(identity.value);
+      const changed = await page.evaluate(() => window.__collectionUiTest.justificationContext());
+      assert.equal(changed.source, "", "la valeur documentaire de profession ne fuit pas vers un fait d’identité");
+      assert.equal(changed.relation, "mentions", "un fait d’identité revient à la qualification prudente « Mentionne »");
+      assert.equal(changed.subject, "Carlo Rossi", "le sujet choisi reste conservé");
+      assert.equal(changed.relationDetailsVisible, false, "le contexte relationnel précédent est masqué");
     });
 
     await t.test("G01/G03 : le rapprochement direct n’offre que des faits compatibles", async () => {
