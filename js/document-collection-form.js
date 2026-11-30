@@ -244,7 +244,7 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
        ${composer.kind === "date" ? dateField(primaryDateKey, descriptor ? `Date indiquée — ${descriptor.label.toLowerCase()}` : "Date indiquée dans le document") : ""}
       ${documentSelect}
     </div>
-     <fieldset class="collected-subjects">
+      <fieldset class="collected-subjects collection-person-picker">
        <legend>${escapeHtml(subjectPrompt)} <span class="card-meta">(facultatif)</span></legend>
        <div class="collected-subject-actions">
         <label class="sr-only" for="collectedSubjectSearch">Rechercher une personne</label>
@@ -308,6 +308,10 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
   const errors = (item.errors || []).map(error => `<p class="field-error collected-error" role="alert">${escapeHtml(error.message)}</p>`).join("");
   const duplicates = (item.duplicates || []).map(match => `<span class="collected-duplicate">Doublon possible : ${escapeHtml(collectedDuplicateLabel(match.kind))}</span>`).join("");
   const registered = item.status === "registered";
+  const showStatus = item.status !== "valid";
+  const subjects = (item.entry?.subjects || []).map(subject => subject.personId
+    ? personLabels[subject.personId] || subject.personLabel || subject.personId
+    : `${subject.label} (Hors arbre)`);
   const actions = canEdit && !registered
     ? `<div class="collected-item-actions">
         <button class="btn icon-btn" type="button" data-collected-edit="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Modifier ${escapeHtml(title)}" title="Modifier">${icon("edit")}</button>
@@ -316,22 +320,22 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
     : "";
   const reconciliation = canReconcile ? collectedReconciliationMarkup(item, { factOptions, relationLabels }) : "";
   return `<article class="collected-item collected-item--${escapeHtml(item.status)}" data-collected-item="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}">
-    <div class="collected-item-head">
-      <strong>${escapeHtml(title)}</strong>
-      ${value ? `<span class="collected-item-value">${escapeHtml(value)}</span>` : ""}
-      ${dateLabel && dateLabel !== value ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}
-      ${collectedStatusChip(item.status)}
+    <div class="collected-item-content">
+      <div class="collected-item-head">
+        <strong>${escapeHtml(title)}</strong>${value ? `<span class="collected-sep" aria-hidden="true"> :</span><span class="collected-item-value">${escapeHtml(value)}</span>` : ""}
+        ${showStatus ? collectedStatusChip(item.status) : ""}
+      </div>
+      <div class="collected-item-meta">
+        <span class="card-meta collected-item-subject">${subjects.length ? `Personne concernée : ${escapeHtml(subjects.join(" · "))}` : "Personne concernée non précisée"}</span>
+        ${dateLabel && dateLabel !== value ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}
+        <span class="card-meta collected-item-document">${icon("document")} ${escapeHtml(documentLabel)}</span>
+        ${(item.registration?.idempotent || registered) ? `<span class="card-meta">Justificatif documentaire enregistré</span>` : ""}
+      </div>
+      ${item.entry?.comments ? `<p class="card-meta collected-item-detail">Commentaire : ${escapeHtml(item.entry.comments)}</p>` : ""}
+      ${[item.entry?.interpretation, item.entry?.reference?.pageId && `Page : ${item.entry.reference.pageId}`, item.entry?.reference?.passageId && `Passage : ${item.entry.reference.passageId}`].filter(Boolean).map(text => `<p class="card-meta collected-item-detail">${escapeHtml(text)}</p>`).join("")}
+      ${errors}${duplicates}
+      ${reconciliation}
     </div>
-    <div class="collected-item-meta">
-      <span class="card-meta">Information documentaire</span>
-      <span class="card-meta">${escapeHtml((item.entry?.subjects || []).map(subject => subject.personId ? personLabels[subject.personId] || subject.personLabel || subject.personId : `${subject.label} (Hors arbre)`).join(" · "))}</span>
-      <span class="card-meta">${icon("document")} ${escapeHtml(documentLabel)}</span>
-      ${(item.registration?.idempotent || registered) ? `<span class="card-meta">Justificatif documentaire enregistré</span>` : ""}
-    </div>
-    ${item.entry?.comments ? `<p class="card-meta">Commentaire : ${escapeHtml(item.entry.comments)}</p>` : ""}
-    ${[item.entry?.interpretation, item.entry?.reference?.pageId && `Page : ${item.entry.reference.pageId}`, item.entry?.reference?.passageId && `Passage : ${item.entry.reference.passageId}`].filter(Boolean).map(text => `<p class="card-meta">${escapeHtml(text)}</p>`).join("")}
-    ${errors}${duplicates}
-    ${reconciliation}
     ${actions}
   </article>`;
 }

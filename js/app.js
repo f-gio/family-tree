@@ -762,17 +762,40 @@ function activeModalDialog() {
   return [...document.querySelectorAll("dialog[open]")].at(-1) || null;
 }
 
+function positionToastForDialog(toastElement, dialog) {
+  if (!dialog) {
+    toastElement.classList.remove("is-modal");
+    toastElement.style.removeProperty("--toast-modal-bottom");
+    toastElement.style.removeProperty("bottom");
+    return;
+  }
+  const footers = [...dialog.querySelectorAll(".modal-actions, .person-actions")]
+    .map(element => ({ element, rect: element.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.height > 0);
+  const footer = footers.sort((left, right) => right.rect.bottom - left.rect.bottom)[0];
+  const clearance = footer ? Math.max(20, window.innerHeight - footer.rect.top + 16) : 20;
+  toastElement.classList.add("is-modal");
+  toastElement.style.setProperty("--toast-modal-bottom", `${Math.ceil(clearance)}px`);
+  toastElement.style.bottom = `${Math.ceil(clearance)}px`;
+}
+
 function toast(message, type = "success") {
   const normalizedType = ["success", "error", "warning", "info"].includes(type) ? type : "info";
   const toastElement = $("toast");
   const dialog = activeModalDialog();
   if (dialog) {
     dialog.append(toastElement);
+    positionToastForDialog(toastElement, dialog);
     dialog.addEventListener("close", () => {
-      (activeModalDialog() || document.body).append(toastElement);
+      const nextDialog = activeModalDialog();
+      (nextDialog || document.body).append(toastElement);
+      positionToastForDialog(toastElement, nextDialog);
     }, { once: true });
   } else if (toastElement.parentElement !== document.body) {
     document.body.append(toastElement);
+    positionToastForDialog(toastElement, null);
+  } else {
+    positionToastForDialog(toastElement, null);
   }
   toastElement.dataset.type = normalizedType;
   toastElement.setAttribute("role", normalizedType === "error" ? "alert" : "status");
@@ -3117,15 +3140,16 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
   if (!documentMode) ensureJourneyAttestationDraft(item, attestation);
   else journeyAttestationDraft.documentIds = journeyAttestationDraft.documentIds.length ? journeyAttestationDraft.documentIds : [];
    return `<div class="life-journey-form attestation-form" data-journey-form>
-    ${pendingEntry ? `<p class="hint">${pendingRelation ? "Cette attestation sera enregistrée avec l’union familiale." : "Cette attestation sera enregistrée avec l’élément du Parcours détaillé."}</p>` : ""}
+     ${pendingEntry ? `<p class="hint">${pendingRelation ? "Cette attestation sera enregistrée avec l’union familiale." : "Cette attestation sera enregistrée avec l’élément du Parcours détaillé."}</p>` : ""}
      <section class="collected-step" id="collectionDocuments" data-collected-section="documents">
-       <header class="collected-step-heading">
-         <div class="attestation-section-heading">
-           <h4 id="journeyAttestationDocumentsTitle">Documents justificatifs</h4>
-           <p class="attestation-section-desc">${documentMode ? "Les informations relevées restent attachées au document dont elles proviennent." : "Sélectionnez les documents dont proviennent les informations relevées."}</p>
-         </div>
-      </header>
-      <div class="attestation-form-panel">
+       <section class="collection-functional-block" aria-labelledby="journeyAttestationDocumentsTitle">
+         <header class="collected-step-heading">
+           <div class="attestation-section-heading">
+             <h4 id="journeyAttestationDocumentsTitle">Documents justificatifs</h4>
+             <p class="attestation-section-desc">${documentMode ? "Les informations relevées restent attachées au document dont elles proviennent." : "Sélectionnez les documents dont proviennent les informations relevées."}</p>
+           </div>
+         </header>
+         <div class="attestation-form-panel">
         <div class="attestation-doc-panels${documentMode ? " attestation-doc-panels--single" : ""}">
           ${documentMode ? "" : `<div class="attestation-doc-panel">
             <div class="attestation-panel-title-row">
@@ -3151,17 +3175,19 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
           </div>
           <div class="attestation-document-selection" id="journeyDocumentSelection">${journeyDocumentSelectionMarkup()}</div>
         </div>
-      </div>
+         </div>
+       </section>
     </section>
      <section class="collected-step" id="collectionInformations" data-collected-section="informations" hidden>
-       <header class="collected-step-heading">
-         <div class="attestation-section-heading">
-           <h4 id="collectedSectionTitle">Informations et justificatifs</h4>
-         </div>
-         <span class="card-meta" id="collectedSummaryText" aria-live="polite"></span>
-       </header>
-       <div class="attestation-form-panel">
-         <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
+       <section class="collection-functional-block" aria-labelledby="collectedSectionTitle">
+         <header class="collected-step-heading">
+           <div class="attestation-section-heading">
+             <h4 id="collectedSectionTitle">Informations et justificatifs</h4>
+           </div>
+           <span class="card-meta" id="collectedSummaryText" aria-live="polite"></span>
+         </header>
+         <div class="attestation-form-panel">
+          <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
          <div class="collected-action-panel" data-collection-action-panel="record"${journeyAttestationDraft.collectionAction === "record" ? "" : " hidden"}>
            <div data-collected-composer-host>${collectedComposerMarkup({
              composer: collectedComposer || defaultCollectedComposer(),
@@ -3187,16 +3213,23 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
                personLabels: collectedPersonLabels()
              }) : ""}</div>
              <div id="journeyAssociationList">${journeyAssociationListMarkup()}</div>
-           </div>
+            </div>
+          </div>
          </div>
-       </div>
+       </section>
      </section>
       <section class="collected-step" id="collectionSummary" data-collected-section="summary" hidden>
-        <header class="collected-step-heading"><h4>Récapitulatif</h4></header>
+        <h4 class="sr-only">Récapitulatif</h4>
         <div data-collection-summary></div>
-       <label class="field-label" for="journeyAttComment">Commentaire général (facultatif)</label>
-       <textarea class="field attestation-comment-field" id="journeyAttComment" rows="3" maxlength="300">${esc(journeyAttestationDraft.generalComment || attestation?.comment || "")}</textarea>
-     </section>
+        <section class="collection-summary-block collection-summary-comment" aria-labelledby="collectionSummaryCommentTitle">
+          <h5 id="collectionSummaryCommentTitle">Commentaire général</h5>
+          <p class="collection-summary-description">Ajoutez une précision valable pour l’ensemble de cette collecte (facultatif).</p>
+          <div class="collection-summary-content">
+            <label class="sr-only" for="journeyAttComment">Commentaire général (facultatif)</label>
+            <textarea class="field attestation-comment-field" id="journeyAttComment" rows="3" maxlength="300">${esc(journeyAttestationDraft.generalComment || attestation?.comment || "")}</textarea>
+          </div>
+        </section>
+      </section>
     <div class="life-journey-form-actions">
       <button class="btn small" type="button" data-journey-attestation-cancel>Annuler</button>
       <button class="btn small primary" type="button" data-journey-attestation-save>${documentMode ? "Enregistrer la collecte" : (pendingEntry ? "Ajouter à l’élément" : "Enregistrer")}</button>
@@ -3408,8 +3441,14 @@ function renderCollectionSummary() {
     documentLabels: collectedDocumentLabels(), personLabels: collectedPersonLabels(), canEdit: true
   })).join("");
   const proofs = journeyAssociationListMarkup();
-  host.innerHTML = `<section class="collection-summary-block"><h4>Documents sélectionnés</h4><div class="collection-summary-documents">${docs || "<p>Aucun document sélectionné.</p>"}</div></section>
-    <section class="collection-summary-block"><h4>Informations et justificatifs préparés</h4>${items}${proofs || (items ? "" : "<p>Aucun élément préparé.</p>")}</section>`;
+  host.innerHTML = `<section class="collection-summary-block" aria-labelledby="collectionSummaryDocumentsTitle">
+      <h5 id="collectionSummaryDocumentsTitle">Documents sélectionnés</h5>
+      <div class="collection-summary-content"><div class="collection-summary-documents">${docs || "<p>Aucun document sélectionné.</p>"}</div></div>
+    </section>
+    <section class="collection-summary-block" aria-labelledby="collectionSummaryPreparedTitle">
+      <h5 id="collectionSummaryPreparedTitle">Informations et justificatifs préparés</h5>
+      <div class="collection-summary-content">${items}${proofs || (items ? "" : "<p>Aucun élément préparé.</p>")}</div>
+    </section>`;
 }
 
 function refreshCollectionNavigation() {
@@ -4550,11 +4589,14 @@ function journeyAssociationListMarkup() {
     const factLabel = documentaryFactLabel(item.factType);
     const valueParts = documentaryValueParts(item.sourceValue, item.referenceDateInfo);
     const actionLabel = valueParts.value || factLabel;
-    return `<article class="collected-item" data-journey-association="${esc(item.key)}">
-      <div class="collected-item-head"><strong>Justificatif · ${esc(factLabel)}</strong><span class="collected-item-value">${documentaryValueMarkup(factLabel, item.sourceValue, item.referenceDateInfo)}</span></div>
-      <div class="collected-item-meta"><span class="card-meta">${esc(journeyAssociationSubjectLabel(item))}</span>
+    const valueSummary = documentaryValueSummary(item.sourceValue, item.referenceDateInfo);
+    return `<article class="collected-item collected-item--justification" data-journey-association="${esc(item.key)}">
+      <div class="collected-item-content">
+       <div class="collected-item-head"><strong>${esc(factLabel)}</strong>${valueSummary ? `<span class="collected-sep" aria-hidden="true"> :</span><span class="collected-item-value">${esc(valueSummary)}</span>` : ""}</div>
+       <div class="collected-item-meta"><span class="card-meta">${esc(journeyAssociationSubjectLabel(item))}</span>
         <span class="card-meta">${icon("document")} ${esc(docLabel)}</span>
         <span class="card-meta">${documentaryQualificationMarkup(item.relation)}</span>
+       </div>
       </div>
       <div class="collected-item-actions"><button class="btn small" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier ${esc(actionLabel)}">Modifier</button><button class="btn icon-btn life-delete-icon" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)}" title="Retirer">${icon("trash")}</button></div>
     </article>`;
@@ -4585,7 +4627,7 @@ function journeyPersonPickRowMarkup({ key, label, selected = false, detail = "",
   return `<button class="attestation-pick-row${selected ? " is-selected" : ""}" type="button" role="option"
       aria-selected="${selected ? "true" : "false"}" aria-pressed="${selected ? "true" : "false"}"
       ${attribute}="${esc(key)}">
-      <span class="attestation-pick-check" aria-hidden="true">${selected ? icon("check") : ""}</span>
+      <span class="attestation-pick-check" aria-hidden="true">${selected ? icon("check") : icon("plus")}</span>
       <span class="attestation-association-copy"><strong>${esc(label)}</strong>${detail ? `<small>${detail}</small>` : ""}</span>
     </button>`;
 }
@@ -4691,8 +4733,7 @@ function journeyInfoPanelMarkup(item) {
         <button class="btn icon-btn attestation-panel-close" type="button" data-journey-panel-close aria-label="Annuler la modification de l’information" title="Annuler la modification de l’information">${icon("close")}</button>
       </div>
       <div class="attestation-field" data-attestation-field="subject">
-        <span class="attestation-field-index" aria-hidden="true">1.</span>
-        <div class="attestation-field-body">
+        <div class="attestation-field-body collection-person-picker">
           <label class="attestation-field-label" for="journeyAssociationSubjectSearch">Qui est concerné ?</label>
           <p class="attestation-section-desc">Recherchez une personne dans l'arbre.</p>
           <input class="field" id="journeyAssociationSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="journeySubjectResults" aria-expanded="${draft.subjectSearchOpen}" data-journey-subject-search placeholder="Rechercher une personne…" value="${esc(draft.subjectSearchOpen ? draft.subjectQuery : journeySubjectLabel(draft.composerSubject))}" autocomplete="off">
@@ -4701,21 +4742,19 @@ function journeyInfoPanelMarkup(item) {
       </div>
       <div class="attestation-field-grid">
         <div class="attestation-field" data-attestation-field="fact">
-          <span class="attestation-field-index" aria-hidden="true">2.</span>
           <div class="attestation-field-body">
-            <label class="attestation-field-label" for="journeyAssociationFact">Quel fait est rapproché ?</label>
+            <label class="attestation-field-label" for="journeyAssociationFact">Quelle information souhaitez-vous justifier ?</label>
             <select class="field" id="journeyAssociationFact" data-journey-association-fact>${journeyAssociationFactOptionsMarkup()}</select>
           </div>
         </div>
         <div class="attestation-field" data-attestation-field="document">
-          <span class="attestation-field-index" aria-hidden="true">3.</span>
           <div class="attestation-field-body">
             <label class="attestation-field-label" for="journeyAssociationDocument">Par quel document ?</label>
             <select class="field" id="journeyAssociationDocument" data-journey-association-document>${journeyAssociationDocumentOptionsMarkup()}</select>
           </div>
         </div>
       </div>
-      <div class="attestation-context-field" data-journey-relation-block${isRelation ? "" : " hidden"}>
+      <div class="attestation-context-field collection-person-picker" data-journey-relation-block${isRelation ? "" : " hidden"}>
         <label class="attestation-field-label" for="journeySecondSearch">De quelle personne ?</label>
         <input class="field" id="journeySecondSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="journeySecondResults" aria-expanded="${draft.secondSearchOpen}" data-journey-second-search placeholder="Rechercher une personne…" value="${esc(draft.secondSearchOpen ? draft.secondQuery : journeyPersonLabel(person(draft.composerSecondId)))}" autocomplete="off">
         <div class="attestation-association-list attestation-search-results" id="journeySecondResults" role="listbox">${journeySecondPersonResultsMarkup(item)}</div>
@@ -4728,7 +4767,6 @@ function journeyInfoPanelMarkup(item) {
         ${journeyErrorMarkup("referenceDate")}
       </div>
       <div class="attestation-field" data-attestation-field="qualification">
-        <span class="attestation-field-index" aria-hidden="true">4.</span>
         <div class="attestation-field-body">
           <label class="attestation-field-label" for="journeyAssociationRelation">Comment le document se rapporte-t-il au fait ?</label>
           <select class="field" id="journeyAssociationRelation" data-journey-association-relation>${journeyRelationOptionsMarkup(draft.composerRelation)}</select>
@@ -4741,9 +4779,16 @@ function journeyInfoPanelMarkup(item) {
 /* Métadonnées réelles d'une personne : dates connues et branche. */
 function journeyPersonMeta(record) {
   if (!record || typeof record !== "object") return "";
+  const dateLabel = (info, legacy) => {
+    const formatted = formatGenealogyDate(info, legacy);
+    if (formatted !== "—" || info) return formatted;
+    const text = typeof legacy === "string" ? legacy.trim() : "";
+    const year = Number(text);
+    return /^\d{1,4}$/.test(text) && Number.isInteger(year) && year >= 1 && year <= 9999 ? text : formatted;
+  };
   const bits = [];
-  const birth = formatGenealogyDate(record.birthDateInfo, record.birthDate);
-  const death = formatGenealogyDate(record.deathDateInfo, record.deathDate);
+  const birth = dateLabel(record.birthDateInfo, record.birthDate);
+  const death = dateLabel(record.deathDateInfo, record.deathDate);
   const dates = [birth, death].filter(value => value && value !== "-" && value !== "—");
   if (dates.length) bits.push(dates.join(" – "));
   if (typeof record.branch === "string" && record.branch.trim()) bits.push(record.branch.trim());
@@ -4852,7 +4897,7 @@ function journeySecondPersonResultsMarkup(item) {
     const meta = option.meta ? `${esc(option.hint)} · ${esc(option.meta)}` : esc(option.hint);
     return `<button class="attestation-pick-row${selected ? " is-selected" : ""}" type="button" role="option" aria-selected="${selected ? "true" : "false"}"
         data-journey-second-pick="${esc(option.id)}" aria-pressed="${selected ? "true" : "false"}">
-        <span class="attestation-pick-check" aria-hidden="true">${selected ? icon("check") : ""}</span>
+        <span class="attestation-pick-check" aria-hidden="true">${selected ? icon("check") : icon("plus")}</span>
         <span class="attestation-association-copy">${esc(option.label)}<small>${meta}</small></span>
       </button>`;
   }).join("");
@@ -4892,7 +4937,7 @@ function journeyPanelActionsMarkup() {
     </button>`;
   const justify = isAdminUser() && journeyAnyJustificationTargetAvailable()
     ? `<button class="btn collected-action-choice" type="button" data-collected-action="justify" aria-pressed="${selected("justify")}"${state.disabled ? " disabled" : ""} title="${esc(state.title)}">
-        <span>${icon("document")}<strong><span class="collection-action-long">Justifier une information existante</span><span class="collection-action-short">Justifier</span></strong></span>
+        <span>${icon("plus")}<strong><span class="collection-action-long">Justifier une information existante</span><span class="collection-action-short">Justifier</span></strong></span>
       </button>`
     : "";
   return `<div class="collected-action-choices" role="group" aria-label="Action à préparer">${justify}${record}</div>`;

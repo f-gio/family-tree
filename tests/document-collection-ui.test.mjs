@@ -1,5 +1,5 @@
 /* Lot 01-F : parcours d'intégration de la collecte documentaire côté interface.
-   Chromium headless + serveur statique, sans émulateur : l'enregistrement réel
+   Chromium ou WebKit headless + serveur statique, sans émulateur : l'enregistrement réel
    reste couvert par les bancs d'émulateurs (test:firestore, test:collection).
    Ce test prouve l'interface : panneau « Informations relevées », ouverture de
    la modale commune depuis la fiche Document, saisie d'une information libre,
@@ -7,10 +7,11 @@
    ergonomie mobile 320/375/390 px. */
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { ROOT, startStaticServer } from "./helpers.mjs";
 
 const svg = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width=800 height=200><rect width=800 height=200 fill="#b8c9be"/></svg>');
@@ -26,6 +27,14 @@ window.__collectionUiTest = {
       personIds: ["collect-person-fixture"],
       pages: [{ id: "collect-page-1", label: "Folio 1", photographs: [{ id: "collect-photo-1", preview: { dataUrl: "${svg}" } }] }]
     };
+    const longDocument = {
+      ...documentItem,
+      id: "collect-doc-long-fixture",
+      title: "Registre municipal des habitants et des familles de la commune de San Giorgio del Bosco, arrondissement de Turin, année 1925",
+      type: "Registre communal des personnes domiciliées",
+      fileName: "registre-municipal-san-giorgio-del-bosco-arrondissement-de-turin-1925-folio-0001.jpg",
+      personIds: ["collect-person-fixture", "collect-person-second-fixture"]
+    };
     const assertionHeadOne = { id: "collect-assertion-1", data: { documentId: documentItem.id, subjectPersonIds: ["collect-person-fixture"], revisionId: "collect-assertion-1-rev" } };
     const assertionRevisionOne = { id: "collect-assertion-1-rev", data: { data: { kind: "free-text", literalValue: "occhi castani", normalizedValue: "Marron", eventDateInfo: { type: "year", year: 1927 }, subjects: [] } } };
     const assertionHeadTwo = { id: "collect-assertion-2", data: { documentId: documentItem.id, subjectPersonIds: [], revisionId: "collect-assertion-2-rev" } };
@@ -35,8 +44,11 @@ window.__collectionUiTest = {
     const assertionHeadThree = { id: "collect-assertion-3", data: { documentId: documentItem.id, subjectPersonIds: ["collect-person-fixture"], revisionId: "collect-assertion-3-rev" } };
     const assertionRevisionThree = { id: "collect-assertion-3-rev", data: { data: { kind: "occupation", infoLabel: null, literalValue: "muratore", normalizedValue: "maçon", eventDateInfo: { type: "year", year: 1931 }, subjects: [] } } };
     const proofData = { id: "collect-proof-fixture", factId: "fact-collect", factType: "occupation", personIds: ["collect-person-fixture"], documentId: documentItem.id, relation: "supports", technicalStatus: "active", sourceValue: "Maçon", assertionId: "collect-assertion-1" };
-    people = [{ id: "collect-person-fixture", firstName: "Carlo", lastName: "Rossi", birthDate: "1890", deathDate: "", partnerIds: [], childIds: [], inTree: true, professions: [{ id: "collect-prof-1", label: "Maçon", year: 1931, attestations: [] }] }];
-    documents = [documentItem];
+    people = [
+      { id: "collect-person-fixture", firstName: "Carlo", lastName: "Rossi", birthDate: "1890", deathDate: "", partnerIds: [], childIds: [], inTree: true, professions: [{ id: "collect-prof-1", label: "Maçon", year: 1931, attestations: [] }] },
+      { id: "collect-person-second-fixture", firstName: "Maria", lastName: "Bianchi", birthDate: "1902", deathDate: "1979", partnerIds: [], childIds: [], inTree: true, professions: [] }
+    ];
+    documents = [documentItem, longDocument];
     loadedPeople = loadedFamilies = loadedDocuments = loadedTasks = true;
     genealogyRecords = {
       sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [],
@@ -57,6 +69,33 @@ window.__collectionUiTest = {
     setView("directory");
     return openStoredDocument(documents[0], "directory");
   },
+  openDocuments() {
+    this.ensureSeed();
+    const baseDocument = documents[0];
+    documents = [
+      ...documents,
+      ...Array.from({ length: 18 }, (_, index) => ({
+        ...baseDocument,
+        id: "collect-menu-fixture-" + (index + 1),
+        title: "Document fictif de qualification " + String(index + 1).padStart(2, "0"),
+        type: "Pièce de démonstration",
+        fileName: "qualification-" + (index + 1) + ".jpg",
+        pages: []
+      }))
+    ];
+    $("authScreen").hidden = true;
+    $("topbar").hidden = false;
+    $("appMain").hidden = false;
+    setView("documents");
+  },
+  removeMenuFixtures() {
+    documents = documents.filter(documentItem => !documentItem.id.startsWith("collect-menu-fixture-"));
+    setView("documents");
+  },
+  reopenDocument() {
+    this.ensureSeed();
+    return openStoredDocument(documents[0], "directory");
+  },
   /* Le snapshot Firestore hors ligne vide les collections après le seed :
      re-seeder juste avant chaque interaction (patron document-detail-page). */
   ensureSeed() {
@@ -67,6 +106,8 @@ window.__collectionUiTest = {
     $("authScreen").hidden = true;
     $("topbar").hidden = false;
     $("appMain").hidden = false;
+    setView("directory");
+    await this.settle();
     await openStoredDocument(documents[0], "directory");
     await this.settle();
     if ($("documentUnifiedLayout").classList.contains("is-details-collapsed")) {
@@ -99,18 +140,6 @@ window.__collectionUiTest = {
       documentedOccupation: record.includes("muratore") || record.includes("maçon"),
       officialProfessionUnchanged: people[0]?.professions?.[0]?.label === "Maçon"
     };
-  },
-  stacking() {
-    const menu = document.createElement("div");
-    menu.className = "tile-context-menu";
-    document.body.append(menu);
-    const result = {
-      header: getComputedStyle(document.getElementById("topbar")).zIndex,
-      contentMenu: getComputedStyle(menu).zIndex,
-      dialogTopLayer: getComputedStyle(document.getElementById("personAttestationDialog")).zIndex
-    };
-    menu.remove();
-    return result;
   },
   proofPresentation(state) {
     this.seed();
@@ -181,7 +210,7 @@ window.__collectionUiTest = {
     return {
       open: dialog.open,
       title: document.getElementById("personAttestationDialogTitle").textContent,
-      sections: [...dialog.querySelectorAll(".collected-step-heading h4")].map(title => title.textContent.trim()),
+      sections: [...dialog.querySelectorAll(".collected-step-heading h4, .collected-step > h4")].map(title => title.textContent.trim()),
       activeStep: dialog.querySelector("[data-collection-step].active")?.dataset.collectionStep || "",
       visibleSteps: [...dialog.querySelectorAll("[data-collected-section]:not([hidden])")].map(section => section.dataset.collectedSection),
       hasIndependentReconciliationsSection: Boolean(dialog.querySelector("details[data-collected-section=reconciliations]")),
@@ -200,6 +229,7 @@ window.__collectionUiTest = {
       selectedSubjects: [...document.querySelectorAll("[data-collected-subject-pick].is-selected .attestation-association-copy strong")].map(node => node.textContent.trim()),
       contextSubjectRows: [...document.querySelectorAll("[data-collected-subject-pick]")].map(node => ({
         label: node.querySelector(".attestation-association-copy strong")?.textContent.trim() || "",
+        detail: node.querySelector(".attestation-association-copy small")?.textContent.trim() || "",
         selected: node.getAttribute("aria-pressed") === "true"
       })),
       selectedDocumentCount: document.querySelectorAll("#journeyDocumentSelection [data-journey-document-remove]").length,
@@ -208,7 +238,7 @@ window.__collectionUiTest = {
       itemsSummary: document.getElementById("collectedSummaryText")?.textContent || "",
       documentOptions: [...(document.getElementById("collectedComposerDocument")?.options || [])].map(option => option.text),
       emptyListMessage: document.getElementById("collectedPreparedItemsEmpty")?.textContent.trim() || "",
-      items: [...dialog.querySelectorAll("[data-collected-item]")].map(card => card.innerText.replace(/\\s+/g, " ").trim())
+      items: [...dialog.querySelectorAll("#collectionInformations [data-collected-item]")].map(card => card.innerText.replace(/\\s+/g, " ").trim())
     };
   },
   pickFreeKind() {
@@ -236,6 +266,8 @@ window.__collectionUiTest = {
     return {
       options: [...(fact?.options || [])].filter(option => option.value).map(option => ({ value: option.value, label: option.textContent.trim() })),
       selectedFact: fact?.value || "",
+      selectedSubjectKey: journeyAttestationDraft.composerSubject || "",
+      selectedSubjectLabel: journeySubjectLabel(journeyAttestationDraft.composerSubject),
       subject: document.getElementById("journeyAssociationSubjectSearch")?.value || "",
       source: document.getElementById("journeySourceValue")?.value || "",
       relation: document.getElementById("journeyAssociationRelation")?.value || "",
@@ -258,14 +290,186 @@ window.__collectionUiTest = {
     const element = document.getElementById("toast");
     element.style.pointerEvents = "auto";
     const rect = element.getBoundingClientRect();
+    const footer = document.querySelector("#personAttestationDialogActions").getBoundingClientRect();
     const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
     element.style.pointerEvents = "";
     return {
       parentIsDialog: element.parentElement === document.getElementById("personAttestationDialog"),
       type: element.dataset.type,
       hitToast: Boolean(hit && (hit === element || element.contains(hit))),
-      visible: getComputedStyle(element).display !== "none" && rect.width > 0 && rect.height > 0
+      visible: getComputedStyle(element).display !== "none" && rect.width > 0 && rect.height > 0,
+      clearsFooter: rect.bottom <= footer.top,
+      footerGap: Math.round(footer.top - rect.bottom)
     };
+  },
+  visualStyles() {
+    const dialog = document.getElementById("personAttestationDialog");
+    const body = dialog.querySelector(".person-attestation-modal-body");
+    const block = dialog.querySelector(".collection-functional-block");
+    const panel = dialog.querySelector(".collection-functional-block > .attestation-form-panel");
+    const field = dialog.querySelector(".collection-functional-block .field");
+    const activeStep = dialog.querySelector(".collected-step-nav .active");
+    const resolveColor = name => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(" + name + ")";
+      document.body.append(probe);
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    };
+    const dialogStyle = getComputedStyle(dialog);
+    const bodyStyle = getComputedStyle(body);
+    const blockStyle = block ? getComputedStyle(block) : null;
+    const panelStyle = panel ? getComputedStyle(panel) : null;
+    const fieldStyle = field ? getComputedStyle(field) : null;
+    const stepStyle = activeStep ? getComputedStyle(activeStep) : null;
+    const rect = dialog.getBoundingClientRect();
+    return {
+      dialogBackground: dialogStyle.backgroundColor,
+      surfaceToken: resolveColor("--color-surface"),
+      surfaceSoftToken: resolveColor("--color-surface-soft"),
+      surfaceMutedToken: resolveColor("--color-surface-muted"),
+      surfaceRaisedToken: resolveColor("--color-surface-raised"),
+      dialogBorderColor: dialogStyle.borderTopColor,
+      borderToken: resolveColor("--color-border-subtle"),
+      bodyBackground: bodyStyle.backgroundColor,
+      functionalBlockBackground: blockStyle?.backgroundColor || "",
+      functionalBlockBorder: blockStyle?.borderTopColor || "",
+      innerPanelBackground: panelStyle?.backgroundColor || "",
+      controlBackground: fieldStyle?.backgroundColor || "",
+      activeStepBackground: stepStyle?.backgroundColor || "",
+      brandSoftToken: resolveColor("--color-brand-soft"),
+      dialogWidth: Math.round(rect.width),
+      dialogHeight: Math.round(rect.height)
+    };
+  },
+  summaryVisualStyles() {
+    const blocks = [...document.querySelectorAll("#collectionSummary .collection-summary-block")];
+    const item = document.querySelector("#collectionSummary .collected-item");
+    if (!blocks.length || !item) return null;
+    const block = blocks[0];
+    const blockStyle = getComputedStyle(block);
+    const itemStyle = getComputedStyle(item);
+    return {
+      count: blocks.length,
+      blockBackground: blockStyle.backgroundColor,
+      preparedBlockBackground: getComputedStyle(blocks[1]).backgroundColor,
+      commentBlockBackground: getComputedStyle(blocks[2]).backgroundColor,
+      itemDisplay: itemStyle.display,
+      itemBorderColor: itemStyle.borderTopColor,
+      itemBackground: itemStyle.backgroundColor
+    };
+  },
+  actionChoiceStyles() {
+    const resolveColor = name => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(" + name + ")";
+      document.body.append(probe);
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    };
+    const linearChannel = value => {
+      const channel = value / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    };
+    const luminance = color => {
+      const channels = color.match(/[0-9.]+/g).slice(0, 3).map(Number);
+      return 0.2126 * linearChannel(channels[0]) + 0.7152 * linearChannel(channels[1]) + 0.0722 * linearChannel(channels[2]);
+    };
+    const contrast = (foreground, background) => {
+      const values = [luminance(foreground), luminance(background)].sort((left, right) => right - left);
+      return Number(((values[0] + 0.05) / (values[1] + 0.05)).toFixed(2));
+    };
+    return [...document.querySelectorAll(".collected-action-choice")].map(button => {
+      const style = getComputedStyle(button);
+      const icon = button.querySelector("svg use");
+      const rect = button.getBoundingClientRect();
+      return {
+        action: button.dataset.collectedAction,
+        pressed: button.getAttribute("aria-pressed"),
+        background: style.backgroundColor,
+        color: style.color,
+        border: style.borderTopColor,
+        contrast: contrast(style.color, style.backgroundColor),
+        focusOutlineStyle: style.outlineStyle,
+        focusOutlineWidth: style.outlineWidth,
+        focusOutlineColor: style.outlineColor,
+        icon: icon?.getAttribute("href") || "",
+        iconWidth: Math.round(button.querySelector("svg")?.getBoundingClientRect().width || 0),
+        alignItems: style.alignItems,
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        longVisible: Boolean(button.querySelector(".collection-action-long")?.getClientRects().length),
+        shortVisible: Boolean(button.querySelector(".collection-action-short")?.getClientRects().length),
+        longLabel: button.querySelector(".collection-action-long")?.textContent.trim() || "",
+        shortLabel: button.querySelector(".collection-action-short")?.textContent.trim() || "",
+        parentHidden: button.closest("[data-collected-section]")?.hidden ?? null,
+        dialogOpen: document.getElementById("personAttestationDialog")?.open || false,
+        dialogRect: (() => {
+          const dialogRect = document.getElementById("personAttestationDialog").getBoundingClientRect();
+          return { width: Math.round(dialogRect.width), height: Math.round(dialogRect.height) };
+        })(),
+        surfaceToken: resolveColor("--color-surface"),
+        brandSoftToken: resolveColor("--color-brand-soft"),
+        brandToken: resolveColor("--color-brand"),
+        borderDefaultToken: resolveColor("--color-border"),
+        focusToken: resolveColor("--color-focus")
+      };
+    });
+  },
+  focusAction(action) {
+    const button = document.querySelector('[data-collected-action="' + action + '"]');
+    button?.focus({ focusVisible: true });
+  },
+  blurFocusedControl() {
+    document.activeElement?.blur();
+  },
+  personPickerRows() {
+    return [...document.querySelectorAll(
+      "#journeySubjectResults [data-journey-subject-pick], #collectionInformations .collection-person-picker [data-collected-subject-pick]"
+    )]
+      .map(button => ({
+        label: button.querySelector(".attestation-association-copy strong")?.textContent.trim() || "",
+        selected: button.getAttribute("aria-pressed") === "true",
+        icon: button.querySelector(".attestation-pick-check use")?.getAttribute("href") || ""
+      }));
+  },
+  changeSourceDocumentType(type) {
+    const record = documents.find(entry => entry.id === "collect-doc-fixture");
+    if (!record) return;
+    record.type = type;
+    renderCollectedSection({ rebuildComposer: true });
+  },
+  cardLayout() {
+    return [...document.querySelectorAll("#collectionInformations [data-collected-item]")].map(card => {
+      const rect = card.getBoundingClientRect();
+      const contentNode = card.querySelector(".collected-item-content");
+      const content = contentNode?.getBoundingClientRect();
+      const head = contentNode?.querySelector(".collected-item-head")?.getBoundingClientRect();
+      const meta = contentNode?.querySelector(".collected-item-meta")?.getBoundingClientRect();
+      const detail = contentNode?.querySelector(".collected-item-detail")?.getBoundingClientRect();
+      const actions = card.querySelector(".collected-item-actions")?.getBoundingClientRect();
+      return {
+        text: card.innerText.replace(/\\s+/g, " ").trim(),
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        contentRight: Math.round(content?.right || 0),
+        contentBottom: Math.round(content?.bottom || 0),
+        headTop: Math.round(head?.top || 0),
+        headBottom: Math.round(head?.bottom || 0),
+        metaTop: Math.round(meta?.top || 0),
+        metaBottom: Math.round(meta?.bottom || 0),
+        detailTop: Math.round(detail?.top || 0),
+        actionsLeft: Math.round(actions?.left || 0),
+        actionsRight: Math.round(actions?.right || 0),
+        actionsTop: Math.round(actions?.top || 0),
+        overflow: Math.max(card.scrollWidth - card.clientWidth, contentNode.scrollWidth - contentNode.clientWidth),
+        status: card.querySelector(".collected-status")?.textContent.trim() || ""
+      };
+    });
   },
   ensureCollectionOpen() {
     const dialog = document.getElementById("personAttestationDialog");
@@ -319,6 +523,7 @@ window.__collectionUiTest = {
   addItem({ label, value, normalized }) {
     const setField = (name, val) => {
       const input = document.querySelector(\`[data-collected-field="\${name}"]\`);
+      if (!input) return;
       input.value = val;
       input.dispatchEvent(new Event("input", { bubbles: true }));
     };
@@ -337,6 +542,7 @@ window.__collectionUiTest = {
   clearDrafts() {
     for (const key of this.drafts()) window.localStorage.removeItem(key);
   },
+  waitForAuthStateReady() { return auth.authStateReady(); },
   settle() { return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))); }
 };
 const __realShowAuthPanel = showAuthPanel;
@@ -344,15 +550,128 @@ showAuthPanel = panel => { if (panel === "app") __realShowAuthPanel(panel); };
 `;
 
 async function captureCollectionPage(page, name) {
-  if (!process.env.LOT01_CAPTURE_DIR) return;
-  mkdirSync(process.env.LOT01_CAPTURE_DIR, { recursive: true });
-  await page.screenshot({ path: join(process.env.LOT01_CAPTURE_DIR, name), fullPage: true });
+  const rec24CaptureDir = process.env.LOT01_REC24_CAPTURE_DIR;
+  const captureDir = rec24CaptureDir || process.env.LOT01_R02_CAPTURE_DIR || process.env.LOT01_CAPTURE_DIR;
+  if (rec24CaptureDir && !name.startsWith("REC24-")) return;
+  if (!captureDir || (!rec24CaptureDir && process.env.LOT01_R02_CAPTURE_DIR && !name.startsWith("R02-"))) return;
+  mkdirSync(captureDir, { recursive: true });
+  await waitForCollectionVisualState(page);
+  const toast = page.locator("#toast");
+  const shown = await toast.evaluate(element => {
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return element.classList.contains("show")
+      || (style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0.01
+        && rect.width > 0 && rect.height > 0);
+  }).catch(() => false);
+  if (name.startsWith("D07-")) {
+    await page.waitForFunction(() => {
+      const element = document.getElementById("toast");
+      return Boolean(element?.classList.contains("show") && Number(getComputedStyle(element).opacity) >= 0.99);
+    }, undefined, { timeout: 3000 });
+  }
+  if (shown && !name.startsWith("D07-")) {
+    await toast.evaluate(element => element.style.setProperty("visibility", "hidden", "important"));
+  }
+  await page.screenshot({ path: join(captureDir, name), fullPage: false });
+  if (shown && !name.startsWith("D07-")) {
+    await toast.evaluate(element => element.style.removeProperty("visibility"));
+  }
+}
+
+async function waitForCollectionVisualState(page) {
+  await page.waitForFunction(() => {
+    const dialog = document.getElementById("personAttestationDialog");
+    if (!dialog?.open) return true;
+    const dialogRect = dialog.getBoundingClientRect();
+    if (Number(getComputedStyle(dialog).opacity) < 0.99 || dialogRect.width <= 0 || dialogRect.height <= 0) return false;
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--color-brand-soft)";
+    document.body.append(probe);
+    const token = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    const activeStep = dialog.querySelector(".collected-step-nav .active");
+    const selectedAction = dialog.querySelector(".collected-action-choice[aria-pressed=true]");
+    const selectedActionBackground = selectedAction ? getComputedStyle(selectedAction).backgroundColor : "";
+    return (!activeStep || getComputedStyle(activeStep).backgroundColor === token)
+      && (!selectedAction || selectedActionBackground === token);
+  }, undefined, { timeout: 5000 });
+}
+
+async function captureHistoricAttestationReference(context) {
+  if (!process.env.LOT01_R02_CAPTURE_DIR) return;
+  const css = execFileSync("git", ["show", "4d32d13:css/design-system.css"], {
+    cwd: ROOT,
+    encoding: "utf8"
+  });
+  const referencePage = await context.newPage();
+  await referencePage.setViewportSize({ width: 1440, height: 900 });
+  await referencePage.setContent(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><style>${css}</style></head>
+    <body><dialog open id="personAttestationDialog" class="person-dialog person-attestation-dialog">
+      <header class="modal-head"><div><h3 id="personAttestationDialogTitle">Ajouter un justificatif</h3><p id="personAttestationDialogContext">Carlo Rossi · Données fictives</p></div></header>
+      <div class="person-attestation-modal-body"><div class="life-journey-form attestation-form">
+        <section class="attestation-form-section">
+          <header class="attestation-section-head"><span class="attestation-section-number" aria-hidden="true">1</span>
+            <div class="attestation-section-heading"><h4>Documents justificatifs</h4><p class="attestation-section-desc">Joignez les documents qui servent de justificatif à cette attestation.</p></div>
+          </header>
+          <div class="attestation-form-panel"><div class="attestation-doc-panels">
+            <section class="attestation-doc-panel"><div class="attestation-panel-title-row"><h5>Documents de Carlo Rossi</h5></div>
+              <div class="attestation-association-list"><button class="attestation-pick-row is-selected" type="button"><span class="attestation-pick-check">✓</span><span class="attestation-association-copy"><strong>Dossier militaire fictif de Carlo Rossi</strong><small>Registre matricule · 1925</small></span></button></div>
+            </section>
+            <section class="attestation-doc-panel"><div class="attestation-panel-title-row"><h5>Rechercher dans la bibliothèque</h5></div>
+              <input class="field" value="Dossier militaire" aria-label="Titre, type, nom de personne…"><div class="attestation-association-list">
+                <button class="attestation-pick-row" type="button"><span class="attestation-pick-check">+</span><span class="attestation-association-copy"><strong>Registre municipal de San Giorgio</strong><small>Registre communal · 1925</small></span></button></div>
+            </section>
+          </div></div>
+        </section>
+        <section class="attestation-form-section">
+          <header class="attestation-section-head"><span class="attestation-section-number" aria-hidden="true">2</span>
+            <div class="attestation-section-heading"><h4>Informations concernées</h4><p class="attestation-section-desc">Précisez ce que chaque document atteste. Vous pouvez sélectionner n’importe quelle personne de l’arbre.</p></div>
+          </header>
+          <div class="attestation-form-panel"><div class="attestation-panel">
+            <div class="attestation-panel-head"><h5>Justifier une information existante</h5></div>
+            <div class="attestation-field"><span class="attestation-field-index">1.</span><div class="attestation-field-body"><label class="attestation-field-label">Qui est concerné ?</label><input class="field" value="Carlo Rossi"></div></div>
+            <div class="attestation-field-grid"><div class="attestation-field"><span class="attestation-field-index">2.</span><div class="attestation-field-body"><label class="attestation-field-label">Quel fait est rapproché ?</label><select class="field"><option>Profession : Maçon</option></select></div></div>
+              <div class="attestation-field"><span class="attestation-field-index">3.</span><div class="attestation-field-body"><label class="attestation-field-label">Par quel document ?</label><select class="field"><option>Dossier militaire fictif de Carlo Rossi</option></select></div></div></div>
+          </div></div>
+        </section>
+      </div></div>
+      <footer class="modal-actions"><button class="btn" type="button">Annuler</button><button class="btn primary" type="button">Enregistrer</button></footer>
+    </dialog></body></html>`);
+  await referencePage.addStyleTag({
+    content: "dialog[open] { animation: none !important; opacity: 1 !important; transform: none !important; } dialog::backdrop { animation: none !important; }"
+  });
+  await referencePage.screenshot({
+    path: join(process.env.LOT01_R02_CAPTURE_DIR, "R02-reference-modale-historique-1440x900.png"),
+    fullPage: false
+  });
+  await referencePage.close();
+}
+
+async function captureCollectionAt(page, width, height, name, scrollSelector = "") {
+  const viewport = page.viewportSize();
+  const scrollHost = page.locator("#personAttestationDialog .person-attestation-modal-body");
+  const originalScrollTop = await scrollHost.evaluate(element => element.scrollTop).catch(() => null);
+  await page.setViewportSize({ width, height });
+  await page.evaluate(() => window.__collectionUiTest.settle());
+  if (scrollSelector) {
+    await page.locator(scrollSelector).scrollIntoViewIfNeeded();
+    await page.evaluate(() => window.__collectionUiTest.settle());
+  }
+  await captureCollectionPage(page, name);
+  await page.setViewportSize(viewport);
+  if (originalScrollTop !== null) {
+    await scrollHost.evaluate((element, top) => { element.scrollTop = top; }, originalScrollTop);
+  }
+  await page.evaluate(() => window.__collectionUiTest.settle());
 }
 
 test("la collecte documentaire est intégrée aux fiches existantes sans nouveau parcours parallèle", async t => {
+  const browserName = process.env.LOT01_BROWSER === "webkit" ? "webkit" : "chromium";
+  const browserType = browserName === "webkit" ? webkit : chromium;
   let browser;
-  try { browser = await chromium.launch({ headless: true }); }
-  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  try { browser = await browserType.launch({ headless: true }); }
+  catch (error) { t.skip(`${browserName} indisponible : ${error.message}`); return; }
   const server = await startStaticServer(ROOT);
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   await context.route("**/*", async route => {
@@ -378,8 +697,11 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     window.addEventListener("unhandledrejection", event => window.__rejections.push(String(event.reason?.message || event.reason)));
   });
   try {
-    if (process.env.LOT01_CAPTURE_DIR) mkdirSync(process.env.LOT01_CAPTURE_DIR, { recursive: true });
+    const captureDir = process.env.LOT01_R02_CAPTURE_DIR || process.env.LOT01_CAPTURE_DIR;
+    if (captureDir) mkdirSync(captureDir, { recursive: true });
     await page.goto(server.baseURL, { waitUntil: "load" });
+    await captureHistoricAttestationReference(context);
+    await page.evaluate(() => window.__collectionUiTest.waitForAuthStateReady());
     await page.evaluate(() => window.__collectionUiTest.openPage());
     await page.evaluate(() => window.__collectionUiTest.settle());
 
@@ -403,17 +725,46 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const responsive = [];
       for (const width of [320, 375, 390, 768, 1280]) {
         await page.setViewportSize({ width, height: width < 600 ? 812 : 900 });
-        await page.evaluate(() => window.__collectionUiTest.showDocumentResponsivePanel());
+         await page.evaluate(() => window.__collectionUiTest.showDocumentResponsivePanel());
+         await page.waitForFunction(() => {
+           const view = document.getElementById("documentDetailView");
+           const details = document.getElementById("viewerDocumentDetails");
+           const layout = document.getElementById("documentUnifiedLayout");
+           const select = document.querySelector("#viewerDocumentDetailsContent [data-exploitation-select]");
+           const rect = select?.getBoundingClientRect();
+           return Boolean(view && !view.hidden && view.getClientRects().length
+             && details && !details.hidden && layout && !layout.classList.contains("is-details-collapsed")
+             && rect && rect.width > 0 && rect.height >= 44);
+         }, undefined, { timeout: 10000 }).catch(async error => {
+           const state = await page.evaluate(() => {
+             const select = document.querySelector("#viewerDocumentDetailsContent [data-exploitation-select]");
+             const rect = select?.getBoundingClientRect();
+             return {
+               viewport: { width: innerWidth, height: innerHeight },
+               viewHidden: document.getElementById("documentDetailView")?.hidden ?? null,
+               detailsHidden: document.getElementById("viewerDocumentDetails")?.hidden ?? null,
+               layoutClasses: document.getElementById("documentUnifiedLayout")?.className || "",
+               selectFound: Boolean(select),
+               selectRect: rect ? { width: rect.width, height: rect.height } : null,
+               selectDisplay: select ? getComputedStyle(select).display : "",
+               selectVisibility: select ? getComputedStyle(select).visibility : ""
+             };
+           });
+           throw new Error(`${width}px : le panneau Document n’a pas atteint son état responsive (${JSON.stringify(state)})`, { cause: error });
+         });
         responsive.push({
           width,
           ...(await page.evaluate(() => {
             const select = document.querySelector("#viewerDocumentDetailsContent [data-exploitation-select]");
+            const selectRect = select?.getBoundingClientRect();
             return {
               overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-              height: select ? Math.round(select.getBoundingClientRect().height) : 0,
+              height: selectRect ? Math.round(selectRect.height) : 0,
               accessibleName: select?.getAttribute("aria-label") || "",
               hasRedundantVisibleLabel: Boolean(select?.closest("label")?.querySelector("span:not(.sr-only)")),
-              detailsVisible: !document.querySelector("#viewerDocumentDetails").hidden
+              detailsVisible: !document.querySelector("#viewerDocumentDetails").hidden,
+              viewVisible: !document.querySelector("#documentDetailView").hidden,
+              layoutExpanded: !document.querySelector("#documentUnifiedLayout").classList.contains("is-details-collapsed")
             };
           }))
         });
@@ -425,6 +776,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         assert.equal(item.accessibleName, "Statut d’exploitation du document");
         assert.equal(item.hasRedundantVisibleLabel, false);
         assert.equal(item.detailsVisible, true, `${item.width}px : le panneau Informations est effectivement ouvert`);
+        assert.equal(item.viewVisible, true, `${item.width}px : la fiche Document est affichée`);
+        assert.equal(item.layoutExpanded, true, `${item.width}px : la mise en page Informations est dépliée`);
       }
       await page.setViewportSize({ width: 1280, height: 900 });
       await captureCollectionPage(page, "consultation-document-1280.png");
@@ -452,9 +805,74 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     });
 
     await t.test("REC-13 / REC-21 : hiérarchie de superposition et consultation depuis Personne", async () => {
-      const stacking = await page.evaluate(() => window.__collectionUiTest.stacking());
-      assert.ok(Number(stacking.header) > Number(stacking.contentMenu),
-        `l'en-tête utilisateur passe devant les menus de contenu : ${JSON.stringify(stacking)}`);
+      await page.setViewportSize({ width: 1280, height: 640 });
+      await page.evaluate(() => window.__collectionUiTest.openDocuments());
+      await page.waitForSelector("#documentsList [data-tile-menu-toggle]", { timeout: 5000 });
+      await page.locator("#documentsList [data-tile-menu-toggle]").first().scrollIntoViewIfNeeded();
+      await page.locator("#accountMenuBtn").click();
+      await page.waitForFunction(() => !document.getElementById("accountDropdown").hidden);
+      await page.locator("#documentsList [data-tile-menu-toggle]").first().click();
+      await page.waitForFunction(() => !document.getElementById("accountDropdown").hidden);
+      await page.evaluate(() => {
+        const dropdown = document.getElementById("accountDropdown").getBoundingClientRect();
+        const menu = document.querySelector("#documentsList [data-tile-menu-toggle]")
+          .closest(".tile-context-actions").querySelector(".tile-context-menu");
+        /* Fixture de géométrie : on déplace le vrai menu de contenu pour créer
+           une intersection mesurable; DOM et niveaux z restent ceux de l’app. */
+        menu.style.left = `${Math.round(dropdown.left + 16)}px`;
+        menu.style.top = `${Math.round(dropdown.bottom - 56)}px`;
+      });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const realMenuOverlap = await page.evaluate(() => {
+        const dropdown = document.getElementById("accountDropdown");
+        const toggle = document.querySelector("#documentsList [data-tile-menu-toggle]");
+        const menu = toggle.closest(".tile-context-actions").querySelector(".tile-context-menu");
+        const menuRect = dropdown.getBoundingClientRect();
+        const actionRect = menu.getBoundingClientRect();
+        const overlapLeft = Math.max(menuRect.left, actionRect.left);
+        const overlapRight = Math.min(menuRect.right, actionRect.right);
+        const overlapTop = Math.max(menuRect.top, actionRect.top);
+        const overlapBottom = Math.min(menuRect.bottom, actionRect.bottom);
+        const x = (overlapLeft + overlapRight) / 2;
+        const y = (overlapTop + overlapBottom) / 2;
+        const hit = document.elementFromPoint(x, y);
+        const overlapWidth = Math.max(0, overlapRight - overlapLeft);
+        const overlapHeight = Math.max(0, overlapBottom - overlapTop);
+        return {
+          dropdownVisible: !dropdown.hidden && menuRect.width > 0 && menuRect.height > 0,
+          documentActionsVisible: !menu.hidden && actionRect.width > 0 && actionRect.height > 0,
+          overlapArea: Math.round(overlapWidth * overlapHeight),
+          dropdownRect: { top: Math.round(menuRect.top), right: Math.round(menuRect.right), bottom: Math.round(menuRect.bottom), left: Math.round(menuRect.left) },
+          actionRect: { top: Math.round(actionRect.top), right: Math.round(actionRect.right), bottom: Math.round(actionRect.bottom), left: Math.round(actionRect.left) },
+          scroll: { windowY: Math.round(window.scrollY), height: document.documentElement.scrollHeight, clientHeight: document.documentElement.clientHeight },
+          hitAccountDropdown: Boolean(hit && (hit === dropdown || dropdown.contains(hit))),
+          hitText: hit?.textContent.trim() || "",
+          headerLayer: getComputedStyle(document.getElementById("topbar")).zIndex,
+          contentMenuLayer: getComputedStyle(menu).zIndex,
+          toggleRect: (() => {
+            const rect = toggle.getBoundingClientRect();
+            return { top: Math.round(rect.top), right: Math.round(rect.right), bottom: Math.round(rect.bottom), left: Math.round(rect.left) };
+          })(),
+          menuDisplay: getComputedStyle(menu).display,
+          menuVisibility: getComputedStyle(menu).visibility,
+          menuItemCount: menu.querySelectorAll("[role=menuitem]").length
+        };
+      });
+      assert.ok(realMenuOverlap.dropdownVisible && realMenuOverlap.documentActionsVisible && realMenuOverlap.overlapArea > 0,
+        `les deux menus réels se chevauchent dans la fixture contrôlée : ${JSON.stringify(realMenuOverlap)}`);
+      assert.equal(realMenuOverlap.hitAccountDropdown, true,
+        `l’élément au premier plan appartient au menu utilisateur : ${JSON.stringify(realMenuOverlap)}`);
+      assert.ok(Number(realMenuOverlap.headerLayer) > Number(realMenuOverlap.contentMenuLayer),
+        `la barre de compte dépasse le menu réel des actions documentaires : ${JSON.stringify(realMenuOverlap)}`);
+      await captureCollectionPage(page, "R02-menu-utilisateur-devant-actions-documentaires-1280x640.png");
+      await page.evaluate(() => window.__collectionUiTest.removeMenuFixtures());
+      await page.locator("#dataBtn").click();
+      await page.waitForFunction(() => document.getElementById("dataDialog").open);
+      await page.locator('#dataDialog [data-close="dataDialog"]').click();
+      await page.waitForFunction(() => !document.getElementById("dataDialog").open);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.reopenDocument());
+      await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
       const personInfo = await page.evaluate(() => window.__collectionUiTest.personDocumentaryMarkup());
       assert.ok(personInfo.rowCount > 0, `les informations documentaires sont exposées dans la section Recherches : ${personInfo.markup}`);
       assert.equal(personInfo.documentLink, true, "le document d’origine reste consultable depuis la personne");
@@ -478,7 +896,50 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       throw new Error(`modale non ouverte après clic : ${JSON.stringify(debug)} ; erreurs page : ${JSON.stringify(errors)}`);
     }
     await page.evaluate(() => window.__collectionUiTest.settle());
+    await waitForCollectionVisualState(page);
     await captureCollectionPage(page, "etape-documents-1280.png");
+    const initialStyles = await page.evaluate(() => window.__collectionUiTest.visualStyles());
+    assert.equal(initialStyles.dialogBackground, initialStyles.surfaceSoftToken,
+      `le fond général ivoire reprend la surface douce du Design System : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.dialogBorderColor, initialStyles.borderToken,
+      `la bordure de modale reprend le token existant : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.bodyBackground, initialStyles.surfaceSoftToken,
+      `le corps conserve le fond général ivoire : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.functionalBlockBackground, initialStyles.surfaceMutedToken,
+      `le titre est inclus dans un véritable bloc beige englobant : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.functionalBlockBorder, initialStyles.borderToken,
+      `le bloc fonctionnel reprend une bordure du Design System : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.innerPanelBackground, initialStyles.surfaceToken,
+      `la surface intérieure est distincte et plus claire que le bloc : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.controlBackground, initialStyles.surfaceRaisedToken,
+      `les contrôles forment le quatrième niveau de surface : ${JSON.stringify(initialStyles)}`);
+    assert.equal(new Set([
+      initialStyles.dialogBackground, initialStyles.functionalBlockBackground,
+      initialStyles.innerPanelBackground, initialStyles.controlBackground
+    ]).size, 4, `les quatre niveaux calculés sont réellement distincts : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.activeStepBackground, initialStyles.brandSoftToken,
+      `l’étape active reprend la teinte de marque douce : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.dialogWidth < 1280 && initialStyles.dialogHeight < 900, true,
+      `la modale s’ajuste au contenu et au viewport desktop : ${JSON.stringify(initialStyles)}`);
+    await captureCollectionAt(page, 1024, 768, "D01-documents-1024x768.png");
+    await captureCollectionAt(page, 1440, 900, "D02-documents-1440x900.png");
+    await captureCollectionAt(page, 320, 568, "M01-documents-320x568.png");
+    await captureCollectionAt(page, 375, 812, "M02-documents-375x812.png");
+    await page.locator("#journeyDocumentSearch").fill("Registre municipal");
+    await page.waitForSelector('[data-journey-document-pick="collect-doc-long-fixture"]', { timeout: 5000 });
+    await captureCollectionAt(page, 1440, 1000, "R02-documents-titres-longs-1440x1000.png",
+      '[data-journey-document-pick="collect-doc-long-fixture"]');
+    const longDocumentRow = await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const copy = button.querySelector(".attestation-association-copy");
+      return {
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        overflow: Math.max(button.scrollWidth - button.clientWidth, copy?.scrollWidth - copy?.clientWidth || 0)
+      };
+    });
+    assert.ok(longDocumentRow.width > 0 && longDocumentRow.height >= 44 && longDocumentRow.overflow <= 0,
+      `le titre long et ses métadonnées restent dans la ligne documentaire : ${JSON.stringify(longDocumentRow)}`);
 
     await t.test("la modale commune s’ouvre depuis le document avec suggestions repliées et type libre", async () => {
       const result = await page.evaluate(() => window.__collectionUiTest.modal());
@@ -497,15 +958,117 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(result.selectedDocumentCount, 1, "document ouvert prérempli comme origine");
       assert.ok(result.emptyListMessage.includes("Aucun élément préparé"));
       /* G02 : dépliage à la demande, les suggestions apparaissent. */
-      await page.locator('[data-collection-step="informations"]').click();
-      await captureCollectionPage(page, "informations-neutre-1280.png");
-      await page.evaluate(() => window.__collectionUiTest.startRecording());
-      await captureCollectionPage(page, "action-relever-1280.png");
+       await page.locator('[data-collection-step="informations"]').click();
+       await captureCollectionPage(page, "informations-neutre-1280.png");
+       await captureCollectionAt(page, 1440, 900, "D03-informations-neutres-1440x900.png");
+       await captureCollectionAt(page, 390, 844, "M03-informations-neutres-390x844.png");
+       const initialActionStyles = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+       assert.equal(initialActionStyles.length, 2);
+       assert.ok(initialActionStyles.every(item => item.pressed === "false"
+         && item.background === item.surfaceToken
+         && item.color === item.brandToken
+         && item.border === item.borderDefaultToken
+         && item.icon === "#icon-plus"
+         && item.iconWidth > 0
+         && item.contrast >= 4.5),
+       `les deux boutons commencent neutres, bordés avec les tokens et lisibles : ${JSON.stringify(initialActionStyles)}`);
+       assert.equal(new Set(initialActionStyles.map(item => `${item.width}x${item.height}`)).size, 1,
+         `les deux actions neutres partagent les mêmes dimensions : ${JSON.stringify(initialActionStyles)}`);
+       assert.ok(initialActionStyles.every(item => item.alignItems === "center" && item.longVisible && !item.shortVisible));
+       assert.equal(initialActionStyles.find(item => item.action === "justify")?.longLabel, "Justifier une information existante");
+       assert.equal(initialActionStyles.find(item => item.action === "record")?.longLabel, "Relever une information du document");
+       for (const width of [320, 375, 390]) {
+         await page.setViewportSize({ width, height: 812 });
+         await page.evaluate(() => window.__collectionUiTest.settle());
+         const neutralMobile = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+         assert.ok(neutralMobile.every(item => item.pressed === "false"
+           && item.background === item.surfaceToken
+           && item.color === item.brandToken
+           && item.border === item.borderDefaultToken
+           && item.width >= 44
+           && item.height >= 44
+           && item.contrast >= 4.5
+           && item.shortVisible
+           && !item.longVisible),
+         `${width}px : état neutre compact lisible, bordé et utilisable (${JSON.stringify(neutralMobile)})`);
+       }
+       await page.setViewportSize({ width: 1280, height: 900 });
+       await page.evaluate(() => window.__collectionUiTest.settle());
+       await page.evaluate(() => window.__collectionUiTest.startJustifying());
+       const desktopJustify = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+       const selectedJustify = desktopJustify.find(item => item.action === "justify");
+       const neutralRecord = desktopJustify.find(item => item.action === "record");
+       assert.equal(selectedJustify?.pressed, "true");
+       assert.equal(selectedJustify?.background, selectedJustify?.brandSoftToken);
+       assert.equal(selectedJustify?.color, selectedJustify?.brandToken);
+       assert.equal(selectedJustify?.border, selectedJustify?.brandToken);
+       assert.ok(selectedJustify?.contrast >= 4.5, `Justifier conserve un contraste accessible : ${JSON.stringify(selectedJustify)}`);
+       assert.equal(neutralRecord?.pressed, "false");
+       assert.equal(neutralRecord?.background, neutralRecord?.surfaceToken);
+       assert.equal(neutralRecord?.color, neutralRecord?.brandToken);
+       assert.equal(new Set(desktopJustify.map(item => `${item.width}x${item.height}`)).size, 1);
+       await page.evaluate(() => window.__collectionUiTest.focusAction("justify"));
+       const focusStyle = (await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles()))
+         .find(item => item.action === "justify");
+       assert.equal(focusStyle?.focusOutlineStyle, "solid", `le focus clavier reste visible : ${JSON.stringify(focusStyle)}`);
+       assert.equal(focusStyle?.focusOutlineWidth, "3px");
+       assert.equal(focusStyle?.focusOutlineColor, focusStyle?.focusToken);
+       await page.evaluate(() => window.__collectionUiTest.blurFocusedControl());
+       await captureCollectionAt(page, 1440, 900, "REC24-justifier-desktop-1440x900.png");
+       for (const width of [320, 375, 390]) {
+         await page.setViewportSize({ width, height: 812 });
+         await page.evaluate(() => window.__collectionUiTest.settle());
+         await page.evaluate(() => window.__collectionUiTest.startJustifying());
+         const compactJustify = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+         const selectedCompactJustify = compactJustify.find(item => item.action === "justify");
+         const neutralCompactRecord = compactJustify.find(item => item.action === "record");
+         assert.equal(selectedCompactJustify?.pressed, "true");
+         assert.equal(selectedCompactJustify?.background, selectedCompactJustify?.brandSoftToken);
+         assert.equal(selectedCompactJustify?.color, selectedCompactJustify?.brandToken);
+         assert.equal(selectedCompactJustify?.border, selectedCompactJustify?.brandToken);
+         assert.ok(selectedCompactJustify?.contrast >= 4.5);
+         assert.equal(neutralCompactRecord?.pressed, "false");
+         assert.ok(compactJustify.every(item => item.width >= 44 && item.height >= 44
+           && item.shortVisible && !item.longVisible));
+
+         await page.evaluate(() => window.__collectionUiTest.startRecording());
+         const compactRecord = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+         const selectedRecord = compactRecord.find(item => item.action === "record");
+         const neutralCompactJustify = compactRecord.find(item => item.action === "justify");
+         assert.equal(selectedRecord?.pressed, "true");
+         assert.equal(selectedRecord?.background, selectedRecord?.brandSoftToken);
+         assert.equal(selectedRecord?.color, selectedRecord?.brandToken);
+         assert.equal(selectedRecord?.border, selectedRecord?.brandToken);
+         assert.ok(selectedRecord?.contrast >= 4.5, `${width}px : Relever conserve un contraste accessible`);
+         assert.equal(neutralCompactJustify?.pressed, "false");
+         assert.equal(neutralCompactJustify?.background, neutralCompactJustify?.surfaceToken);
+         assert.equal(neutralCompactJustify?.color, neutralCompactJustify?.brandToken);
+         assert.equal(new Set(compactRecord.map(item => `${item.width}x${item.height}`)).size, 1,
+           `${width}px : les boutons gardent une largeur et une hauteur communes`);
+         assert.ok(compactRecord.every(item => item.width >= 44 && item.height >= 44
+           && item.shortVisible && !item.longVisible),
+         `${width}px : dimensions tactiles et libellés courts (${JSON.stringify(compactRecord)})`);
+         if (width === 375) await captureCollectionAt(page, width, 812, "REC24-relever-mobile-375x812.png");
+       }
+       assert.equal((await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles()))
+         .find(item => item.action === "record")?.shortLabel, "Relever");
+       assert.equal((await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles()))
+         .find(item => item.action === "justify")?.shortLabel, "Justifier");
+       await page.setViewportSize({ width: 1280, height: 900 });
+       await page.evaluate(() => window.__collectionUiTest.settle());
+       await page.evaluate(() => window.__collectionUiTest.startRecording());
+       await captureCollectionPage(page, "action-relever-1280.png");
+       await captureCollectionAt(page, 320, 568, "M04-relever-320x568.png");
+       await captureCollectionAt(page, 768, 1024, "T01-portrait-768x1024.png");
+       await captureCollectionAt(page, 1024, 768, "T02-paysage-1024x768.png");
+       await captureCollectionAt(page, 768, 1024, "R02-tablette-portrait-768x1024.png");
+       await captureCollectionAt(page, 1024, 768, "R02-tablette-paysage-1024x768.png");
       await page.evaluate(() => window.__collectionUiTest.expandSuggestions());
       const expanded = await page.evaluate(() => window.__collectionUiTest.modal());
       assert.equal(expanded.suggestionsOpen, true, "suggestions dépliables");
       assert.ok(expanded.suggestions.includes("Taille"), "suggestions du modèle militaire dépliées");
       assert.ok(expanded.suggestions.includes("Couleur des yeux"));
+      await captureCollectionAt(page, 1440, 900, "D04-suggestions-1440x900.png");
       await page.evaluate(() => window.__collectionUiTest.pickSuggestion("eye-color"));
       const contextual = await page.evaluate(() => window.__collectionUiTest.modal());
       assert.equal(contextual.kindHidden, true, "le type déjà fixé par la suggestion n’est pas redemandé");
@@ -513,10 +1076,16 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.match(contextual.subjectPrompt, /À qui correspond cette description/);
       assert.ok(contextual.contextSubjectRows.some(row => row.label === "Carlo Rossi" && !row.selected),
         "la personne de contexte est proposée dans la liste principale, sans présélection ni ajout automatique");
+      assert.ok(contextual.contextSubjectRows.some(row => row.label === "Carlo Rossi" && /1890/.test(row.detail)),
+        "la ligne principale conserve l’année de naissance historique sans fabriquer une date complète");
       assert.deepEqual(contextual.suggestedSubjects, [], "aucun bouton contextuel redondant hors sélecteur");
       const notification = await page.evaluate(() => window.__collectionUiTest.toastInDialog());
-      assert.deepEqual(notification, { parentIsDialog: true, type: "warning", hitToast: true, visible: true },
-        "une notification reste visible et atteignable au-dessus de la modale native");
+      assert.equal(notification.parentIsDialog, true, "la notification reste dans la fenêtre native");
+      assert.equal(notification.type, "warning");
+      assert.equal(notification.hitToast && notification.visible, true, "la notification est visible et atteignable");
+      assert.ok(notification.clearsFooter && notification.footerGap >= 0,
+        `la notification ne recouvre pas les actions fixes : ${JSON.stringify(notification)}`);
+      await captureCollectionPage(page, "D07-notification-modale-1440x900.png");
 
       await page.locator("#collectedComposerValue").fill("noisette");
       await page.evaluate(() => window.__collectionUiTest.startJustifying());
@@ -526,18 +1095,42 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(justifying.justifyHidden, false, "le formulaire de justification apparaît après le choix de l’action");
       assert.equal(justifying.recordHidden, true, "les champs du relevé sont masqués pendant la justification");
       assert.equal(justifying.relation, "mentions", "aucune confirmation n’est présélectionnée");
-      await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
-      await page.evaluate(() => window.__collectionUiTest.startRecording());
+        await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
+        await page.locator("#journeySubjectResults [data-journey-subject-pick]").first().click();
+        await page.locator("#journeyAssociationSubjectSearch").focus();
+        await page.waitForSelector("#journeySubjectResults [data-journey-subject-pick]", { timeout: 3000 });
+        const justificationPeople = await page.evaluate(() => window.__collectionUiTest.personPickerRows());
+        assert.ok(justificationPeople.some(row => row.label === "Carlo Rossi" && row.selected && row.icon === "#icon-check"),
+         `le sujet retenu montre une coche verte : ${JSON.stringify(justificationPeople)}`);
+        assert.ok(justificationPeople.some(row => row.label === "Maria Bianchi" && !row.selected && row.icon === "#icon-plus"),
+          `une personne non retenue garde le + : ${JSON.stringify(justificationPeople)}`);
+        await captureCollectionAt(page, 1440, 1000, "R02-justifier-selecteur-personnes-1440x1000.png",
+          "#journeySubjectResults [data-journey-subject-pick][aria-pressed='true']");
+        await captureCollectionAt(page, 375, 812, "R02-justifier-mobile-375x812.png",
+          "#journeySubjectResults [data-journey-subject-pick][aria-pressed='true']");
+        await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
+        await page.evaluate(() => window.__collectionUiTest.startRecording());
       const recording = await page.evaluate(() => window.__collectionUiTest.actionState());
       assert.equal(recording.recordPressed, "true");
-      assert.equal(recording.justifyHidden, true, "la justification inachevée est masquée, pas détruite");
-      assert.equal(recording.recordHidden, false);
-      assert.equal(recording.saveDisabled, true, "l’enregistrement définitif reste réservé au récapitulatif");
-      assert.equal(await page.locator("#collectedComposerValue").inputValue(), "noisette",
-        "la saisie du relevé survit au changement d’action");
-      await page.evaluate(() => window.__collectionUiTest.startJustifying());
-      assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Carlo",
-        "la saisie de la justification survit également au changement d’action");
+        assert.equal(recording.justifyHidden, true, "la justification inachevée est masquée, pas détruite");
+        assert.equal(recording.recordHidden, false);
+        assert.equal(recording.saveDisabled, true, "l’enregistrement définitif reste réservé au récapitulatif");
+        assert.equal(await page.locator("#collectedComposerValue").inputValue(), "noisette",
+          "la saisie du relevé survit au changement d’action");
+        const hiddenJustification = await page.evaluate(() => window.__collectionUiTest.justificationContext());
+        assert.equal(hiddenJustification.selectedSubjectLabel, "Carlo Rossi",
+          "le sujet sélectionné reste dans le brouillon pendant que Relever est affiché");
+        await page.evaluate(() => window.__collectionUiTest.startJustifying());
+        assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Carlo",
+          "la saisie de recherche de la justification survit au changement d’action");
+        const restoredJustification = await page.evaluate(() => window.__collectionUiTest.justificationContext());
+        assert.equal(restoredJustification.selectedSubjectLabel, "Carlo Rossi",
+          "la personne concernée reste sélectionnée après le retour à Justifier");
+        const restoredPeople = await page.evaluate(() => window.__collectionUiTest.personPickerRows());
+        assert.ok(restoredPeople.some(row => row.label === "Carlo Rossi" && row.selected && row.icon === "#icon-check"),
+          `la coche de sélection réapparaît après la bascule Justifier/Relever : ${JSON.stringify(restoredPeople)}`);
+        await captureCollectionAt(page, 1440, 1000, "R02-justifier-selection-conservee-apres-bascule-1440x1000.png",
+          "#journeySubjectResults [data-journey-subject-pick][aria-pressed='true']");
       await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
       await page.evaluate(() => window.__collectionUiTest.startRecording());
     });
@@ -553,6 +1146,19 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.modal().selectedSubjects), ["Carlo Rossi"],
         "la personne sélectionnée est identifiée dans le formulaire");
       await captureCollectionPage(page, "selecteur-personne-1280.png");
+      await captureCollectionAt(page, 1440, 900, "D05-selecteur-personne-1440x900.png");
+      await captureCollectionAt(page, 375, 812, "M05-selecteur-personne-375x812.png",
+        "[data-collected-subject-pick].is-selected");
+      await page.locator("[data-collected-subject-search]").fill("a");
+      const recordingPeople = await page.evaluate(() => window.__collectionUiTest.personPickerRows());
+      assert.ok(recordingPeople.some(row => row.label === "Carlo Rossi" && row.selected && row.icon === "#icon-check"),
+        `Relever conserve une coche pour la personne sélectionnée : ${JSON.stringify(recordingPeople)}`);
+      assert.ok(recordingPeople.some(row => row.label === "Maria Bianchi" && !row.selected && row.icon === "#icon-plus"),
+        `Relever propose un + pour la personne non sélectionnée : ${JSON.stringify(recordingPeople)}`);
+      await captureCollectionAt(page, 1440, 1000, "R02-relever-selecteur-personnes-1440x1000.png",
+        "[data-collected-subject-results] [data-collected-subject-pick].is-selected");
+      await captureCollectionAt(page, 375, 812, "R02-relever-mobile-375x812.png",
+        "[data-collected-subject-results] [data-collected-subject-pick].is-selected");
       await page.locator("[data-collected-field='freeLabel']").fill("Forme du visage");
       await page.locator("[data-collected-field='literalValue']").fill("Ovale");
       await captureCollectionPage(page, "cta-ajouter-information-1280.png");
@@ -564,12 +1170,122 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const prepared = result.items.find(item => item.includes("Forme du visage"));
       assert.ok(prepared, `l’information apparaît dans la liste commune (toast : ${toastText} ; erreurs : ${JSON.stringify(errors)})`);
       assert.ok(prepared.includes("Ovale"));
-      assert.ok(prepared.includes("Prête"), "validation immédiate affichée");
+      assert.equal(prepared.includes("Prête"), false, "le badge « Prête » redondant n’est pas affiché");
       assert.ok(prepared.includes("Dossier militaire fictif de Carlo Rossi"), "provenance documentaire individuelle");
       assert.ok(prepared.includes("Carlo Rossi"), "la personne associée est visible sur la fiche de collecte");
+      await page.evaluate(() => window.__collectionUiTest.pickKind("administrative-reference"));
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      await page.locator("[data-collected-subject-search]").fill("Maria");
+      await page.locator("[data-collected-subject-results] [data-collected-subject-pick]").first().click();
+      await page.locator("#collectedComposerValue").fill("Référence cadastrale du registre communal, transcription conservée dans la série historique des habitants de San Giorgio del Bosco");
+      await page.locator(".collected-precisions > summary").click();
+      await page.locator("[data-collected-field='comments']").fill("Lecture recoupée avec le registre communal, le folio suivant et la liste nominative conservée par la mairie ; le classement original a été respecté.");
+      await page.locator("[data-collection-next]").click();
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const cards = await page.evaluate(() => window.__collectionUiTest.modal().items);
+      assert.equal(cards.length, 2, `deux cartes sont préparées : ${JSON.stringify(cards)}`);
+      assert.ok(cards[1].includes("Maria Bianchi") && cards[1].includes("Référence cadastrale du registre communal"),
+        `la carte longue distingue valeur, personne et provenance : ${cards[1]}`);
+      assert.equal(cards.some(card => card.includes("Prête")), false,
+        "aucune des cartes ne répète le badge redondant « Prête »");
+      const cardLayout = await page.evaluate(() => window.__collectionUiTest.cardLayout());
+      assert.equal(cardLayout.length, 2);
+      assert.ok(cardLayout.every(card => card.height > 0
+        && card.headBottom <= card.metaTop
+        && (!card.detailTop || card.metaBottom <= card.detailTop)
+        && card.actionsLeft >= card.contentRight),
+        `les actions restent alignées à droite sans chevaucher le contenu : ${JSON.stringify(cardLayout)}`);
+      await page.locator('[data-collection-step="informations"]').click();
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      await captureCollectionAt(page, 1440, 1200, "R02-deux-cartes-informations-1440x1200.png",
+        "#collectionInformations [data-collected-item]:last-of-type");
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
+      await page.evaluate(() => window.__collectionUiTest.changeSourceDocumentType("Document fictif sans modèle"));
+      const noSuggestions = await page.evaluate(() => ({
+        hasBlock: Boolean(document.querySelector("[data-collected-suggestions]")),
+        step: document.querySelector("[data-collection-step].active")?.dataset.collectionStep || "",
+        panelVisible: !document.querySelector('[data-collection-action-panel="record"]').hidden
+      }));
+      assert.equal(noSuggestions.hasBlock, false, "le bloc Suggestions est absent, pas simplement vide");
+      assert.equal(noSuggestions.step, "informations");
+      assert.equal(noSuggestions.panelVisible, true);
+      await captureCollectionAt(page, 1440, 1000, "R02-relever-sans-suggestion-1440x1000.png");
+      await page.evaluate(() => window.__collectionUiTest.changeSourceDocumentType("Registre matricule"));
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      await page.locator("[data-collection-discard]").click();
+      await page.evaluate(() => window.__collectionUiTest.settle());
       const draft = await page.evaluate(() => window.__collectionUiTest.draftPayload());
       assert.ok(draft, "brouillon persisté localement");
       assert.ok(draft.includes("Forme du visage"));
+      await page.evaluate(() => window.__collectionUiTest.showSummary());
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const summaryStyles = await page.evaluate(() => window.__collectionUiTest.summaryVisualStyles());
+      assert.equal(summaryStyles.count, 3,
+        `le récapitulatif contient les trois blocs fonctionnels requis : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.blockBackground, initialStyles.surfaceMutedToken,
+        `le bloc Documents est beige : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.preparedBlockBackground, initialStyles.surfaceMutedToken,
+        `le bloc Informations préparées est beige : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.commentBlockBackground, initialStyles.surfaceMutedToken,
+        `le commentaire général appartient à son propre bloc beige : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.itemDisplay, "grid",
+        `les éléments préparés utilisent leur disposition compacte : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.itemBorderColor, initialStyles.borderToken,
+        `les cartes du récapitulatif réutilisent le token de bordure : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.itemBackground, initialStyles.surfaceToken,
+        `les cartes intérieures sont plus claires que les blocs : ${JSON.stringify(summaryStyles)}`);
+      await captureCollectionAt(page, 1440, 1200, "R02-recapitulatif-complet-1440x1200.png");
+      await captureCollectionAt(page, 375, 812, "R02-recapitulatif-mobile-375x812.png");
+      const navigation = [];
+      for (const width of [320, 375, 390]) {
+        await page.setViewportSize({ width, height: 812 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        for (const step of ["documents", "informations", "summary"]) {
+          await page.locator(`[data-collection-step="${step}"]`).click();
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          const state = await page.evaluate(() => {
+            const nav = document.querySelector(".collected-step-nav");
+            const tabs = [...nav.querySelectorAll("[data-collection-step]")];
+            return {
+              labels: tabs.map(tab => tab.textContent.trim()),
+              active: nav.querySelector(".active")?.dataset.collectionStep || "",
+              current: nav.querySelector('[aria-current="step"]')?.dataset.collectionStep || "",
+              overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              rects: tabs.map(tab => {
+                const rect = tab.getBoundingClientRect();
+                return { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width), visible: rect.width > 0 };
+              }),
+              navRight: Math.round(nav.getBoundingClientRect().right)
+            };
+          });
+          navigation.push({ width, step, ...state });
+          assert.deepEqual(state.labels, ["Documents", "Informations", "Récapitulatif"]);
+          assert.equal(state.active, step, `${width}px : l’étape ${step} est active`);
+          assert.equal(state.current, step, `${width}px : aria-current suit l’étape active`);
+          assert.equal(state.overflow, 0, `${width}px : navigation sans débordement (${JSON.stringify(state)})`);
+          assert.ok(state.rects.every(rect => rect.visible && rect.width >= 44 && rect.right <= state.navRight),
+            `${width}px : les trois colonnes restent entièrement visibles (${JSON.stringify(state)})`);
+          if (step === "informations") {
+            const cards = await page.evaluate(() => window.__collectionUiTest.cardLayout());
+            assert.equal(cards.length, 2, `${width}px : les deux cartes restent rendues`);
+            assert.ok(cards.every(card => card.headBottom <= card.metaTop
+              && (!card.detailTop || card.metaBottom <= card.detailTop)
+              && (width > 600 ? card.actionsLeft >= card.contentRight : card.actionsTop >= card.contentBottom - 1)
+              && card.actionsRight <= card.right
+              && card.overflow <= 0),
+              `${width}px : contenu et actions restent distincts dans les cartes (${JSON.stringify(cards)})`);
+          }
+        }
+        await page.locator('[data-collection-step="informations"]').click();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        await captureCollectionAt(page, width, 812, `R02-navigation-mobile-${width}x812.png`,
+          "#collectionInformations [data-collected-item]:last-child");
+      }
+      await page.setViewportSize({ width: 1440, height: 1200 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      assert.equal((await page.evaluate(() => window.__collectionUiTest.modal().items)).length, 2,
+        `les changements d’étape et de viewport ne perdent pas les deux saisies : ${JSON.stringify(navigation)}`);
+      await page.locator('[data-collection-step="informations"]').click();
     });
 
     await t.test("REC-16 : une année documentaire reste structurée, sans fabriquer une date complète", async () => {
@@ -656,6 +1372,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const beforeSummary = await page.evaluate(() => window.__collectionUiTest.collectionState());
       const summaryState = await page.evaluate(() => window.__collectionUiTest.showSummary());
       assert.equal(summaryState.active, "summary", `l’étape Récapitulatif est atteinte : ${JSON.stringify({ summaryState, beforeSummary })}`);
+      await page.evaluate(() => window.__collectionUiTest.settle());
       await captureCollectionPage(page, "recapitulatif-1280.png");
       await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
       await page.waitForFunction(() => {
@@ -701,10 +1418,11 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
             };
           }))
         });
-        if (process.env.LOT01_CAPTURE_DIR && [375, 768, 1280].includes(width)) {
+        const captureDir = process.env.LOT01_R02_CAPTURE_DIR || process.env.LOT01_CAPTURE_DIR;
+        if (captureDir && [375, 768, 1280].includes(width) && !process.env.LOT01_R02_CAPTURE_DIR) {
           await page.screenshot({
-            path: join(process.env.LOT01_CAPTURE_DIR, `collecte-${width}px.png`),
-            fullPage: true
+            path: join(captureDir, `collecte-${width}px.png`),
+            fullPage: false
           });
         }
       }
