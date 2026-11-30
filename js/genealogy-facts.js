@@ -8,7 +8,7 @@
 import { GENEALOGY_DATE_TYPES, normalizeGenealogyDate } from "./genealogy-date.js";
 
 export const FACT_TYPES = Object.freeze(["profession"]);
-export const FACT_STATES = Object.freeze(["active"]);
+export const FACT_STATES = Object.freeze(["active", "retracted"]);
 export const FACT_SUBJECT_KINDS = Object.freeze(["person"]);
 export const FACT_SCHEMA_VERSION = 1;
 export const LEGACY_PROFESSION_FIELD = "professions";
@@ -345,13 +345,38 @@ export function mergeProfessionViews({ legacyEntries = [], facts = [], factLinks
   const duplicateFactIds = [];
 
   for (const fact of facts) {
-    if (fact?.factType !== "profession" || fact.state === "retracted") continue;
+    if (fact?.factType !== "profession") continue;
     if (seenFactIds.has(fact.id)) {
       duplicateFactIds.push(fact.id);
       continue;
     }
     seenFactIds.add(fact.id);
     const origin = fact.legacyOrigin || null;
+    if (fact.state === "retracted") {
+      if (origin) {
+        const linkValue = links?.[fact.id];
+        const linkMatches = !links || linkValue === professionFactEntryKey(origin);
+        const located = linkMatches
+          ? locateLegacyProfession(legacyEntries, { entryIndex: origin.entryIndex, entryId: origin.entryId })
+          : { state: "missing" };
+        if (located.state === "found" && professionEntryFingerprint(located.entry) === origin.entryFingerprint) {
+          claimedIndexes.add(located.index);
+          convertedLegacy.push({ factId: fact.id, entryIndex: located.index, entryId: origin.entryId });
+        } else if (located.state === "found") {
+          divergences.push({
+            factId: fact.id, entryIndex: located.index, reason: "legacy-entry-changed",
+            message: "L'entrée historique liée a changé après le retrait du fait autonome."
+          });
+        } else {
+          divergences.push({
+            factId: fact.id, entryIndex: origin.entryIndex,
+            reason: linkMatches ? "legacy-entry-missing" : "link-mismatch",
+            message: "La correspondance historique du fait retiré n'est plus résolvable."
+          });
+        }
+      }
+      continue;
+    }
     let matchedIndex = null;
     let linkProblem = null;
     if (links && typeof fact.id === "string") {

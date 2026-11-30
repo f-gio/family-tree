@@ -7,7 +7,7 @@ export const GENEALOGY_EVENT_TYPES = Object.freeze([
   "proposal.created", "proposal.updated", "proposal.submitted", "proposal.cancelled", "proposal.accepted", "proposal.rejected",
   "source.created", "source.revised", "transcription.revised", "proof.created", "proof.revised",
   "assertion.created", "assertion.revised",
-  "fact.created", "fact.revised",
+  "fact.created", "fact.revised", "fact.retracted",
   "proof.suspended", "proof.reassessed", "conclusion.created", "conclusion.revised",
   "proof.reexamination.required", "conclusion.reexamination.required"
 ]);

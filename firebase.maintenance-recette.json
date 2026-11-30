@@ -1,0 +1,28 @@
+{
+  "hosting": {
+    "site": "la-nostra-storia-recette",
+    "public": "dist-maintenance-recette",
+    "ignore": [
+      "firebase.maintenance-recette.json",
+      "**/.*",
+      "**/node_modules/**",
+      "**/.git/**",
+      "**/MAINTENANCE-MANIFEST.json",
+      "**/*.md",
+      "**/*.log"
+    ],
+    "headers": [
+      {
+        "source": "**",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-store, no-cache, must-revalidate, max-age=0" },
+          { "key": "X-Content-Type-Options", "value": "nosniff" },
+          { "key": "Content-Security-Policy", "value": "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" }
+        ]
+      }
+    ],
+    "rewrites": [
+      { "source": "**", "destination": "/index.html" }
+    ]
+  }
+}

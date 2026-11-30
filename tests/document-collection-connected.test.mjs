@@ -12,7 +12,7 @@ import { chromium } from "playwright";
 import { initializeApp, deleteApp } from "firebase/app";
 import { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from "firebase/auth";
 import {
-  initializeFirestore, connectFirestoreEmulator, doc, setDoc, updateDoc, getDoc, getDocs, collection, serverTimestamp
+  initializeFirestore, connectFirestoreEmulator, doc, setDoc, updateDoc, getDoc, getDocs, collection, query, where, serverTimestamp
 } from "firebase/firestore";
 import { ROOT, startStaticServer } from "./helpers.mjs";
 import { assertLocalEmulator, assertFictiveProject, EMULATOR_PROJECT_ID } from "./emulator-guard.mjs";
@@ -31,6 +31,8 @@ const PORT = config.port;
 const AUTH_PORT = 9099;
 const ADMIN_EMAIL = "admin-connected@test-fictif.fr";
 const ADMIN_PASSWORD = "admin-connected-123";
+const MEMBER_EMAIL = "member-connected@test-fictif.fr";
+const MEMBER_PASSWORD = "member-connected-123";
 
 const IMAGE_DATA_URL = "data:image/svg+xml," + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000"><rect width="800" height="1000" fill="#e8e3d5"/><text x="40" y="80" font-size="26" fill="#46627a" font-family="serif">Documento fictivo</text></svg>'
@@ -40,6 +42,7 @@ let app;
 let auth;
 let db;
 let adminUid;
+let memberUid;
 let server;
 let browser;
 
@@ -48,6 +51,10 @@ const DOC_MARIAGE = "conn-doc-mariage";
 const DOC_DECES = "conn-doc-deces";
 const PERSON_PRINCIPALE = "conn-person-carlo";
 const PERSON_DISPARUE = "conn-person-disparue";
+const PERSON_EDIT_SESSION = "conn-person-edit-session";
+const PERSON_EDIT_RELATIVE = "conn-person-edit-relative";
+const FAMILY_EDIT_SESSION = "conn-family-edit-session";
+const EVENT_EDIT_SESSION = "conn-event-edit-session";
 
 const hooks = `
 window.__conn = {
@@ -109,16 +116,112 @@ window.__conn = {
       }, 120);
     });
   },
+  waitForAuthReady() {
+    return typeof auth.authStateReady === "function" ? auth.authStateReady() : Promise.resolve();
+  },
+  isSignedIn() {
+    return Boolean(auth.currentUser);
+  },
   hasData() {
     return documents.length > 0 && people.length > 0;
+  },
+  professionRows() {
+    return {
+      raw: personLifeList(activePersonPageItem, "professions").map(entry => ({
+        id: entry.id, label: entry.label, fingerprint: sessionProfessionFingerprint(entry)
+      })),
+      views: personProfessionViews(activePersonPageItem).map(entry => ({
+        id: entry.id, label: entry.label, source: entry.source, editable: entry.editable,
+        fingerprint: sessionProfessionFingerprint(entry)
+      }))
+    };
+  },
+  convertProfession(personId, entryId) {
+    const entry = person(personId)?.professions?.find(value => value.id === entryId);
+    if (!entry) return Promise.reject(new Error("Profession de fixture introuvable."));
+    return genealogyBusinessCommand("fact.convert-profession", {
+      personId, entryId,
+      expectedFingerprint: journeyLegacyProfessionFingerprint(entry),
+      factId: "conn-fact-profession-converted",
+      revisionId: "conn-fact-profession-converted-rev-1",
+      eventId: "conn-fact-profession-converted-event",
+      reason: "Qualification connectée d’une profession convertie"
+    });
+  },
+  reviseProfessionFact(factId, expectedRevisionId) {
+    return genealogyBusinessCommand("fact.revise", {
+      id: factId,
+      expectedRevisionId,
+      revisionId: "conn-fact-profession-converted-rev-2",
+      eventId: "conn-fact-profession-converted-event-2",
+      data: {
+        schemaVersion: 1, factType: "profession", label: "Profession autonome révisée",
+        dateInfo: { type: "year", year: 1912 }, place: null, attributes: {}
+      },
+      reason: "Qualification connectée d’une révision autonome"
+    });
+  },
+  createAutonomousProfession(personId) {
+    return genealogyBusinessCommand("fact.create", {
+      id: "conn-fact-session-autonomous",
+      subjectId: personId,
+      revisionId: "conn-fact-session-autonomous-rev-1",
+      eventId: "conn-fact-session-autonomous-event-1",
+      data: {
+        schemaVersion: 1, factType: "profession", label: "Profession autonome initiale",
+        dateInfo: { type: "year", year: 1908 }, place: "Orino", attributes: { métier: "artisan" }
+      },
+      reason: "Préparation d’un fait autonome pour le parcours connecté"
+    });
+  },
+  raceAutonomousProfessionRevision(factId, expectedRevisionId) {
+    return genealogyBusinessCommand("fact.revise", {
+      id: factId, expectedRevisionId,
+      revisionId: "conn-fact-session-autonomous-race-rev",
+      eventId: "conn-fact-session-autonomous-race-event",
+      data: {
+        schemaVersion: 1, factType: "profession", label: "Révision concurrente gagnante",
+        dateInfo: { type: "year", year: 1909 }, place: "Orino", attributes: { métier: "artisan" }
+      },
+      reason: "Qualification du contrôle de concurrence"
+    });
+  },
+  openFamilyDetails(familyId) {
+    openFamilyDetails(familyId);
+    return document.getElementById("familyDetailsDialog")?.open === true;
+  },
+  documentDraftState() {
+    return {
+      pendingAssociationIds: [...(personPageEditSession?.pendingAssociationIds || [])],
+      draftAssociationIds: [...journeyDraftAssociations.keys()],
+      activeCollectionIds: [...activeDocumentCollectionStates.keys()],
+      baselineCollectionIds: [...(personPageEditSession?.collectionBaseline?.keys() || [])],
+      activeStates: [...activeDocumentCollectionStates].map(([id, state]) => [id, stablePersonSessionValue(state)]),
+      baselineStates: [...(personPageEditSession?.collectionBaseline || [])]
+        .map(([id, state]) => [id, stablePersonSessionValue(state)]),
+      documentWorkPending: personPageEditSession?.documentWorkPending,
+      hasPendingChanges: personPageEditHasPendingDocumentChanges()
+    };
+  },
+  familyDrafts() {
+    return [...(personPageEditSession?.familyDrafts || [])].map(([id, entry]) => ({
+      id, action: entry.action, draft: clonePersonSessionValue(entry.draft)
+    }));
+  },
+  factDraftState() {
+    return [...(personPageEditSession?.factDrafts || [])].map(([id, operation]) => ({
+      id, action: operation.action, expectedRevisionId: operation.expectedRevisionId,
+      revisionId: operation.revisionId
+    }));
   },
   waitForData() {
     const start = Date.now();
     return new Promise(resolve => {
       const timer = setInterval(() => {
-        if ((documents.length > 0 && people.length > 0) || Date.now() - start > 15000) {
+        const ready = loadedDocuments && loadedPeople && loadedFamilies;
+        if (ready || Date.now() - start > 15000) {
           clearInterval(timer);
-          resolve(documents.length > 0 && people.length > 0);
+          resolve(ready);
         }
       }, 150);
     });
@@ -292,6 +395,14 @@ const __realShowAuthPanel = showAuthPanel;
 showAuthPanel = panel => { if (panel === "app") __realShowAuthPanel(panel); };
 `;
 
+async function deleteEmulatorFixture(pathSegments) {
+  assertLocalEmulator(process.env);
+  assertFictiveProject(EMULATOR_PROJECT_ID);
+  const url = `http://${HOST}:${PORT}/v1/projects/${EMULATOR_PROJECT_ID}/databases/(default)/documents/${pathSegments.map(encodeURIComponent).join("/")}`;
+  const response = await fetch(url, { method: "DELETE", headers: { Authorization: "Bearer owner" } });
+  assert.equal(response.ok, true, `fixture supprimée par le banc local : HTTP ${response.status}`);
+}
+
 async function seed() {
   const adminCredential = await createUserWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
   adminUid = adminCredential.user.uid;
@@ -299,12 +410,27 @@ async function seed() {
   await setDoc(doc(db, "users", adminUid), {
     email: ADMIN_EMAIL, displayName: "Admin connecté", photo: "", role: "admin", status: "approved"
   });
+  await signOut(auth);
+  const memberCredential = await createUserWithEmailAndPassword(auth, MEMBER_EMAIL, MEMBER_PASSWORD);
+  memberUid = memberCredential.user.uid;
+  await setDoc(doc(db, "users", memberUid), {
+    email: MEMBER_EMAIL, displayName: "Membre connecté", photo: "", role: "member", status: "pending"
+  });
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await updateDoc(doc(db, "users", memberUid), { status: "approved" });
 
   await setDoc(doc(db, "people", PERSON_PRINCIPALE), {
     firstName: "Carlo", lastName: "Rossi", gender: "M", birthDate: "1890", deathDate: "1940",
     partnerIds: [], childIds: [], inTree: true, birthAttestations: [],
     deathAttestations: [],
-    professions: [{ id: "conn-prof-1", label: "Maçon", year: 1931, attestations: [] }],
+    professions: [
+      { id: "conn-prof-1", label: "Maçon", year: 1931, attestations: [] },
+      {
+        id: "conn-prof-to-convert", label: "Profession convertie fictive", year: 1912,
+        attestations: [{ id: "conn-prof-converted-att", comment: "Référence héritée", documentIds: [DOC_MILITAIRE], sourceIds: [], proofIds: [] }]
+      }
+    ],
     residences: [{ id: "conn-residence-1", place: "Orino", dateInfo: { type: "year", year: 1920 }, attestations: [] }],
     createdAt: serverTimestamp(), updatedAt: serverTimestamp()
   });
@@ -324,6 +450,42 @@ async function seed() {
     firstName: "Luigi", lastName: "Fantôme", gender: "M", birthDate: "1892", deathDate: "",
     partnerIds: [], childIds: [], inTree: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
   });
+  await setDoc(doc(db, "people", PERSON_EDIT_SESSION), {
+    firstName: "Lucia", lastName: "Fittizia", gender: "F", inTree: true,
+    birthAttestations: [], deathAttestations: [], residences: [],
+    professions: [
+      {
+        id: "conn-session-prof-stable", label: "Profession avec identifiant",
+        year: 1921, attestations: [
+          { id: "conn-session-prof-att", comment: "Justificatif historique conservé", documentIds: [DOC_MILITAIRE], sourceIds: [], proofIds: [] },
+          { id: "conn-session-prof-att-multi", comment: "Justificatif d’une session multiple", documentIds: [DOC_MILITAIRE], sourceIds: [], proofIds: [] }
+        ]
+      },
+      { id: "conn-session-prof-delete", label: "Profession stable à supprimer", year: 1918, attestations: [] },
+      { label: "Profession sans identifiant à modifier", year: 1919, attestations: [] },
+      { label: "Profession sans identifiant à supprimer", year: 1917, attestations: [] }
+    ],
+    residences: [
+      { id: "conn-session-residence-edit", place: "Résidence initiale", dateInfo: { type: "year", year: 1915 }, attestations: [] },
+      { id: "conn-session-residence-delete", place: "Résidence à supprimer", dateInfo: { type: "year", year: 1916 }, attestations: [] }
+    ],
+    lifeEvents: [{
+      id: EVENT_EDIT_SESSION, kind: "other", label: "Événement de session fictif",
+      dateInfo: { type: "year", year: 1930 }, attestations: []
+    }],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  await setDoc(doc(db, "people", PERSON_EDIT_RELATIVE), {
+    firstName: "Paolo", lastName: "Fittizio", gender: "M", inTree: true,
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  await setDoc(doc(db, "families", FAMILY_EDIT_SESSION), {
+    partnerIds: [PERSON_EDIT_SESSION, PERSON_EDIT_RELATIVE], childIds: [],
+    relationType: "unknown", unionDateInfo: { type: "unknown" },
+    unionPlace: "", endType: "none", endDateInfo: { type: "unknown" },
+    endPlace: "", parentChildLinks: [], marriageAttestations: [],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
 
   const base = { createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
   await setDoc(doc(db, "documents", DOC_MILITAIRE), {
@@ -332,7 +494,7 @@ async function seed() {
   });
   await setDoc(doc(db, "documents", DOC_MARIAGE), {
     ...base, title: "Acte de mariage fictif de Carlo Rossi", type: "Acte de mariage",
-    fileName: "mariage.jpg", mimeType: "image/jpeg", fileData: IMAGE_DATA_URL, personIds: [PERSON_PRINCIPALE]
+    fileName: "mariage.jpg", mimeType: "image/jpeg", fileData: IMAGE_DATA_URL, personIds: [PERSON_PRINCIPALE, PERSON_EDIT_SESSION]
   });
   await setDoc(doc(db, "documents", DOC_DECES), {
     ...base, title: "Acte de décès fictif de Carlo Rossi", type: "Acte de décès",
@@ -646,10 +808,24 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.evaluate(() => window.__conn.addInformation());
     await page.waitForTimeout(200);
     await page.evaluate(() => window.__conn.save());
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).docs.length, 3,
+      "la collecte préparée depuis Personne n’écrit pas avant Enregistrer final");
+    await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => {
-      const dialog = document.getElementById("personAttestationDialog");
-      return dialog.open && [...dialog.querySelectorAll("[data-collected-item]")].some(card => card.innerText.includes("Échec"));
+      const toast = document.getElementById("toastMessage")?.textContent || "";
+      return !document.getElementById("personPageEditHost").hidden
+        && toast.includes("Enregistrement partiel");
     }, undefined, { timeout: 25000 });
+    assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true,
+      "la collecte en échec peut être rouverte depuis le brouillon de la fiche");
+    await page.waitForSelector("#personAttestationDialog #collectionDocuments:not([hidden])", { timeout: 10000 });
+    assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true,
+      "le document de la collecte en échec est repris");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
+    await page.waitForFunction(() => [...document.querySelectorAll("#personAttestationDialog [data-collected-item]")]
+      .some(card => card.innerText.includes("Échec")), undefined, { timeout: 10000 });
     assert.equal((await getDocs(collection(db, "genealogyAssertions"))).docs.length, 3,
       "l’échec de référence ne produit aucune assertion partielle");
     assert.equal((await getDocs(collection(db, "people"))).docs.find(snapshot => snapshot.id === PERSON_PRINCIPALE)?.data().birthAttestations.length, 0,
@@ -662,7 +838,9 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.evaluate(() => window.__conn.addInformation());
     await page.waitForTimeout(150);
     await page.evaluate(() => window.__conn.save());
-    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 25000 });
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
     const finalHeads = (await getDocs(collection(db, "genealogyAssertions"))).docs;
     assert.equal(finalHeads.length, 4, "la nouvelle assertion est persistée sans écriture legacy refusée");
     const currentRevision = await getDocs(collection(db, "genealogyAssertionRevisions"));
@@ -700,6 +878,12 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       await page.waitForTimeout(180);
       await page.evaluate(() => window.__conn.save());
       await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 25000 });
+      if (await page.locator("#familyDetailsDialog").evaluate(dialog => dialog.open)) {
+        await page.locator('#familyDetailsDialog [data-close="familyDetailsDialog"]').first().click();
+        await page.waitForFunction(() => !document.getElementById("familyDetailsDialog").open);
+      }
+      await page.locator("#savePersonBtn").click();
+      await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
       const heads = await getDocs(collection(db, "genealogyAssertions"));
       assert.equal(heads.docs.length, expectedCount, `${label} : affirmation créée sans write legacy préalable`);
       const revisions = await getDocs(collection(db, "genealogyAssertionRevisions"));
@@ -709,6 +893,8 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       assert.equal(head?.data().documentId, documentId, `${label} : document d’origine porté par l’affirmation`);
     };
 
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     await collectFromContext({
       label: "décès",
       open: () => window.__conn.openDeathAttestation(),
@@ -716,6 +902,8 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       expectedCount: 5
     });
 
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     await page.evaluate(() => window.__conn.openMarriageAttestation("conn-family-marriage"));
     await page.waitForSelector("#familyDetailsDialog[open] #familyMarriageAttestationControl [data-journey-attestation-add]", { timeout: 10000 });
     await collectFromContext({
@@ -727,15 +915,17 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       documentId: DOC_MARIAGE,
       expectedCount: 6
     });
-    await page.locator('#familyDetailsDialog [data-close="familyDetailsDialog"]').first().click();
-    await page.waitForFunction(() => !document.getElementById("familyDetailsDialog").open);
 
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     await collectFromContext({
       label: "profession",
       open: () => window.__conn.openEntryAttestation("profession", "conn-prof-1"),
       documentId: DOC_MILITAIRE,
       expectedCount: 7
     });
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     await collectFromContext({
       label: "résidence",
       open: () => window.__conn.openEntryAttestation("residence", "conn-residence-1"),
@@ -752,8 +942,990 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     const unchangedFamily = (await getDocs(collection(db, "families"))).docs
       .find(snapshot => snapshot.id === "conn-family-marriage")?.data();
     assert.deepEqual(unchangedFamily?.marriageAttestations, [], "contexte mariage : liste legacy intacte");
+
+    const conversion = await page.evaluate(personId =>
+      window.__conn.convertProfession(personId, "conn-prof-to-convert"), PERSON_PRINCIPALE);
+    assert.equal(conversion.version, 1, "la conversion passe par la callable métier réelle");
+    const convertedPersonBefore = (await getDoc(doc(db, "people", PERSON_PRINCIPALE))).data();
+    assert.equal(convertedPersonBefore.professionFactLinks["conn-fact-profession-converted"], "conn-prof-to-convert");
+    const convertedLegacyEntry = convertedPersonBefore.professions.find(entry => entry.id === "conn-prof-to-convert");
+    const convertedAttestations = structuredClone(convertedLegacyEntry.attestations);
+    const convertedAssertionHeadsBefore = (await getDocs(collection(db, "genealogyAssertions"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() }));
+    const convertedProofHeadsBefore = (await getDocs(collection(db, "genealogyProofs"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() }));
+    const convertedHeadBefore = (await getDoc(doc(db, "genealogyFacts", "conn-fact-profession-converted"))).data();
+    const convertedRevisionBefore = (await getDoc(doc(db, "genealogyFactRevisions", "conn-fact-profession-converted-rev-1"))).data();
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), PERSON_PRINCIPALE), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-journey-edit="profession:conn-fact-profession-converted"]').click();
+    await page.fill("#journeyLabel", "Profession autonome révisée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    assert.deepEqual((await getDoc(doc(db, "genealogyFacts", "conn-fact-profession-converted"))).data(),
+      convertedHeadBefore, "la révision convertie reste temporaire jusqu’à Enregistrer la fiche");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 })
+      .catch(async error => {
+        const diagnostics = await page.evaluate(() => ({
+          toast: document.getElementById("toastMessage")?.textContent || "",
+          hostHidden: document.getElementById("personPageEditHost").hidden,
+          factDrafts: window.__conn.factDraftState(),
+          error: document.querySelector("#personForm [aria-invalid='true']")?.outerHTML || ""
+        }));
+        throw new Error(`${error.message}; échec de révision depuis la fiche : ${JSON.stringify(diagnostics)}`);
+      });
+    const revisedHead = (await getDoc(doc(db, "genealogyFacts", "conn-fact-profession-converted"))).data();
+    assert.equal(revisedHead.version, 2, "la callable métier révise réellement le fait professionnel autonome");
+    assert.equal((await getDoc(doc(db, "genealogyFactRevisions", "conn-fact-profession-converted-rev-1"))).exists(), true,
+      "la révision précédente reste conservée");
+    const revisedRevision = (await getDoc(doc(db, "genealogyFactRevisions", revisedHead.revisionId))).data();
+    assert.equal(revisedRevision.previousRevisionId, "conn-fact-profession-converted-rev-1");
+    assert.equal(revisedRevision.data.label, "Profession autonome révisée");
+    assert.deepEqual((await getDocs(collection(db, "genealogyAssertions"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() })), convertedAssertionHeadsBefore,
+    "la révision autonome n’écrase aucune affirmation documentaire indépendante");
+    assert.deepEqual((await getDocs(collection(db, "genealogyProofs"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() })), convertedProofHeadsBefore,
+    "la révision autonome ne supprime ni ne réécrit les preuves existantes");
+    const convertedHeadAfterRevision = (await getDoc(doc(db, "genealogyFacts", "conn-fact-profession-converted"))).data();
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), PERSON_PRINCIPALE), true);
+    await page.waitForFunction(() => window.__conn.waitForPersonPage());
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const convertedCard = page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"][data-journey-id="conn-fact-profession-converted"]');
+    assert.equal(await convertedCard.count(), 1, "la profession convertie n’est affichée qu’une fois");
+    assert.equal(await convertedCard.locator('[data-journey-edit]').count(), 1,
+      "la profession convertie ouvre le parcours de révision autonome, pas le formulaire legacy");
+    await convertedCard.locator('[data-journey-edit]').click();
+    assert.equal(await page.locator("#journeyLabel").inputValue(), "Profession autonome révisée");
+    await page.locator("#closePersonJourneyEntryDialogBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('#personPageDetailedJourney [data-journey-add="profession"]').click();
+    await page.fill("#journeyLabel", "Profession ajoutée après conversion");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    const convertedPersonAfter = (await getDoc(doc(db, "people", PERSON_PRINCIPALE))).data();
+    assert.deepEqual(convertedPersonAfter.professionFactLinks, convertedPersonBefore.professionFactLinks,
+      "l’enregistrement d’une profession legacy conserve les marqueurs de conversion");
+    assert.deepEqual(convertedPersonAfter.professions.find(entry => entry.id === "conn-prof-to-convert").attestations,
+      convertedAttestations, "les attestations historiques du lien converti sont conservées");
+    assert.equal((await getDoc(doc(db, "genealogyFacts", "conn-fact-profession-converted"))).data().version,
+      convertedHeadAfterRevision.version, "l’enregistrement legacy voisin ne double-écrit pas le fait autonome");
+    assert.deepEqual((await getDoc(doc(db, "genealogyFactRevisions", "conn-fact-profession-converted-rev-1"))).data(),
+      convertedRevisionBefore, "la révision autonome est conservée à l’identique");
+    assert.deepEqual((await getDoc(doc(db, "genealogyFactRevisions", revisedHead.revisionId))).data(),
+      revisedRevision, "la révision autonome courante reste inchangée");
+    assert.equal(convertedPersonAfter.professions.filter(entry => entry.id === "conn-prof-to-convert").length, 1);
+
+    const assertionCountBeforeCancel = (await getDocs(collection(db, "genealogyAssertions"))).size;
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true);
+    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true);
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.evaluate(() => window.__conn.startRecording());
+    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])");
+    assert.equal(await page.evaluate(() => window.__conn.pickKind("free-text")), true);
+    await page.evaluate(() => window.__conn.fillField("freeLabel", "Mention préparée puis annulée"));
+    await page.evaluate(() => window.__conn.fillField("literalValue", "Aucune assertion persistée"));
+    await page.evaluate(() => window.__conn.addInformation());
+    await page.evaluate(() => window.__conn.save());
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).size, assertionCountBeforeCancel,
+      "une collecte préparée depuis Personne n’écrit pas avant Enregistrer");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).size, assertionCountBeforeCancel,
+      "Annuler abandonne la nouvelle assertion préparée sans compensation");
+    assert.deepEqual((await getDoc(doc(db, "people", PERSON_PRINCIPALE))).data().birthAttestations, [],
+      "Annuler préserve les attestations legacy de la personne");
     assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur de permission inattendue");
 
+  } finally {
+    await context.close();
+  }
+});
+
+test("REC-32 : suppression annulée puis enregistrée, navigateur relié aux émulateurs Auth/Firestore/Functions", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  await signInWithEmailAndPassword(auth, MEMBER_EMAIL, MEMBER_PASSWORD);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  const functionCalls = [];
+  const functionResponses = [];
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.endsWith("/genealogyBusinessCommand")) functionCalls.push(request.url());
+  });
+  page.on("response", response => {
+    if (new URL(response.url()).pathname.endsWith("/genealogyBusinessCommand")) functionResponses.push(response.status());
+  });
+  page.on("dialog", async dialog => {
+    if (dialog.type() === "confirm") await dialog.accept();
+    else await dialog.dismiss();
+  });
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.fill("#loginEmail", MEMBER_EMAIL);
+    await page.fill("#loginPassword", MEMBER_PASSWORD);
+    await page.click("#loginBtn");
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true, "la personne fictive est chargée depuis Firestore");
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), PERSON_EDIT_SESSION), true);
+    assert.equal(await page.evaluate(() => window.__conn.waitForPersonPage()), true);
+
+    const personRef = doc(db, "people", PERSON_EDIT_SESSION);
+    const initial = (await getDoc(personRef)).data();
+    const initialProfessions = structuredClone(initial.professions);
+    const initialResidences = structuredClone(initial.residences);
+    const initialFamily = (await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data();
+    const initialAssertionCount = (await getDocs(collection(db, "genealogyAssertions"))).size;
+    assert.equal(initial.lifeEvents[0].id, EVENT_EDIT_SESSION);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator(`#personPageEditHost [data-journey-delete="event:${EVENT_EDIT_SESSION}"]`).click();
+    await page.waitForFunction(id => !document.querySelector(`#personPageEditHost [data-journey-delete="event:${id}"]`), EVENT_EDIT_SESSION);
+    const removePartner = `#personPageEditHost [data-remove-partner="${FAMILY_EDIT_SESSION}"][data-person="${PERSON_EDIT_RELATIVE}"]`;
+    await page.locator(removePartner).evaluate(button => button.click());
+    await page.waitForFunction(id => !document.querySelector(`#personPageEditHost [data-remove-partner="${id}"]`), FAMILY_EDIT_SESSION);
+    assert.equal(await page.evaluate(id => window.__conn.openFamilyDetails(id), FAMILY_EDIT_SESSION), true);
+    await page.selectOption("#familyRelationType", "civil");
+    await page.locator("#familyDetailsForm button[type='submit']").click();
+    await page.waitForFunction(() => !document.getElementById("familyDetailsDialog").open);
+    await page.fill("#lastName", "Identité préparée puis annulée");
+    await page.locator('[data-journey-edit="profession:conn-session-prof-stable"]').click();
+    await page.fill("#journeyLabel", "Profession préparée puis annulée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('#personPageDetailedJourney [data-journey-add="residence"]').click();
+    await page.fill("#journeyPlace", "Résidence préparée puis annulée");
+    await page.locator('[data-journey-save="residence"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true);
+    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true);
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.evaluate(() => window.__conn.startRecording());
+    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])");
+    await page.evaluate(() => window.__conn.pickKind("free-text"));
+    await page.evaluate(() => window.__conn.fillField("freeLabel", "Information de session annulée"));
+    await page.evaluate(() => window.__conn.fillField("literalValue", "Cette saisie ne doit pas être écrite"));
+    assert.equal(await page.evaluate(query => window.__conn.addSubject(query), "Lucia"), true);
+    await page.evaluate(() => window.__conn.addInformation());
+    await page.evaluate(() => window.__conn.save());
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, initial.lifeEvents,
+      "la suppression préparée n’a effectué aucune écriture Firestore");
+    assert.equal((await getDoc(personRef)).data().lastName, initial.lastName, "l’identité reste inchangée avant Enregistrer");
+    assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions, "la profession reste inchangée avant Enregistrer");
+    assert.deepEqual((await getDoc(personRef)).data().residences, initialResidences, "la résidence reste inchangée avant Enregistrer");
+    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).size, initialAssertionCount,
+      "l’information préparée ne crée pas d’affirmation avant Enregistrer");
+    assert.deepEqual((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data().partnerIds,
+      [PERSON_EDIT_SESSION, PERSON_EDIT_RELATIVE], "le retrait familial préparé n’a effectué aucune écriture Firestore");
+    assert.deepEqual((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data(), initialFamily,
+      "la modification détaillée du foyer reste dans le brouillon");
+    assert.equal(functionCalls.length, 0, "aucune commande Functions n’est appelée avant Enregistrer");
+
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, initial.lifeEvents,
+      "Annuler conserve exactement l’entrée persistante");
+    assert.equal((await getDoc(personRef)).data().lastName, initial.lastName, "Annuler abandonne aussi l’identité préparée");
+    assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions, "Annuler conserve la profession initiale");
+    assert.deepEqual((await getDoc(personRef)).data().residences, initialResidences, "Annuler abandonne la résidence préparée");
+    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).size, initialAssertionCount,
+      "Annuler abandonne l’affirmation préparée sans écriture compensatoire");
+    assert.deepEqual((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data().partnerIds,
+      [PERSON_EDIT_SESSION, PERSON_EDIT_RELATIVE], "Annuler conserve exactement le foyer initial");
+    assert.deepEqual((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data(), initialFamily,
+      "Annuler conserve les détails complets du foyer");
+    assert.match(await page.locator("#personPageDetailedJourney").innerText(), /Événement de session fictif/,
+      "la fiche relue après annulation réaffiche l’événement");
+
+    const documentBeforeJustificationEdit = (await getDoc(doc(db, "documents", DOC_MILITAIRE))).data();
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-journey-edit="profession:conn-session-prof-stable"]').click();
+    await page.fill("#journeyLabel", "Profession brouillon conservé pendant la sous-modale");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    const attestationEditSelector = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att"]';
+    await page.locator(attestationEditSelector).click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
+    await page.fill("#journeyAttComment", "Modification de justificatif abandonnée");
+    await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.match(await page.locator("#personPageDetailedJourney").innerText(),
+      /Profession brouillon conservé pendant la sous-modale/,
+      "Annuler la sous-modale préserve la modification de profession déjà préparée");
+    await page.locator(attestationEditSelector).click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
+    await page.fill("#journeyAttComment", "Modification de justificatif préparée");
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    const documentDraftState = await page.evaluate(() => window.__conn.documentDraftState());
+    assert.equal(documentDraftState.hasPendingChanges, false,
+      `une modification textuelle seule du justificatif n’invente pas de travail documentaire : ${JSON.stringify(documentDraftState)}`);
+    assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
+      "la modification validée dans la sous-modale reste temporaire avant Enregistrer");
+    const attestationDeleteSelector = '[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]';
+    await page.locator(attestationDeleteSelector).click();
+    await page.waitForFunction(() => !document.querySelector(
+      '[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]'));
+    assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
+      "le retrait validé dans la fiche reste temporaire avant Enregistrer");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
+      "Annuler la fiche abandonne la modification et le retrait du justificatif historique");
+    assert.deepEqual((await getDoc(doc(db, "documents", DOC_MILITAIRE))).data(), documentBeforeJustificationEdit,
+      "le document autonome et ses associations restent intacts après annulation");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator(attestationDeleteSelector).click();
+    await page.waitForFunction(() => !document.querySelector(
+      '[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]'));
+    assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
+      "le retrait du justificatif reste temporaire avant Enregistrer");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    assert.deepEqual((await getDoc(personRef)).data().professions[0].attestations,
+      [initialProfessions[0].attestations[1]],
+      "Enregistrer retire uniquement le justificatif demandé et préserve l’autre");
+    const professionsAfterAttestationRemoval = (await getDoc(personRef)).data().professions;
+    assert.deepEqual((await getDoc(doc(db, "documents", DOC_MILITAIRE))).data(), documentBeforeJustificationEdit,
+      "le retrait d’un justificatif ne supprime ni ne modifie le document autonome");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator(`#personPageEditHost [data-journey-delete="event:${EVENT_EDIT_SESSION}"]`).click();
+    await page.waitForFunction(id => !document.querySelector(`#personPageEditHost [data-journey-delete="event:${id}"]`), EVENT_EDIT_SESSION);
+    assert.equal(await page.evaluate(id => window.__conn.openFamilyDetails(id), FAMILY_EDIT_SESSION), true);
+    await page.selectOption("#familyRelationType", "civil");
+    await page.locator("#familyDetailsForm button[type='submit']").click();
+    await page.waitForFunction(() => !document.getElementById("familyDetailsDialog").open);
+    await page.locator(removePartner).evaluate(button => button.click());
+    await page.waitForFunction(id => !document.querySelector(`#personPageEditHost [data-remove-partner="${id}"]`), FAMILY_EDIT_SESSION);
+    await page.fill("#lastName", "Fittizia Modificata");
+    await page.locator('[data-journey-edit="profession:conn-session-prof-stable"]').click();
+    await page.fill("#journeyLabel", "Profession du scénario transversal");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('#personPageDetailedJourney [data-journey-add="residence"]').click();
+    await page.fill("#journeyPlace", "Résidence du scénario transversal");
+    await page.locator('[data-journey-save="residence"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    const multiSessionAttestation = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att-multi"]';
+    await page.locator(multiSessionAttestation).click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
+    await page.fill("#journeyAttComment", "Justificatif modifié dans la session multiple");
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, initial.lifeEvents,
+      "la suppression reste temporaire jusqu’au bouton final");
+    assert.deepEqual((await getDoc(personRef)).data().professions, professionsAfterAttestationRemoval,
+      "la modification du justificatif reste temporaire jusqu’à Enregistrer la session multiple");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 8000 })
+      .catch(async error => {
+        const diagnostics = await page.evaluate(() => ({
+          toast: document.getElementById("toastMessage")?.textContent || "",
+          pageOpen: !document.getElementById("personPageEditHost").hidden,
+          attestationDialogOpen: document.getElementById("personAttestationDialog").open,
+          modal: window.__conn.modal()
+        }));
+        throw new Error(`${error.message}; état après Enregistrer final : ${JSON.stringify(diagnostics)}`);
+      });
+    assert.equal(functionCalls.length, 2, "les retraits de justificatif et le cycle transversal utilisent les commandes métier réelles");
+    assert.deepEqual(functionResponses, [200, 200], "les callables Functions de l’émulateur répondent avec succès");
+
+    let saved = (await getDoc(personRef)).data();
+    assert.deepEqual(saved.lifeEvents, [], "l’événement est supprimé après confirmation du serveur");
+    assert.equal(saved.lastName, "Fittizia Modificata", "l’identité est persistée dans le même cycle final");
+    assert.deepEqual((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data().partnerIds,
+      [PERSON_EDIT_SESSION], "la relation est persistée par la transaction métier finale");
+    assert.equal((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data().relationType, "civil",
+      "les détails familiaux sont enregistrés avec le retrait dans le même cycle");
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", MEMBER_EMAIL);
+      await page.fill("#loginPassword", MEMBER_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true, "les données se rechargent depuis l’émulateur");
+    saved = (await getDoc(personRef)).data();
+    assert.deepEqual(saved.lifeEvents, [], "la suppression validée persiste après rechargement");
+    assert.equal(saved.lastName, "Fittizia Modificata", "l’identité persiste après rechargement");
+    assert.deepEqual((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data().partnerIds,
+      [PERSON_EDIT_SESSION], "le foyer persiste après rechargement");
+    assert.equal((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data().relationType, "civil",
+      "les détails du foyer persistent après rechargement");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.fill("#lastName", "Fittizia reprise");
+    await page.locator('#personPageDetailedJourney [data-journey-add="event"]').click();
+    await page.selectOption("#journeyEventKind", "baptism");
+    await page.fill("#journeyLabel", "Événement après échec partiel");
+    await page.locator('#personJourneyEntryDialog [data-journey-save="event"]').click();
+    await page.waitForFunction(() => window.__conn && document.querySelector('#personPageDetailedJourney [data-journey-delete^="event:"]'));
+    const failFirstCallable = route => route.fulfill({
+      status: 500, contentType: "application/json",
+      body: JSON.stringify({ error: { status: "INTERNAL", message: "Panne injectée après la sauvegarde de l’identité." } })
+    });
+    await page.route("**/genealogyBusinessCommand", failFirstCallable);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden === false
+      && document.getElementById("toastMessage")?.textContent.includes("Enregistrement partiel"), undefined, { timeout: 20000 });
+    assert.equal((await getDoc(personRef)).data().lastName, "Fittizia reprise",
+      "l’identité réussie est signalée comme persistée après l’échec suivant");
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, [],
+      "la commande en échec n’a pas partiellement écrit la liste de parcours");
+    assert.equal(await page.evaluate(() => document.getElementById("personPageEditHost").hidden), false,
+      "le brouillon non enregistré reste ouvert après l’échec partiel");
+    await page.unroute("**/genealogyBusinessCommand", failFirstCallable);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    saved = (await getDoc(personRef)).data();
+    assert.equal(saved.lastName, "Fittizia reprise");
+    assert.equal(saved.lifeEvents.length, 1, "la reprise enregistre l’événement exactement une fois");
+    assert.equal(saved.lifeEvents[0].label, "Événement après échec partiel");
+    assert.deepEqual(functionResponses, [200, 200, 500, 200], "la reprise ne rejoue pas une opération métier déjà réussie");
+
+    const professionInitial = (await getDoc(personRef)).data().professions;
+    const residenceInitial = (await getDoc(personRef)).data().residences;
+    const eventInitial = (await getDoc(personRef)).data().lifeEvents;
+    const recoveryEventId = eventInitial[0].id;
+    assert.equal(professionInitial.length, 4);
+    assert.equal(professionInitial[2].id, undefined, "la profession historique sans identifiant reste sans identifiant persistant");
+    const noIdEditCard = page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"]')
+      .filter({ hasText: "Profession sans identifiant à modifier" });
+    const syntheticProfessionId = await noIdEditCard.getAttribute("data-journey-id");
+    assert.match(syntheticProfessionId || "", /^__person-session-profession-/,
+      "une clé UI temporaire rend l’entrée historique sans identifiant manipulable");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-journey-edit="profession:conn-session-prof-stable"]').click();
+    await page.fill("#journeyLabel", "Profession modifiée puis annulée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    const noIdDeleteCard = page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"]')
+      .filter({ hasText: "Profession sans identifiant à supprimer" });
+    const syntheticDeleteId = await noIdDeleteCard.getAttribute("data-journey-id");
+    assert.match(syntheticDeleteId || "", /^__person-session-profession-/);
+    await page.locator(`[data-journey-edit="profession:${syntheticProfessionId}"]`).click();
+    await page.fill("#journeyLabel", "Profession sans identifiant modifiée puis annulée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('[data-journey-delete="profession:conn-session-prof-delete"]').click();
+    await page.locator(`[data-journey-delete="profession:${syntheticDeleteId}"]`).click();
+    await page.locator('[data-journey-edit="residence:conn-session-residence-edit"]').click();
+    await page.fill("#journeyPlace", "Résidence modifiée puis annulée");
+    await page.locator('[data-journey-save="residence"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('[data-journey-delete="residence:conn-session-residence-delete"]').click();
+    await page.locator(`[data-journey-edit="event:${recoveryEventId}"]`).click();
+    await page.fill("#journeyLabel", "Événement modifié puis annulé");
+    await page.locator('[data-journey-save="event"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    assert.deepEqual((await getDoc(personRef)).data().professions, professionInitial,
+      "modification et suppression préparées restent absentes de Firestore");
+    assert.deepEqual((await getDoc(personRef)).data().residences, residenceInitial,
+      "modification et suppression de résidence préparées restent absentes de Firestore");
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, eventInitial,
+      "modification d’événement préparée reste absente de Firestore");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.deepEqual((await getDoc(personRef)).data().professions, professionInitial,
+      "Annuler conserve les professions et les justificatifs historiques");
+    assert.deepEqual((await getDoc(personRef)).data().residences, residenceInitial,
+      "Annuler conserve exactement les résidences initiales");
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, eventInitial,
+      "Annuler conserve exactement l’événement initial");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-journey-edit="profession:conn-session-prof-stable"]').click();
+    await page.fill("#journeyLabel", "Profession modifiée et enregistrée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('[data-journey-edit="residence:conn-session-residence-edit"]').click();
+    await page.fill("#journeyPlace", "Résidence modifiée et enregistrée");
+    await page.locator('[data-journey-save="residence"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('[data-journey-delete="residence:conn-session-residence-delete"]').click();
+    await page.locator(`[data-journey-edit="event:${recoveryEventId}"]`).click();
+    await page.fill("#journeyLabel", "Événement modifié et enregistré");
+    await page.locator('[data-journey-save="event"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('#personPageDetailedJourney [data-journey-add="residence"]').click();
+    await page.fill("#journeyPlace", "Nouvelle résidence enregistrée");
+    await page.locator('[data-journey-date-type="year"]').click();
+    await page.fill("#journeyDateYear", "1933");
+    await page.locator('[data-journey-save="residence"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    const currentNoIdEditCard = page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"]')
+      .filter({ hasText: "Profession sans identifiant à modifier" });
+    const currentNoIdEditId = await currentNoIdEditCard.getAttribute("data-journey-id");
+    await page.locator(`[data-journey-edit="profession:${currentNoIdEditId}"]`).click();
+    await page.fill("#journeyLabel", "Profession sans identifiant modifiée et enregistrée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('[data-journey-delete="profession:conn-session-prof-delete"]').click();
+    const currentNoIdDeleteCard = page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"]')
+      .filter({ hasText: "Profession sans identifiant à supprimer" });
+    const currentNoIdDeleteId = await currentNoIdDeleteCard.getAttribute("data-journey-id");
+    await page.locator(`[data-journey-delete="profession:${currentNoIdDeleteId}"]`).click();
+    await page.locator('#personPageDetailedJourney [data-journey-add="profession"]').click();
+    await page.fill("#journeyLabel", "Profession créée dans la session");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    assert.deepEqual((await getDoc(personRef)).data().professions, professionInitial,
+      "le retrait d’une profession sans identifiant reste temporaire jusqu’à Enregistrer");
+    assert.deepEqual((await getDoc(personRef)).data().residences, residenceInitial,
+      "création, modification et suppression de résidence restent temporaires");
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, eventInitial,
+      "la modification d’événement reste temporaire");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    let professionsSaved = (await getDoc(personRef)).data().professions;
+    assert.equal(professionsSaved.length, 3, "la création et la modification sont enregistrées, les deux retraits appliqués");
+    const stableProfession = professionsSaved.find(entry => entry.id === "conn-session-prof-stable");
+    const noIdProfession = professionsSaved.find(entry => !entry.id);
+    const createdProfession = professionsSaved.find(entry => entry.label === "Profession créée dans la session");
+    assert.ok(stableProfession, "l’identifiant historique stable est préservé");
+    assert.equal(stableProfession.label, "Profession modifiée et enregistrée");
+    assert.equal(noIdProfession?.label, "Profession sans identifiant modifiée et enregistrée");
+    assert.ok(createdProfession?.id, "une nouvelle profession reçoit un identifiant définitif");
+    assert.deepEqual(stableProfession.attestations, [{
+      ...professionInitial[0].attestations[0],
+      comment: "Justificatif modifié dans la session multiple"
+    }], "la session modifie un justificatif sans perdre sa référence documentaire");
+    assert.ok(professionsSaved.every(entry => !entry.id?.startsWith("__person-session-profession-")),
+      "aucune clé temporaire de l’interface n’est persistée");
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", MEMBER_EMAIL);
+      await page.fill("#loginPassword", MEMBER_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    professionsSaved = (await getDoc(personRef)).data().professions;
+    assert.equal(professionsSaved[0].label, "Profession modifiée et enregistrée",
+      "la modification professionnelle reste persistée après rechargement");
+    const savedPersonAfterReload = (await getDoc(personRef)).data();
+    assert.equal(savedPersonAfterReload.professions.find(entry => entry.id === "conn-session-prof-stable")
+      .attestations[0].comment, "Justificatif modifié dans la session multiple",
+    "la modification du justificatif transversal persiste après rechargement");
+    assert.deepEqual(savedPersonAfterReload.residences.map(entry => entry.place).sort(),
+      ["Nouvelle résidence enregistrée", "Résidence du scénario transversal", "Résidence modifiée et enregistrée"].sort(),
+      "création, modification et suppression de résidence persistent après rechargement");
+    assert.equal(savedPersonAfterReload.residences.find(entry => entry.place === "Nouvelle résidence enregistrée").dateInfo.year, 1933);
+    assert.equal(savedPersonAfterReload.lifeEvents[0].label, "Événement modifié et enregistré",
+      "la modification d’événement persiste après rechargement");
+
+    const concurrentPage = await context.newPage();
+    concurrentPage.on("dialog", async dialog => {
+      if (dialog.type() === "confirm") await dialog.accept();
+      else await dialog.dismiss();
+    });
+    await concurrentPage.route("**/*", async route => {
+      const url = route.request().url();
+      if (new URL(url).pathname.endsWith("/js/app.js")) {
+        const response = await route.fetch();
+        return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+      }
+      const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+      return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+    });
+    await concurrentPage.goto(server.baseURL, { waitUntil: "load" });
+    await concurrentPage.waitForSelector("#loginEmail", { timeout: 15000 });
+    await concurrentPage.fill("#loginEmail", MEMBER_EMAIL);
+    await concurrentPage.fill("#loginPassword", MEMBER_PASSWORD);
+    await concurrentPage.click("#loginBtn");
+    await concurrentPage.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await concurrentPage.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await concurrentPage.evaluate(id => window.__conn.openPerson(id), PERSON_EDIT_SESSION), true);
+    await concurrentPage.waitForFunction(() => window.__conn.waitForPersonPage());
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await concurrentPage.locator("#personPageEditBtn").click();
+    await concurrentPage.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-journey-edit="profession:conn-session-prof-stable"]').click();
+    await page.fill("#journeyLabel", "Version concurrente gagnante");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await concurrentPage.locator('[data-journey-edit="profession:conn-session-prof-stable"]').click();
+    await concurrentPage.fill("#journeyLabel", "Version concurrente périmée");
+    await concurrentPage.locator('[data-journey-save="profession"]').click();
+    await concurrentPage.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    await concurrentPage.locator("#savePersonBtn").click();
+    await concurrentPage.waitForFunction(() => !document.getElementById("personPageEditHost").hidden
+      && document.getElementById("toastMessage")?.textContent.includes("a changé depuis l’ouverture"), undefined, { timeout: 20000 });
+    const winner = (await getDoc(personRef)).data().professions.find(entry => entry.id === "conn-session-prof-stable");
+    assert.equal(winner.label, "Version concurrente gagnante",
+      "la deuxième session ne peut pas écraser silencieusement la version sauvegardée");
+    assert.match(await concurrentPage.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"][data-journey-id="conn-session-prof-stable"]').innerText(),
+      /Version concurrente périmée/, "la saisie concurrente refusée reste visible dans le brouillon");
+    await concurrentPage.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await concurrentPage.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal((await getDoc(personRef)).data().professions.find(entry => entry.id === "conn-session-prof-stable").label,
+      "Version concurrente gagnante", "l’annulation du brouillon périmé ne compense ni n’écrase l’écriture gagnante");
+    await concurrentPage.close();
+    assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [],
+      `aucune erreur navigateur inattendue : ${JSON.stringify(errors)}`);
+  } finally {
+    await context.close();
+    await signOut(auth);
+    await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+    for (const path of [
+      ["people", PERSON_EDIT_SESSION], ["people", PERSON_EDIT_RELATIVE],
+      ["families", FAMILY_EDIT_SESSION]
+    ]) await deleteEmulatorFixture(path);
+    for (const snapshot of (await getDocs(collection(db, "genealogyEvents"))).docs) {
+      if (snapshot.data().objectId === PERSON_EDIT_SESSION && snapshot.data().eventType === "person.edit-session") {
+        await deleteEmulatorFixture(["genealogyEvents", snapshot.id]);
+      }
+    }
+  }
+});
+
+test("Famille : ajouts parent, second parent, partenaire et enfant préparés puis enregistrés depuis la fiche", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  const ids = {
+    person: "conn-rel-session-person",
+    firstParent: "conn-rel-session-parent-one",
+    secondParent: "conn-rel-session-parent-two",
+    partner: "conn-rel-session-partner",
+    child: "conn-rel-session-child"
+  };
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  for (const [id, name] of [
+    [ids.person, "Sujet relations"], [ids.firstParent, "Premier parent"],
+    [ids.secondParent, "Second parent"], [ids.partner, "Partenaire"],
+    [ids.child, "Enfant"]
+  ]) {
+    await setDoc(doc(db, "people", id), {
+      firstName: name, lastName: "Fixture relation connectée", gender: "U",
+      partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], inTree: true,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+    });
+  }
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, MEMBER_EMAIL, MEMBER_PASSWORD);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  const personRef = doc(db, "people", ids.person);
+  const familyQuery = query(collection(db, "families"));
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.fill("#loginEmail", MEMBER_EMAIL);
+    await page.fill("#loginPassword", MEMBER_PASSWORD);
+    await page.click("#loginBtn");
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), ids.person), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    const beforePerson = (await getDoc(personRef)).data();
+    const beforeFamilies = (await getDocs(familyQuery)).docs.map(snapshot => [snapshot.id, snapshot.data()]);
+
+    const stageFamilyChanges = async () => {
+      await page.locator("#personPageEditBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      await page.locator("#toggleRelationBuilderBtn").click();
+      await page.locator('[data-relation-kind="parent"]').click();
+      await page.selectOption("#parentSelect", ids.firstParent);
+      await page.locator("#addParentBtn").click();
+      const singleParentFamily = await page.evaluate(personId => window.__conn.familyDrafts()
+        .find(item => item.action === "create" && item.draft.childIds?.includes(personId))?.id || "", ids.person);
+      assert.ok(singleParentFamily, "l’ajout d’un parent prépare un nouveau foyer dans la session");
+      await page.locator(`#personPageEditHost [data-edit-family="${singleParentFamily}"]`).click();
+      await page.waitForFunction(() => document.getElementById("familyDetailsDialog").open);
+      await page.selectOption("#addSecondParentSelect", ids.secondParent);
+      await page.locator("#addSecondParentBtn").click();
+      await page.waitForFunction(() => !document.getElementById("familyDetailsDialog").open);
+      const parentFamily = await page.evaluate(({ personId, firstParentId, secondParentId }) => window.__conn.familyDrafts()
+        .find(item => item.draft.childIds?.includes(personId)
+          && item.draft.partnerIds?.includes(firstParentId)
+          && item.draft.partnerIds?.includes(secondParentId))?.id || "", {
+        personId: ids.person, firstParentId: ids.firstParent, secondParentId: ids.secondParent
+      });
+      assert.ok(parentFamily, "le second parent est préparé dans un foyer de couple distinct");
+      assert.equal(await page.evaluate(() => window.__conn.familyDrafts().some(item =>
+        item.action === "create" && item.draft.partnerIds?.length === 1 && item.draft.childIds?.length === 0)),
+      false, "le foyer monoparental temporaire consommé ne devient pas un foyer orphelin");
+      await page.locator("#toggleRelationBuilderBtn").click();
+      await page.locator('[data-relation-kind="partner"]').click();
+      await page.selectOption("#partnerSelect", ids.partner);
+      await page.locator("#addPartnerBtn").click();
+      const partnerFamily = await page.evaluate(({ partnerId, personId }) => window.__conn.familyDrafts()
+        .find(item => item.action === "create" && item.draft.partnerIds?.includes(partnerId)
+          && item.draft.partnerIds?.includes(personId))?.id || "", { partnerId: ids.partner, personId: ids.person });
+      assert.ok(partnerFamily, "le partenariat est visible avant l’enregistrement final");
+      await page.locator("#toggleRelationBuilderBtn").click();
+      await page.locator('[data-relation-kind="child"]').click();
+      await page.selectOption("#childSelect", ids.child);
+      const childFamilyOptions = await page.locator("#childFamilySelect option")
+        .evaluateAll(options => options.map(option => ({ value: option.value, text: option.textContent })));
+      assert.ok(childFamilyOptions.some(option => option.value === partnerFamily),
+        `le nouveau foyer partenaire doit être proposé pour l’enfant ${JSON.stringify({ partnerFamily, childFamilyOptions })}`);
+      await page.selectOption("#childFamilySelect", partnerFamily);
+      await page.locator("#addChildBtn").click();
+      await page.waitForFunction(() => document.querySelectorAll("#personPageEditHost [data-family-card]").length >= 2);
+      const preparedRelationsText = await page.locator("#personRelationsPanel").innerText();
+      for (const label of ["Premier parent", "Second parent", "Partenaire", "Enfant"]) {
+        assert.ok(preparedRelationsText.includes(label),
+          `la relation préparée « ${label} » est visible dans la fiche`);
+      }
+      return { parentFamily, partnerFamily };
+    };
+
+    const canceled = await stageFamilyChanges();
+    assert.deepEqual((await getDoc(personRef)).data(), beforePerson,
+      "les ajouts préparés ne modifient pas prématurément la personne");
+    assert.deepEqual((await getDocs(familyQuery)).docs.map(snapshot => [snapshot.id, snapshot.data()]), beforeFamilies,
+      "parent, second parent, partenaire, enfant et foyers restent temporaires avant Enregistrer");
+    const draft = await page.evaluate(() => window.__conn.familyDrafts());
+    assert.ok(draft.some(item => item.id === canceled.parentFamily && item.draft.partnerIds?.includes(ids.secondParent)),
+      "le second parent est reflété dans le foyer préparé");
+    page.once("dialog", dialog => dialog.accept());
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.deepEqual((await getDocs(familyQuery)).docs.map(snapshot => [snapshot.id, snapshot.data()]), beforeFamilies,
+      "Annuler n’écrit aucun foyer orphelin");
+
+    const savedDraftIds = await stageFamilyChanges();
+    assert.deepEqual((await getDocs(familyQuery)).docs.map(snapshot => snapshot.id).sort(),
+      beforeFamilies.map(([id]) => id).sort(), "aucun nouveau foyer n’est créé avant Enregistrer");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 })
+      .catch(async error => {
+        const diagnostics = await page.evaluate(() => ({
+          toast: document.getElementById("toastMessage")?.textContent || "",
+          hostHidden: document.getElementById("personPageEditHost").hidden,
+          familyDrafts: window.__conn.familyDrafts(),
+          error: document.querySelector("#personForm [aria-invalid='true']")?.outerHTML || ""
+        }));
+        throw new Error(`${error.message}; échec de sauvegarde des ajouts familiaux : ${JSON.stringify(diagnostics)}`);
+      });
+    const parentFamilySaved = (await getDoc(doc(db, "families", savedDraftIds.parentFamily))).data();
+    const partnerFamilySaved = (await getDoc(doc(db, "families", savedDraftIds.partnerFamily))).data();
+    const newFamilies = (await getDocs(familyQuery)).docs
+      .filter(snapshot => !beforeFamilies.some(([id]) => id === snapshot.id));
+    assert.equal(newFamilies.length, 2, "seuls les deux foyers utiles sont persistés, aucun foyer temporaire orphelin");
+    assert.equal(newFamilies.some(snapshot => snapshot.data().partnerIds?.length === 1
+      && snapshot.data().childIds?.length === 0), false, "aucun foyer monoparental vide n’est laissé derrière");
+    assert.ok(parentFamilySaved.partnerIds.includes(ids.firstParent));
+    assert.ok(parentFamilySaved.partnerIds.includes(ids.secondParent), "le second parent est lié après l’enregistrement");
+    assert.ok(parentFamilySaved.childIds.includes(ids.person));
+    assert.ok(partnerFamilySaved.partnerIds.includes(ids.partner));
+    assert.ok(partnerFamilySaved.childIds.includes(ids.child), "l’enfant est rattaché au foyer choisi");
+    const persistedSubject = (await getDoc(personRef)).data();
+    assert.deepEqual({
+      firstName: persistedSubject.firstName, lastName: persistedSubject.lastName,
+      partnerIds: persistedSubject.partnerIds, childIds: persistedSubject.childIds,
+      professions: persistedSubject.professions, residences: persistedSubject.residences,
+      lifeEvents: persistedSubject.lifeEvents
+    }, {
+      firstName: beforePerson.firstName, lastName: beforePerson.lastName,
+      partnerIds: beforePerson.partnerIds, childIds: beforePerson.childIds,
+      professions: beforePerson.professions, residences: beforePerson.residences,
+      lifeEvents: beforePerson.lifeEvents
+    }, "les liens sont portés par les foyers; aucun contenu personnel autonome n’est réécrit");
+    for (const id of Object.values(ids)) {
+      assert.equal((await getDoc(doc(db, "people", id))).exists(), true,
+        `la personne autonome ${id} reste dans l’annuaire`);
+    }
+
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", MEMBER_EMAIL);
+      await page.fill("#loginPassword", MEMBER_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), ids.person), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const details = await page.locator("#personRelationsPanel").innerText();
+    for (const label of ["Premier parent", "Second parent", "Partenaire", "Enfant"]) {
+      assert.ok(details.includes(label),
+        `la relation « ${label} » est relue après rechargement : ${details}`);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("Profession autonome : révision et retrait logique depuis la session Personne, persistés via la callable", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  const autonomousPersonId = "conn-autonomous-session-person";
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "people", autonomousPersonId), {
+    firstName: "Profession", lastName: "Autonome connectée", gender: "U",
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], inTree: true,
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  const calls = [];
+  const dialogs = [];
+  page.on("dialog", async dialog => {
+    dialogs.push(dialog.type());
+    await dialog.accept();
+  });
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.endsWith("/genealogyBusinessCommand")) calls.push(request.postDataJSON()?.data?.name);
+  });
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.fill("#loginEmail", ADMIN_EMAIL);
+    await page.fill("#loginPassword", ADMIN_PASSWORD);
+    await page.click("#loginBtn");
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    await page.evaluate(personId => window.__conn.createAutonomousProfession(personId), autonomousPersonId);
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), autonomousPersonId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    const headRef = doc(db, "genealogyFacts", "conn-fact-session-autonomous");
+    const revisionOneRef = doc(db, "genealogyFactRevisions", "conn-fact-session-autonomous-rev-1");
+    const initialHead = (await getDoc(headRef)).data();
+    const initialRevision = (await getDoc(revisionOneRef)).data();
+    const editButtonState = await page.locator("#personPageEditBtn").evaluate(button => ({
+      visible: Boolean(button.getClientRects().length),
+      disabled: button.disabled, text: button.textContent.trim(),
+      personPageVisible: !document.getElementById("personDetailView").hidden
+    }));
+    assert.ok(editButtonState.visible && !editButtonState.disabled,
+      `le bouton Modifier de la fiche Personne est utilisable : ${JSON.stringify(editButtonState)}`);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const edit = '[data-journey-edit="profession:conn-fact-session-autonomous"]';
+    await page.locator(edit).click();
+    await page.fill("#journeyLabel", "Profession autonome annulée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    assert.deepEqual((await getDoc(headRef)).data(), initialHead, "la révision n’écrit rien avant Enregistrer");
+    assert.deepEqual((await getDoc(revisionOneRef)).data(), initialRevision);
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.deepEqual((await getDoc(headRef)).data(), initialHead, "Annuler abandonne la révision autonome");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator(edit).click();
+    await page.fill("#journeyLabel", "Profession autonome révisée");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    assert.deepEqual((await getDoc(headRef)).data(), initialHead, "la révision reste temporaire dans le brouillon");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    let revisedHead = (await getDoc(headRef)).data();
+    assert.equal(revisedHead.version, 2);
+    const currentRevisionId = revisedHead.revisionId;
+    assert.equal((await getDoc(doc(db, "genealogyFactRevisions", revisedHead.revisionId))).data().data.label,
+      "Profession autonome révisée");
+    assert.deepEqual((await getDoc(revisionOneRef)).data(), initialRevision, "la révision historique demeure intacte");
+
+    await page.reload({ waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 }).catch(() => {});
+    if (!(await page.evaluate(() => document.getElementById("authScreen")?.hidden === true))) {
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), autonomousPersonId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const remove = '[data-journey-delete="profession:conn-fact-session-autonomous"]';
+    await page.locator(remove).click();
+    await page.waitForFunction(() => !document.querySelector('[data-journey-delete="profession:conn-fact-session-autonomous"]'));
+    assert.equal((await getDoc(headRef)).data().state, "active", "le retrait n’est pas prématurément écrit");
+    await page.evaluate(({ factId, revisionId }) =>
+      window.__conn.raceAutonomousProfessionRevision(factId, revisionId), {
+      factId: "conn-fact-session-autonomous", revisionId: currentRevisionId
+    });
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden
+      && /chang|version|révision/i.test(document.getElementById("toastMessage")?.textContent || ""),
+    undefined, { timeout: 20000 });
+    const winnerHead = (await getDoc(headRef)).data();
+    assert.equal(winnerHead.state, "active", "le retrait fondé sur une ancienne révision est refusé");
+    assert.equal((await getDoc(doc(db, "genealogyFactRevisions", winnerHead.revisionId))).data().data.label,
+      "Révision concurrente gagnante");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal((await getDoc(headRef)).data().state, "active", "Annuler abandonne le retrait sans écraser la révision concurrente");
+
+    await page.reload({ waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 }).catch(() => {});
+    if (!(await page.evaluate(() => document.getElementById("authScreen")?.hidden === true))) {
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    await page.evaluate(() => window.__conn.waitForData());
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), autonomousPersonId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    const revisionsBeforeRetract = await getDocs(query(collection(db, "genealogyFactRevisions"),
+      where("objectId", "==", "conn-fact-session-autonomous")));
+    const assertionsBeforeRetract = (await getDocs(collection(db, "genealogyAssertions"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() }));
+    const proofsBeforeRetract = (await getDocs(collection(db, "genealogyProofs"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() }));
+    const documentBefore = (await getDoc(doc(db, "documents", DOC_MILITAIRE))).data();
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator(remove).click();
+    await page.waitForFunction(() => !document.querySelector('[data-journey-delete="profession:conn-fact-session-autonomous"]'))
+      .catch(async error => {
+        const diagnostics = await page.evaluate(() => ({
+          toast: document.getElementById("toastMessage")?.textContent || "",
+          factDrafts: window.__conn.factDraftState(),
+          editorOpen: document.getElementById("personJourneyEntryDialog")?.open,
+          editMode: !document.getElementById("personPageEditHost").hidden
+        }));
+        throw new Error(`${error.message}; échec de préparation du retrait final : ${JSON.stringify({ dialogs, diagnostics })}`);
+      });
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    revisedHead = (await getDoc(headRef)).data();
+    assert.equal(revisedHead.state, "retracted", "Enregistrer effectue le retrait logique");
+    assert.notEqual(revisedHead.revisionId, winnerHead.revisionId,
+      "le retrait logique crée une révision de clôture distincte");
+    const retractionRevision = (await getDoc(doc(db, "genealogyFactRevisions", revisedHead.revisionId))).data();
+    assert.equal(retractionRevision.previousRevisionId, winnerHead.revisionId);
+    assert.deepEqual(retractionRevision.data,
+      (await getDoc(doc(db, "genealogyFactRevisions", winnerHead.revisionId))).data().data,
+      "la révision de clôture conserve le dernier contenu officiel");
+    assert.equal((await getDocs(query(collection(db, "genealogyFactRevisions"),
+      where("objectId", "==", "conn-fact-session-autonomous")))).size, revisionsBeforeRetract.size + 1,
+    "les révisions historiques restent intactes et le retrait est versionné");
+    assert.deepEqual((await getDocs(collection(db, "genealogyAssertions"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() })), assertionsBeforeRetract,
+    "les affirmations documentaires indépendantes restent inchangées");
+    assert.deepEqual((await getDocs(collection(db, "genealogyProofs"))).docs
+      .map(snapshot => ({ id: snapshot.id, ...snapshot.data() })), proofsBeforeRetract,
+    "les preuves indépendantes restent inchangées");
+    assert.deepEqual((await getDoc(doc(db, "documents", DOC_MILITAIRE))).data(), documentBefore,
+      "le document indépendant reste intact");
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    await page.evaluate(() => window.__conn.waitForData());
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), autonomousPersonId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    assert.equal(await page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"]')
+      .filter({ hasText: "Profession autonome révisée" }).count(), 0, "le fait retiré n’apparaît plus comme profession active");
+    assert.deepEqual(calls, ["fact.create", "fact.revise", "fact.revise", "fact.retract", "fact.retract"],
+      "chaque opération métier persistante utilise la callable sécurisée, sans double écriture");
+
+    await signOut(auth);
+    const memberContext = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+    await memberContext.route("**/*", async route => {
+      const url = route.request().url();
+      if (new URL(url).pathname.endsWith("/js/app.js")) {
+        const response = await route.fetch();
+        return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+      }
+      const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+      return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+    });
+    const memberPage = await memberContext.newPage();
+    await memberPage.goto(server.baseURL, { waitUntil: "load" });
+    await memberPage.waitForSelector("#loginEmail", { timeout: 15000 });
+    await memberPage.fill("#loginEmail", MEMBER_EMAIL);
+    await memberPage.fill("#loginPassword", MEMBER_PASSWORD);
+    await memberPage.click("#loginBtn");
+    await memberPage.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    await assert.rejects(memberPage.evaluate(() => window.__conn.reviseProfessionFact(
+      "conn-fact-session-autonomous", "conn-fact-session-autonomous-rev-2"
+    )), /administrateur|permission/i, "un compte approuvé non administrateur ne peut pas réviser le fait");
+    await memberContext.close();
   } finally {
     await context.close();
   }

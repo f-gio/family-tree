@@ -351,6 +351,7 @@ let personPageStickyObserver = null;
 let personPageTimelineDetailId = null;
 let personPageInlineEditing = false;
 let personPageInlineInitialDraft = null;
+let personPageEditSession = null;
 let personPageInlineHome = null;
 let personPageInlineDesktopSections = null;
 let activeGenealogyItem = null;
@@ -2859,16 +2860,17 @@ function journeyAttestationsMarkup(kind, entry, item, { editable = false } = {})
 function majorEventAttestationTarget(kind, entryId = "") {
   if (["birth", "death"].includes(kind)) {
     const id = entryId || $("personId")?.value || activePersonPageItem?.id || "";
-    const item = person(id);
+    const item = personPageEditSession?.personId === id ? personPageEditSession.draftPerson : person(id);
     if (!item) return null;
     return { kind, id, field: kind === "birth" ? "birthAttestations" : "deathAttestations", container: item, person: item };
   }
   if (kind !== "marriage") return null;
   const familyId = entryId || $("familyDetailsId")?.value || "";
-  const family = families.find(value => value.id === familyId);
+  const relationFamilies = personPageEditFamilies();
+  const family = relationFamilies.find(value => value.id === familyId);
   const currentId = $("personId")?.value || activePersonPageItem?.id || activeId || "";
   const item = person(currentId);
-  const hasUnionEvent = item && lifeTimelineEvents(item, { people, families }).some(event => event.id === `union-${familyId}`);
+  const hasUnionEvent = item && lifeTimelineEvents(item, { people, families: relationFamilies }).some(event => event.id === `union-${familyId}`);
   if (!family || !hasUnionEvent) return null;
   return { kind, id: family.id, field: "marriageAttestations", container: family, person: item };
 }
@@ -3502,12 +3504,12 @@ function collectedStateForItem(item) {
 function familiesHoldingSubjects(subjects) {
   const wanted = new Set((subjects || []).filter(Boolean));
   if (!wanted.size) return [];
-  return families.filter(family => (family?.partnerIds || []).some(id => wanted.has(id))
+  return personPageEditFamilies().filter(family => (family?.partnerIds || []).some(id => wanted.has(id))
     || (family?.childIds || []).some(id => wanted.has(id)));
 }
 
 function familyHoldsSubject(familyId, subjects) {
-  const family = families.find(entry => entry.id === familyId);
+  const family = personPageEditFamilies().find(entry => entry.id === familyId);
   if (!family) return false;
   const wanted = new Set(subjects || []);
   return [...(family.partnerIds || []), ...(family.childIds || [])].some(id => wanted.has(id));
@@ -3995,13 +3997,15 @@ function setCollectedReconciliation(documentId, itemId, factId) {
   }
 }
 
-async function persistCollectedInformations() {
+async function persistCollectedInformations(onlyDocumentIds = null) {
   const summary = { registered: 0, proposed: 0, failed: 0, deferred: 0, proofs: 0, proofFailures: 0, blocked: 0 };
   if (!activeDocumentCollectionStates.size) return summary;
+  const allowedDocumentIds = onlyDocumentIds ? new Set(onlyDocumentIds) : null;
   const admin = isAdminUser();
   const uid = auth.currentUser?.uid || "";
   const role = currentUserProfile?.role || "";
   for (const [documentId, state] of activeDocumentCollectionStates) {
+    if (allowedDocumentIds && !allowedDocumentIds.has(documentId)) continue;
     try {
       if (admin) {
         const result = await documentCollectionStore.registerSelection(state, { reason: "Relevé documentaire d’une fiche" });
@@ -5575,6 +5579,7 @@ function openJourneyAttestationDialog(returnFocus = null, scrollSnapshot = null)
   initializeCollectedSession({ item: activePersonPageItem || journeyProofCurrentItem() || null });
   renderJourneyDocumentSelection();
   refreshCollectionNavigation();
+  capturePersonPageDocumentDraftBaseline();
   journeyEditorBaseline = journeyFormSnapshot();
   return true;
 }
@@ -5750,9 +5755,27 @@ function personProfessionViews(item) {
   const revisions = new Map((genealogyRecords.genealogyFactRevisions || []).map(revision => [revision.id, revision]));
   const facts = (genealogyRecords.genealogyFacts || [])
     .filter(head => head.subjectKind === "person" && head.subjectId === item?.id
-      && head.factType === "profession" && head.state === "active")
+      && head.factType === "profession" && ["active", "retracted"].includes(head.state))
     .map(head => ({ ...head, data: revisions.get(head.revisionId)?.data ?? null }));
-  return [...mergeProfessionViews({ legacyEntries: personLifeList(item, "professions"), facts }).entries].sort(compareLifeEntries);
+  const legacyEntries = personLifeList(item, "professions");
+  return [...mergeProfessionViews({ legacyEntries, facts, factLinks: item?.professionFactLinks }).entries].map(entry => {
+    if (entry.source === "fact" && personPageEditSession?.factDrafts.has(entry.id)) {
+      const draft = personPageEditSession.factDrafts.get(entry.id);
+      if (draft.action === "retract") return null;
+      return { ...entry, ...draft.data, dateInfo: draft.data.dateInfo, pendingFactEdit: true };
+    }
+    if (entry.source !== "legacy" || entry.id) return entry;
+    const index = legacyEntries.findIndex(candidate =>
+      !candidate?.id && sessionProfessionUiFingerprint(candidate) === sessionProfessionUiFingerprint(entry));
+    const id = index < 0 ? null : sessionProfessionUiId(legacyEntries[index], index, legacyEntries);
+    return id ? { ...entry, id } : { ...entry, editable: false };
+  }).filter(Boolean).map(entry => entry.source === "fact"
+    ? {
+      ...entry,
+      revisionId: facts.find(fact => fact.id === entry.id)?.revisionId || null,
+      editable: Boolean(personPageInlineEditing && isAdminUser())
+    }
+    : entry).sort(compareLifeEntries);
 }
 
 function personPageDetailedJourneyMarkup(item, { editable = personPageInlineEditing } = {}) {
@@ -5881,9 +5904,252 @@ function currentPersonPageDraftSignature() {
   });
 }
 
+function clonePersonSessionValue(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Array.isArray(value)) return value.map(clonePersonSessionValue);
+  const copy = Object.create(Object.getPrototypeOf(value));
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor && "value" in descriptor) {
+      Object.defineProperty(copy, key, {
+        value: clonePersonSessionValue(descriptor.value),
+        enumerable: descriptor.enumerable,
+        writable: true,
+        configurable: true
+      });
+    }
+  }
+  return copy;
+}
+
+function stablePersonSessionValue(value) {
+  if (Array.isArray(value)) return `[${value.map(stablePersonSessionValue).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stablePersonSessionValue(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+const personSessionListFields = Object.freeze([
+  "residences", "professions", "lifeEvents", "birthAttestations", "deathAttestations"
+]);
+const personSessionFamilyFields = Object.freeze([
+  "partnerIds", "childIds", "parentChildLinks", "relationType", "unionDateInfo",
+  "unionPlace", "unionPlaceInfo", "endType", "endDateInfo", "endPlace",
+  "endPlaceInfo", "marriageAttestations", "marriageDate", "marriagePlace",
+  "divorceDate", "separationDate"
+]);
+const SESSION_LEGACY_PROFESSION_PREFIX = "__person-session-profession-";
+
+function sessionProfessionFingerprint(entry) {
+  return stablePersonSessionValue(Object.fromEntries(
+    ["id", "label", "dateInfo", "year", "place", "kind", "source", "comment"]
+      .filter(key => Object.hasOwn(entry || {}, key))
+      .sort()
+      .map(key => [key, entry[key]])
+  ));
+}
+
+function sessionProfessionUiFingerprint(entry) {
+  return stablePersonSessionValue(Object.fromEntries(
+    ["id", "label", "dateInfo", "year", "place", "kind", "comment"]
+      .filter(key => Object.hasOwn(entry || {}, key))
+      .sort()
+      .map(key => [key, entry[key]])
+  ));
+}
+
+function sessionProfessionUiId(entry, index, entries) {
+  const fingerprint = sessionProfessionUiFingerprint(entry);
+  const matches = entries.filter(candidate => !candidate?.id
+    && sessionProfessionUiFingerprint(candidate) === fingerprint);
+  if (matches.length !== 1) return null;
+  let hash = 2166136261;
+  for (let position = 0; position < fingerprint.length; position += 1) {
+    hash = Math.imul(hash ^ fingerprint.charCodeAt(position), 16777619);
+  }
+  return `${SESSION_LEGACY_PROFESSION_PREFIX}${(hash >>> 0).toString(36)}-${index}`;
+}
+
+function sessionProfessionEditorList(item, entries = personLifeList(item, "professions")) {
+  const convertedKeys = new Set(Object.values(item?.professionFactLinks || {}));
+  return entries.map((entry, index) => {
+    if (entry?.id || convertedKeys.has(sessionProfessionFingerprint(entry))) return { ...entry };
+    const id = sessionProfessionUiId(entry, index, entries);
+    return id ? { ...entry, id } : { ...entry };
+  });
+}
+
+function persistedPersonSessionList(field, entries) {
+  if (field !== "professions") return entries;
+  return entries.map(entry => {
+    if (typeof entry?.id !== "string" || !entry.id.startsWith(SESSION_LEGACY_PROFESSION_PREFIX)) return entry;
+    const { id, ...legacyEntry } = entry;
+    return legacyEntry;
+  });
+}
+
+function personPageEditFamilies() {
+  if (!personPageEditSession) return families;
+  const result = families.map(family => personPageEditSession.familyDrafts.get(family.id)?.draft || family);
+  for (const [id, change] of personPageEditSession.familyDrafts) {
+    if (change.action === "create" && !result.some(family => family.id === id)) result.push(change.draft);
+  }
+  return result;
+}
+
+function stagePersonPageFamily(id, draft, { create = false, deleteFields = [] } = {}) {
+  if (!personPageInlineEditing || !personPageEditSession) return false;
+  const previous = personPageEditSession.familyDrafts.get(id);
+  if (create) {
+    personPageEditSession.familyDrafts.set(id, {
+      action: "create", base: null, draft: clonePersonSessionValue({ ...draft, id })
+    });
+  } else if (previous?.action === "create") {
+    const next = { ...previous.draft, ...draft, id };
+    for (const field of deleteFields) delete next[field];
+    personPageEditSession.familyDrafts.set(id, {
+      action: "create", base: null, draft: clonePersonSessionValue(next)
+    });
+  } else {
+    const base = previous?.base || families.find(family => family.id === id);
+    if (!base) throw new Error("Cette relation n’existe plus. Rechargez la fiche.");
+    const next = { ...(previous?.draft || base), ...draft, id };
+    for (const field of deleteFields) delete next[field];
+    personPageEditSession.familyDrafts.set(id, {
+      action: "update",
+      base: clonePersonSessionValue(base),
+      draft: clonePersonSessionValue(next)
+    });
+  }
+  for (const attestation of (personPageEditSession.familyDrafts.get(id)?.draft?.marriageAttestations || [])) {
+    if (journeyDraftAssociations.has(attestation?.id)) personPageEditSession.pendingAssociationIds.add(attestation.id);
+  }
+  renderRelations();
+  return true;
+}
+
+function stagePersonPageFactDraft(id, operation) {
+  if (!personPageInlineEditing || !personPageEditSession || !isAdminUser()) {
+    toast("Un compte administrateur est requis pour modifier un fait officiel.", "error");
+    return false;
+  }
+  personPageEditSession.factDrafts.set(id, clonePersonSessionValue(operation));
+  renderJourneySection({ preserveForm: false });
+  return true;
+}
+
+function personPageEditFamilyChanges() {
+  if (!personPageEditSession) return [];
+  const changes = [];
+  for (const [id, entry] of personPageEditSession.familyDrafts) {
+    if (entry.action === "create") {
+      const data = Object.fromEntries(personSessionFamilyFields
+        .filter(field => Object.hasOwn(entry.draft, field))
+        .map(field => [field, clonePersonSessionValue(entry.draft[field])]));
+      changes.push({ id, action: "create", expected: null, data, deleteFields: [] });
+      continue;
+    }
+    const data = {}, expected = {}, deleteFields = [];
+    for (const field of personSessionFamilyFields) {
+      const beforeExists = Object.hasOwn(entry.base, field);
+      const afterExists = Object.hasOwn(entry.draft, field);
+      const before = entry.base[field], after = entry.draft[field];
+      if (beforeExists === afterExists && stablePersonSessionValue(before) === stablePersonSessionValue(after)) continue;
+      expected[field] = { exists: beforeExists, ...(beforeExists ? { value: clonePersonSessionValue(before) } : {}) };
+      if (afterExists) data[field] = clonePersonSessionValue(after);
+      else deleteFields.push(field);
+    }
+    if (Object.keys(data).length || deleteFields.length) changes.push({ id, action: "update", expected, data, deleteFields });
+  }
+  return changes;
+}
+
+function personPageEditPersonChanges() {
+  if (!personPageEditSession) return { expected: {}, changes: {} };
+  const expected = {}, changes = {};
+  for (const field of personSessionListFields) {
+    const beforeExists = Object.hasOwn(personPageEditSession.basePerson, field);
+    const afterExists = Object.hasOwn(personPageEditSession.draftPerson, field);
+    const before = personPageEditSession.basePerson[field], after = personPageEditSession.draftPerson[field];
+    const persistedBefore = beforeExists ? persistedPersonSessionList(field, before) : before;
+    const persistedAfter = afterExists ? persistedPersonSessionList(field, after) : after;
+    if (beforeExists === afterExists && stablePersonSessionValue(persistedBefore) === stablePersonSessionValue(persistedAfter)) continue;
+    expected[field] = { exists: beforeExists, ...(beforeExists ? { value: clonePersonSessionValue(before) } : {}) };
+    changes[field] = afterExists ? clonePersonSessionValue(persistedAfter) : [];
+  }
+  return { expected, changes };
+}
+
+function personPageCollectionDraftSignature(state) {
+  if (!state || typeof state !== "object") return stablePersonSessionValue(state);
+  const { collectionId, createdAt, updatedAt, ...meaningfulState } = state;
+  return stablePersonSessionValue(meaningfulState);
+}
+
+function personPageEditHasPendingDocumentChanges() {
+  if (!personPageEditSession) return false;
+  if (personPageEditSession.pendingAssociationIds.size) return true;
+  if (journeyDraftAssociations.size !== personPageEditSession.associationBaseline.size) return true;
+  for (const [id, value] of journeyDraftAssociations) {
+    if (stablePersonSessionValue(value) !== stablePersonSessionValue(personPageEditSession.associationBaseline.get(id))) return true;
+  }
+  if (activeDocumentCollectionStates.size !== personPageEditSession.collectionBaseline.size) return true;
+  for (const [id, value] of activeDocumentCollectionStates) {
+    if (personPageCollectionDraftSignature(value)
+      !== personPageCollectionDraftSignature(personPageEditSession.collectionBaseline.get(id))) return true;
+  }
+  return false;
+}
+
+function capturePersonPageDocumentDraftBaseline() {
+  if (!personPageInlineEditing || !personPageEditSession) return;
+  for (const [id, state] of activeDocumentCollectionStates) {
+    if (!personPageEditSession.collectionBaseline.has(id)) {
+      personPageEditSession.collectionBaseline.set(id, clonePersonSessionValue(state));
+    }
+  }
+  for (const [id, state] of journeyDraftAssociations) {
+    if (!personPageEditSession.associationBaseline.has(id)) {
+      personPageEditSession.associationBaseline.set(id, clonePersonSessionValue(state));
+    }
+  }
+}
+
+function discardPersonPageEditDocumentDrafts() {
+  if (!personPageEditSession) return;
+  journeyClearPendingEntryAttestations();
+  for (const kind of Object.keys(pendingRelationAttestations)) journeyClearPendingRelationAttestations(kind);
+  for (const id of activeDocumentCollectionStates.keys()) {
+    if (!personPageEditSession.collectionBaseline.has(id)) {
+      const state = activeDocumentCollectionStates.get(id);
+      activeDocumentCollectionStates.delete(id);
+      if (state?.collectionId) {
+        removeCollectionDraft(window.localStorage, id, state.collectionId, auth.currentUser?.uid || null);
+      }
+    }
+  }
+  for (const [id, state] of personPageEditSession.collectionBaseline) {
+    activeDocumentCollectionStates.set(id, clonePersonSessionValue(state));
+    persistCollectionDraft(id);
+  }
+  journeyDraftAssociations.clear();
+  for (const [id, state] of personPageEditSession.associationBaseline) {
+    journeyDraftAssociations.set(id, clonePersonSessionValue(state));
+  }
+  personPageEditSession.pendingAssociationIds.clear();
+}
+
 function personPageInlineDirty() {
-  return personPageInlineEditing && personPageInlineInitialDraft !== null
-    && currentPersonPageDraftSignature() !== personPageInlineInitialDraft;
+  if (!personPageInlineEditing || personPageInlineInitialDraft === null) return false;
+  if (currentPersonPageDraftSignature() !== personPageInlineInitialDraft) return true;
+  const { changes } = personPageEditPersonChanges();
+  return Object.keys(changes).length > 0
+    || personPageEditFamilyChanges().length > 0
+    || Boolean(personPageEditSession?.factDrafts.size)
+    || personPageEditHasPendingDocumentChanges()
+    || Boolean(personPageEditSession?.documentWorkPending);
 }
 
 function personPageInlineHeading(label) {
@@ -5919,8 +6185,12 @@ function ensurePersonPageInlineHomeAnchors() {
   return personPageInlineHome;
 }
 
-function finishPersonPageInlineEdit({ refresh = true } = {}) {
+function finishPersonPageInlineEdit({ refresh = true, discardDrafts = true } = {}) {
   if (!personPageInlineEditing) return;
+  const editPersonId = personPageEditSession?.personId || activePersonPageItem?.id;
+  if (discardDrafts) discardPersonPageEditDocumentDrafts();
+  if (editPersonId) activePersonPageItem = person(editPersonId) || activePersonPageItem;
+  personPageEditSession = null;
   familyPanelOpenState.clear();
   const { tabs, form, tabsAnchor, formAnchor, panels } = ensurePersonPageInlineHomeAnchors();
   const journeySection = $("personPageDetailedJourney");
@@ -5971,6 +6241,7 @@ function finishPersonPageInlineEdit({ refresh = true } = {}) {
   $("personPageEditBtn").hidden = false;
   personPageInlineEditing = false;
   personPageInlineInitialDraft = null;
+  personPageEditSession = null;
   closePersonPageMenus();
   close("personDialog");
   if (refresh) refreshOpenPersonPage();
@@ -5979,7 +6250,13 @@ function finishPersonPageInlineEdit({ refresh = true } = {}) {
 function requestPersonPageInlineExit() {
   if (!personPageInlineEditing) return true;
   const journeyDirty = journeyEditorHasUnsavedChanges();
-  if ((personPageInlineDirty() || journeyDirty) && !confirm("Vos modifications ne sont pas enregistrées. Abandonner les modifications ?")) return false;
+  if (personPageInlineDirty() || journeyDirty) {
+    const partial = personPageEditSession?.persistedPartially;
+    const message = partial
+      ? "Certaines modifications ont déjà été enregistrées et ne seront pas annulées. Abandonner les autres modifications non enregistrées ?"
+      : "Vos modifications ne sont pas enregistrées. Abandonner les modifications ?";
+    if (!confirm(message)) return false;
+  }
   finishPersonPageInlineEdit();
   return true;
 }
@@ -5993,8 +6270,24 @@ function enterPersonPageInlineEdit() {
   const { tabs, form } = ensurePersonPageInlineHomeAnchors();
   const timeline = $("personLifeTimeline");
   const host = $("personPageEditHost");
+  const originalPerson = person(activePersonPageItem.id) || activePersonPageItem;
+  personPageEditSession = {
+    personId: originalPerson.id,
+    pendingEventId: "",
+    basePerson: clonePersonSessionValue(originalPerson),
+    draftPerson: clonePersonSessionValue(originalPerson),
+    familyDrafts: new Map(),
+    factDrafts: new Map(),
+    pendingAssociationIds: new Set(),
+    documentWorkPending: false,
+    persistedPartially: false,
+    collectionBaseline: new Map([...activeDocumentCollectionStates].map(([id, state]) => [id, clonePersonSessionValue(state)])),
+    associationBaseline: new Map([...journeyDraftAssociations].map(([id, state]) => [id, clonePersonSessionValue(state)]))
+  };
+  activePersonPageItem = personPageEditSession.draftPerson;
   personPageInlineEditing = true;
   personPageInlineInitialDraft = currentPersonPageDraftSignature();
+  personPageEditSession.identityBaselineSignature = personPageInlineInitialDraft;
   renderJourneySection();
   const journeySection = $("personPageDetailedJourney");
   host.hidden = false;
@@ -7599,8 +7892,9 @@ function setRelationBuilderOpen(open, kind = "parent") {
 function renderRelations() {
   const item = person(activeId);
   if (!item) return;
-  const parentFamilies = families.filter(family => (family.childIds || []).includes(item.id));
-  const ownFamilies = families.filter(family => (family.partnerIds || []).includes(item.id));
+  const relationFamilies = personPageEditFamilies();
+  const parentFamilies = relationFamilies.filter(family => (family.childIds || []).includes(item.id));
+  const ownFamilies = relationFamilies.filter(family => (family.partnerIds || []).includes(item.id));
   const parentEntries = parentFamilies.flatMap(family => (family.partnerIds || []).map(parentId => {
     const relative = person(parentId);
     const filiationType = parentChildLinkType(family, parentId, item.id);
@@ -7700,12 +7994,33 @@ async function addPartner() {
   const other = $("partnerSelect").value;
   if (!other) return toast("Choisissez une personne", "error");
   if (ancestorsOf(activeId).has(other) || ancestorsOf(other).has(activeId)) return toast("Un lien de couple ne peut pas relier un parent à son descendant", "error");
-  if (families.some(family => {
+  const relationFamilies = personPageEditFamilies();
+  if (relationFamilies.some(family => {
     const ids = new Set(family.partnerIds || []);
     return ids.has(activeId) && ids.has(other);
   })) return toast("Cette union existe déjà", "info");
-  const single = families.find(family => (family.partnerIds || []).length === 1 && (family.partnerIds || []).includes(activeId));
+  const single = relationFamilies.find(family => (family.partnerIds || []).length === 1 && (family.partnerIds || []).includes(activeId));
   const fields = readPartnerBuilderRelationship(single || null) || {};
+  if (personPageInlineEditing && personPageEditSession) {
+    if (single) {
+      stagePersonPageFamily(single.id, {
+        partnerIds: [activeId, other],
+        parentChildLinks: normalizedParentChildLinks({ ...single, partnerIds: [activeId, other] }),
+        ...fields
+      });
+    } else {
+      const id = doc(refs.families).id;
+      stagePersonPageFamily(id, {
+        partnerIds: [activeId, other], childIds: [], relationType: "unknown",
+        unionDateInfo: { type: "unknown" }, unionPlace: "", endType: "none",
+        endDateInfo: { type: "unknown" }, endPlace: "", parentChildLinks: [],
+        ...fields
+      }, { create: true });
+    }
+    setRelationBuilderOpen(false);
+    toast("Union préparée. Elle sera enregistrée avec la fiche.");
+    return;
+  }
   await ensurePeopleInTree([activeId, other]);
   const batch = writeBatch(db);
   if (single) {
@@ -7734,7 +8049,7 @@ async function addChild() {
   const child = $("childSelect").value;
   if (!child) return toast("Choisissez un enfant", "error");
   const familyId = $("childFamilySelect").value;
-  const family = familyId === "new" ? null : families.find(item => item.id === familyId);
+  const family = familyId === "new" ? null : personPageEditFamilies().find(item => item.id === familyId);
   if (familyId !== "new" && !family) return toast("Ce foyer est introuvable", "error");
   try {
     const types = Object.fromEntries((family?.partnerIds || [activeId]).map(parentId => [parentId, $("childFiliationType").value]));
@@ -7753,18 +8068,21 @@ async function addParent() {
     const parentIds = [firstParentId, secondParentId].filter(Boolean);
     const linkTypes = { [firstParentId]: $("parentFiliationType").value };
     if (secondParentId) linkTypes[secondParentId] = $("parent2FiliationType").value;
-    const familyForUpdate = families.find(family => (family.childIds || []).includes(activeId))
-      || families.find(family => sameIds(family.partnerIds || [], parentIds));
+    const relationFamilies = personPageEditFamilies();
+    const familyForUpdate = relationFamilies.find(family => (family.childIds || []).includes(activeId))
+      || relationFamilies.find(family => sameIds(family.partnerIds || [], parentIds));
     const relationData = readParentBuilderRelationship(familyForUpdate || null);
     await linkChildToParents(activeId, parentIds, "", linkTypes, relationData || {});
-    await journeyFlushDraftAssociations(journeyDraftIdsIn(relationData?.marriageAttestations));
+    if (!(personPageInlineEditing && personPageEditSession)) {
+      await journeyFlushDraftAssociations(journeyDraftIdsIn(relationData?.marriageAttestations));
+    }
     setRelationBuilderOpen(false);
     toast(parentIds.length > 1 ? "Parents rattachés" : "Parent rattaché");
   } catch (error) { toast(error.message || "Lien impossible", "error"); }
 }
 
 async function removeRelation(familyId, personId, type) {
-  const family = families.find(item => item.id === familyId);
+  const family = personPageEditFamilies().find(item => item.id === familyId);
   if (!family) return;
   if (type === "partner" && (family.partnerIds || []).filter(id => id !== personId).length === 0) {
     toast("Retrait bloqué : le foyer doit conserver son contexte historique et ses attestations. Retirez-le des vues sans supprimer son dernier partenaire.", "error");
@@ -7780,6 +8098,14 @@ async function removeRelation(familyId, personId, type) {
   const field = type === "partner" ? "partnerIds" : "childIds";
   const next = (family[field] || []).filter(id => id !== personId);
   const nextFamily = { ...family, [field]: next };
+  if (personPageInlineEditing && personPageEditSession) {
+    stagePersonPageFamily(familyId, {
+      [field]: next,
+      parentChildLinks: normalizedParentChildLinks(nextFamily)
+    });
+    toast("Lien familial retiré du brouillon.");
+    return true;
+  }
   await updateDoc(doc(db, "families", familyId), { [field]: next, parentChildLinks: normalizedParentChildLinks(nextFamily), updatedAt: serverTimestamp() });
   toast("Lien familial dissocié");
 }
@@ -7788,6 +8114,14 @@ async function removeRelation(familyId, personId, type) {
    « Modifier les parents » : aucun fichier ni lien hors de celui concerné
    n'est supprimé, l'union d'origine est conservée. */
 async function applyParentDissociation(plan) {
+  if (personPageInlineEditing && personPageEditSession) {
+    stagePersonPageFamily(plan.familyId, plan.familyUpdate);
+    if (plan.newFamily) {
+      const id = doc(refs.families).id;
+      stagePersonPageFamily(id, plan.newFamily, { create: true });
+    }
+    return true;
+  }
   const batch = writeBatch(db);
   batch.update(doc(db, "families", plan.familyId), { ...plan.familyUpdate, updatedAt: serverTimestamp() });
   if (plan.newFamily) batch.set(doc(refs.families), { ...plan.newFamily, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
@@ -7795,7 +8129,7 @@ async function applyParentDissociation(plan) {
 }
 
 async function dissociateParentFromChild(familyId, parentId, childId) {
-  const family = families.find(item => item.id === familyId);
+  const family = personPageEditFamilies().find(item => item.id === familyId);
   if (!family) return toast("Cette relation est introuvable", "error");
   const plan = planParentDissociation(family, parentId, childId);
   if (!plan.ok) return toast(plan.error, "error");
@@ -7808,7 +8142,8 @@ async function dissociateParentFromChild(familyId, parentId, childId) {
 
 async function addSecondParentToCurrentFamily() {
   const familyId = $("familyDetailsId").value;
-  const family = families.find(item => item.id === familyId);
+  const relationFamilies = personPageEditFamilies();
+  const family = relationFamilies.find(item => item.id === familyId);
   const addedParentId = $("addSecondParentSelect").value;
   const childId = activeId;
   if (!family || !childId) return toast("Cette relation est introuvable", "error");
@@ -7819,7 +8154,7 @@ async function addSecondParentToCurrentFamily() {
   }
   if (ancestorsOf(addedParentId).has(childId)) return toast("Ce lien créerait une boucle dans l’arbre", "error");
 
-  const targetFamily = families.find(candidate => candidate.id !== family.id
+  const targetFamily = relationFamilies.find(candidate => candidate.id !== family.id
     && sameIds(candidate.partnerIds || [], [existingParentId, addedParentId]));
   const familyFields = readFamilyDetailsChangedFields(family, { allowDeleteLocationInfo: Boolean(targetFamily) });
   const stagedAttestations = pendingRelationAttestations.addParent || [];
@@ -7830,8 +8165,8 @@ async function addSecondParentToCurrentFamily() {
   }
   const existingParentFiliation = document.querySelector(`[data-filiation-index][data-parent-id="${CSS.escape(existingParentId)}"][data-child-id="${CSS.escape(childId)}"]`)?.value
     || parentChildLinkType(family, existingParentId, childId);
-  const plan = planSecondParentAddition({
-    families,
+  let plan = planSecondParentAddition({
+    families: relationFamilies,
     sourceFamilyId: family.id,
     childId,
     addedParentId,
@@ -7842,6 +8177,42 @@ async function addSecondParentToCurrentFamily() {
   if (!plan.ok) return toast(plan.error, "error");
 
   try {
+    if (personPageInlineEditing && personPageEditSession) {
+      const stagedSource = personPageEditSession.familyDrafts.get(plan.sourceFamilyId);
+      const consumedDraftFamily = stagedSource?.action === "create"
+        && plan.sourceUpdate.childIds.length === 0 && !plan.targetFamilyId;
+      if (consumedDraftFamily) {
+        const target = plan.createFamily;
+        const source = stagedSource.draft;
+        const attestations = [
+          ...lifeAttestations({ attestations: source.marriageAttestations }),
+          ...lifeAttestations({ attestations: target.marriageAttestations })
+        ];
+        const uniqueAttestations = [...new Map(attestations.map(value => [value.id, value])).values()];
+        plan = {
+          ...plan,
+          createFamily: {
+            ...target, ...source,
+            partnerIds: target.partnerIds, childIds: target.childIds,
+            parentChildLinks: target.parentChildLinks,
+            marriageAttestations: uniqueAttestations
+          }
+        };
+        personPageEditSession.familyDrafts.delete(plan.sourceFamilyId);
+      } else {
+        stagePersonPageFamily(plan.sourceFamilyId, plan.sourceUpdate);
+      }
+      if (plan.targetFamilyId) stagePersonPageFamily(plan.targetFamilyId, plan.familyUpdate);
+      else if (plan.createFamily) {
+        const id = doc(refs.families).id;
+        stagePersonPageFamily(id, plan.createFamily, { create: true });
+      }
+      journeyClearPendingRelationAttestations("addParent");
+      renderPendingRelationAttestations("addParent");
+      $("familyDetailsDialog").close();
+      toast("Second parent préparé. Il sera enregistré avec la fiche.");
+      return;
+    }
     await ensurePeopleInTree([childId, existingParentId, addedParentId]);
     const batch = writeBatch(db);
     const createdTargetRef = plan.targetFamilyId ? null : doc(refs.families);
@@ -7871,7 +8242,7 @@ async function addSecondParentToCurrentFamily() {
 
 function ancestorsOf(personId, seen = new Set()) {
   if (seen.has(personId)) return seen;
-  for (const family of families.filter(item => (item.childIds || []).includes(personId))) {
+  for (const family of personPageEditFamilies().filter(item => (item.childIds || []).includes(personId))) {
     for (const parentId of family.partnerIds || []) {
       if (!seen.has(parentId)) {
         seen.add(parentId);
@@ -7888,26 +8259,47 @@ function sameIds(left = [], right = []) {
 }
 
 async function linkChildToParents(childId, requestedParentIds, preferredFamilyId = "", linkTypes = {}, familyFields = {}) {
+  const relationFamilies = personPageEditFamilies();
   const parentIds = [...new Set(requestedParentIds.filter(Boolean))];
   if (!childId || !parentIds.length) throw new Error("Choisissez l’enfant et au moins un parent");
   if (parentIds.length > 2) throw new Error("Un foyer ne peut pas contenir plus de deux parents");
   if (parentIds.includes(childId)) throw new Error("Une personne ne peut pas être son propre parent");
   if (parentIds.some(parentId => ancestorsOf(parentId).has(childId))) throw new Error("Ce lien créerait une boucle dans l’arbre");
 
-  const childFamilies = families.filter(item => (item.childIds || []).includes(childId));
+  const childFamilies = relationFamilies.filter(item => (item.childIds || []).includes(childId));
   if (childFamilies.length > 1) throw new Error("Cette personne est déjà rattachée à plusieurs foyers. Corrigez d’abord ses liens existants.");
-  let family = preferredFamilyId ? families.find(item => item.id === preferredFamilyId) : childFamilies[0];
+  let family = preferredFamilyId ? relationFamilies.find(item => item.id === preferredFamilyId) : childFamilies[0];
   if (family && childFamilies.length && childFamilies[0].id !== family.id) throw new Error("Cet enfant est déjà rattaché à un autre foyer");
-  if (!family) family = families.find(item => sameIds(item.partnerIds || [], parentIds));
+  if (!family) family = relationFamilies.find(item => sameIds(item.partnerIds || [], parentIds));
 
   const mergedParents = [...new Set([...(family?.partnerIds || []), ...parentIds])];
   if (mergedParents.length > 2) throw new Error("Cet enfant possède déjà deux parents dans son foyer");
   if (mergedParents.includes(childId)) throw new Error("Une personne ne peut pas être partenaire et enfant dans le même foyer");
   if (family && (family.childIds || []).includes(childId) && sameIds(family.partnerIds || [], mergedParents)) throw new Error("Ce lien existe déjà");
 
-  await ensurePeopleInTree([childId, ...mergedParents]);
   const nextFamily = { ...(family || {}), partnerIds: mergedParents, childIds: [...new Set([...(family?.childIds || []), childId])] };
   const parentChildLinks = normalizedParentChildLinks(nextFamily).map(link => link.childId === childId && Object.prototype.hasOwnProperty.call(linkTypes, link.parentId) ? { ...link, type: normalizeFiliationType(linkTypes[link.parentId]) } : link);
+  if (personPageInlineEditing && personPageEditSession) {
+    const patch = {
+      partnerIds: mergedParents,
+      childIds: nextFamily.childIds,
+      parentChildLinks,
+      ...familyFields
+    };
+    if (family) {
+      stagePersonPageFamily(family.id, patch);
+      return family.id;
+    }
+    const id = doc(refs.families).id;
+    stagePersonPageFamily(id, {
+      partnerIds: mergedParents, childIds: [childId], relationType: "unknown",
+      unionDateInfo: { type: "unknown" }, unionPlace: "", endType: "none",
+      endDateInfo: { type: "unknown" }, endPlace: "", parentChildLinks,
+      ...familyFields
+    }, { create: true });
+    return id;
+  }
+  await ensurePeopleInTree([childId, ...mergedParents]);
   if (family) {
     await updateDoc(doc(db, "families", family.id), {
       partnerIds: mergedParents,
@@ -7963,7 +8355,7 @@ function readFamilyDetailsChangedFields(family, { allowDeleteLocationInfo = true
   if (currentUnionPlace.text.trim() !== previousUnionPlace) {
     data.unionPlace = currentUnionPlace.text.trim();
     if (currentUnionPlace.placeInfo) data.unionPlaceInfo = currentUnionPlace.placeInfo;
-    else if (allowDeleteLocationInfo && family.unionPlaceInfo) data.unionPlaceInfo = deleteField();
+    else if (allowDeleteLocationInfo && family.unionPlaceInfo) data.unionPlaceInfo = personPageInlineEditing ? null : deleteField();
   }
   const currentUnionDate = readGenealogyDateForm("union");
   const previousUnionDate = normalizeGenealogyDate(family.unionDateInfo, family.marriageDate || family.unionDate);
@@ -7975,7 +8367,7 @@ function readFamilyDetailsChangedFields(family, { allowDeleteLocationInfo = true
   if (currentEndPlace.text.trim() !== String(family.endPlace || "").trim()) {
     data.endPlace = currentEndPlace.text.trim();
     if (currentEndPlace.placeInfo) data.endPlaceInfo = currentEndPlace.placeInfo;
-    else if (allowDeleteLocationInfo && family.endPlaceInfo) data.endPlaceInfo = deleteField();
+    else if (allowDeleteLocationInfo && family.endPlaceInfo) data.endPlaceInfo = personPageInlineEditing ? null : deleteField();
   }
   const currentEndDate = readGenealogyDateForm("end");
   const previousEndDate = normalizeGenealogyDate(family.endDateInfo, family.separationDate || family.divorceDate);
@@ -8102,7 +8494,7 @@ function openFamilyDetails(familyId) {
     journeyPendingEntryAttestationParent = null;
     renderJourneyEditorSurface(previousKind);
   }
-  const family = families.find(item => item.id === familyId);
+  const family = personPageEditFamilies().find(item => item.id === familyId);
   if (!family) return toast("Cette relation est introuvable", "error");
   const current = person(activeId);
   const currentIsPartner = (family.partnerIds || []).includes(activeId);
@@ -8158,7 +8550,7 @@ async function saveFamilyDetails(event) {
   }
   const submitButton = event.submitter;
   const familyId = $("familyDetailsId").value;
-  const family = families.find(item => item.id === familyId);
+  const family = personPageEditFamilies().find(item => item.id === familyId);
   if (!family) return toast("Cette relation est introuvable", "error");
   try {
     const unionDateInfo = readGenealogyDateForm("union");
@@ -8167,11 +8559,24 @@ async function saveFamilyDetails(event) {
     const parentChildLinks = normalizedParentChildLinks(family).map(link => ({ ...link, type: editedLinks.get(`${link.parentId}:${link.childId}`) || link.type }));
     const data = {
       relationType: normalizeRelationType($("familyRelationType").value), unionDateInfo,
-      endType: normalizeEndType($("familyEndType").value), endDateInfo, parentChildLinks,
-      updatedAt: serverTimestamp()
+      endType: normalizeEndType($("familyEndType").value), endDateInfo, parentChildLinks
     };
-    applyLocationField(data, "unionPlace", family, true);
-    applyLocationField(data, "endPlace", family, true);
+    const deleteFields = [];
+    for (const inputId of ["unionPlace", "endPlace"]) {
+      const definition = locationFieldDefinitions[inputId];
+      const value = readLocationField(inputId);
+      data[definition.textKey] = value.text;
+      if (value.placeInfo) data[definition.infoKey] = value.placeInfo;
+      else if (family[definition.infoKey]) deleteFields.push(definition.infoKey);
+    }
+    if (personPageInlineEditing && personPageEditSession) {
+      stagePersonPageFamily(familyId, data, { deleteFields });
+      $("familyDetailsDialog").close();
+      toast("Détails de la relation préparés. Ils seront enregistrés avec la fiche.");
+      returnFromFamilyDetails();
+      return;
+    }
+    data.updatedAt = serverTimestamp();
     await withButtonPending(submitButton, () => updateDoc(doc(db, "families", familyId), data));
     $("familyDetailsDialog").close();
     toast("Détails de la relation enregistrés");
@@ -18518,6 +18923,184 @@ $("signupForm").addEventListener("submit", async event => {
   } finally { setButtonPending($("signupSubmitBtn"), false); }
 });
 
+function personPageEditCollectionDocumentIds() {
+  if (!personPageEditSession) return [];
+  const ids = new Set([
+    ...personPageEditSession.collectionBaseline.keys(),
+    ...activeDocumentCollectionStates.keys()
+  ]);
+  return [...ids].filter(id => stablePersonSessionValue(activeDocumentCollectionStates.get(id))
+    !== stablePersonSessionValue(personPageEditSession.collectionBaseline.get(id)));
+}
+
+function applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan) {
+  const current = person(id) || personPageEditSession?.basePerson || {};
+  const updated = { ...current };
+  for (const key of personFields) updated[key] = data[key];
+  updated.birthDateInfo = birthDateInfo;
+  updated.deathDateInfo = deathDateInfo;
+  if (birthDateInfo.type === "exact") updated.birthDate = birthDateInfo.value;
+  else delete updated.birthDate;
+  if (deathDateInfo.type === "exact") updated.deathDate = deathDateInfo.value;
+  else delete updated.deathDate;
+  const birthPlace = readLocationField("place");
+  const deathPlace = readLocationField("deathPlace");
+  updated.place = birthPlace.text;
+  updated.deathPlace = deathPlace.text;
+  if (birthPlace.placeInfo) updated.birthPlaceInfo = birthPlace.placeInfo;
+  else delete updated.birthPlaceInfo;
+  if (deathPlace.placeInfo) updated.deathPlaceInfo = deathPlace.placeInfo;
+  else delete updated.deathPlaceInfo;
+  if (nameVariantsPlan.action === "set") updated.nameVariants = nameVariantsPlan.value;
+  else if (nameVariantsPlan.action === "delete") delete updated.nameVariants;
+  updated.updatedBy = data.updatedBy;
+  updated.updatedByName = data.updatedByName;
+  if (personPageEditSession) personPageEditSession.basePerson = clonePersonSessionValue(updated);
+  const listFields = personSessionListFields;
+  const merged = { ...updated };
+  for (const field of listFields) {
+    if (personPageEditSession?.draftPerson && Object.hasOwn(personPageEditSession.draftPerson, field)) {
+      merged[field] = personPageEditSession.draftPerson[field];
+    }
+  }
+  people = people.map(record => record.id === id ? merged : record);
+  if (personPageEditSession) {
+    personPageEditSession.draftPerson = clonePersonSessionValue(merged);
+    activePersonPageItem = personPageEditSession.draftPerson;
+  } else if (activePersonPageItem?.id === id) activePersonPageItem = merged;
+  return merged;
+}
+
+async function persistPersonPageIdentity(id, data, basePerson) {
+  const personRef = doc(db, "people", id);
+  await runTransaction(db, async transaction => {
+    const snapshot = await transaction.get(personRef);
+    if (!snapshot.exists()) throw new Error("La personne n’existe plus. Rechargez la fiche.");
+    const current = snapshot.data();
+    const checkedFields = Object.keys(data).filter(field =>
+      !["updatedAt", "updatedBy", "updatedByName"].includes(field));
+    for (const field of checkedFields) {
+      const expectedExists = Object.hasOwn(basePerson, field);
+      const currentExists = Object.hasOwn(current, field);
+      if (expectedExists !== currentExists
+        || (expectedExists && stablePersonSessionValue(basePerson[field]) !== stablePersonSessionValue(current[field]))) {
+        throw new Error(`Le champ « ${field} » a été modifié depuis l’ouverture de la fiche. Vos saisies restent dans le brouillon; rechargez avant de réessayer.`);
+      }
+    }
+    transaction.update(personRef, data);
+  });
+}
+
+function applyCommittedPersonPageSessionLists(id, changes, familyChanges) {
+  const current = person(id) || personPageEditSession?.draftPerson || {};
+  const updated = { ...current, ...clonePersonSessionValue(changes) };
+  people = people.map(record => record.id === id ? updated : record);
+  for (const [familyId, entry] of personPageEditSession.familyDrafts) {
+    if (entry.action === "create") {
+      if (!families.some(family => family.id === familyId)) families = [...families, clonePersonSessionValue(entry.draft)];
+      continue;
+    }
+    families = families.map(family => family.id === familyId ? clonePersonSessionValue(entry.draft) : family);
+  }
+  personPageEditSession.basePerson = clonePersonSessionValue(updated);
+  personPageEditSession.draftPerson = clonePersonSessionValue(updated);
+  personPageEditSession.familyDrafts.clear();
+  activePersonPageItem = personPageEditSession.draftPerson;
+  personPageEditSession.persistedPartially = true;
+  void familyChanges;
+}
+
+async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan) {
+  const session = personPageEditSession;
+  if (!session || session.personId !== id) throw new Error("La session de modification a changé. Rechargez la fiche.");
+  const identitySignature = currentPersonPageDraftSignature();
+  if (identitySignature !== session.identityBaselineSignature) {
+    await persistPersonPageIdentity(id, data, session.basePerson);
+    applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan);
+    session.identityBaselineSignature = identitySignature;
+    personPageInlineInitialDraft = identitySignature;
+    session.persistedPartially = true;
+  }
+
+  const { expected, changes } = personPageEditPersonChanges();
+  const familyChanges = personPageEditFamilyChanges();
+  if (Object.keys(changes).length || familyChanges.length) {
+    if (!session.pendingEventId) session.pendingEventId = doc(refs.genealogyEvents).id;
+    await genealogyBusinessCommand("person.edit-session", {
+      personId: id, expected, changes, familyChanges, eventId: session.pendingEventId,
+      reason: "Enregistrement de la session d’édition de la fiche Personne"
+    });
+    applyCommittedPersonPageSessionLists(id, changes, familyChanges);
+    session.pendingEventId = "";
+  }
+
+  for (const [factId, operation] of [...session.factDrafts]) {
+    if (operation.action === "revise") {
+      await genealogyFactStore.revise({
+        id: factId,
+        expectedRevisionId: operation.expectedRevisionId,
+        revisionId: operation.revisionId,
+        eventId: operation.eventId,
+        data: operation.data,
+        actorUid: auth.currentUser?.uid || null,
+        reason: operation.reason
+      });
+    } else if (operation.action === "retract") {
+      await genealogyFactStore.retract({
+        id: factId,
+        expectedRevisionId: operation.expectedRevisionId,
+        revisionId: operation.revisionId,
+        eventId: operation.eventId,
+        reason: operation.reason
+      });
+    }
+    session.factDrafts.delete(factId);
+    genealogyRecords.genealogyFacts = (genealogyRecords.genealogyFacts || []).map(head =>
+      head.id === factId ? {
+        ...head,
+        revisionId: operation.revisionId, version: (head.version || 1) + 1,
+        ...(operation.action === "retract" ? { state: "retracted" } : {})
+      } : head);
+    if (["revise", "retract"].includes(operation.action)) {
+      const previousRevision = (genealogyRecords.genealogyFactRevisions || [])
+        .find(revision => revision.id === operation.expectedRevisionId);
+      genealogyRecords.genealogyFactRevisions = [
+        ...(genealogyRecords.genealogyFactRevisions || []).filter(revision => revision.id !== operation.revisionId),
+        {
+          id: operation.revisionId, objectId: factId,
+          revisionNumber: (genealogyRecords.genealogyFacts.find(head => head.id === factId)?.version || 2),
+          previousRevisionId: operation.expectedRevisionId,
+          data: operation.action === "retract" ? previousRevision?.data : operation.data
+        }
+      ];
+    }
+  }
+
+  const pendingAssociationIds = [...session.pendingAssociationIds];
+  const proofSummary = pendingAssociationIds.length
+    ? await journeyFlushDraftAssociations(pendingAssociationIds)
+    : null;
+  const collectionDocumentIds = personPageEditCollectionDocumentIds();
+  const collectedSummary = collectionDocumentIds.length
+    ? await persistCollectedInformations(collectionDocumentIds)
+    : null;
+  reportCollectedOutcome(collectedSummary, proofSummary);
+  const partial = Boolean(proofSummary?.failed || proofSummary?.blocked
+    || collectedSummary?.failed || collectedSummary?.deferred || collectedSummary?.blocked
+    || collectedSummary?.proofFailures);
+  if (partial) {
+    session.documentWorkPending = true;
+    session.persistedPartially = true;
+    throw new Error("Les modifications de la fiche ont été enregistrées, mais une partie des justificatifs ou informations documentaires reste à traiter. Réessayez l’enregistrement; les opérations déjà réussies ne seront pas annulées.");
+  }
+
+  session.collectionBaseline = new Map([...activeDocumentCollectionStates].map(([documentId, state]) => [documentId, clonePersonSessionValue(state)]));
+  session.associationBaseline = new Map([...journeyDraftAssociations].map(([attestationId, state]) => [attestationId, clonePersonSessionValue(state)]));
+  session.pendingAssociationIds.clear();
+  session.documentWorkPending = false;
+  return true;
+}
+
 $("personForm").addEventListener("submit", async event => {
   event.preventDefault();
   if (personFormSaving) return;
@@ -18563,14 +19146,20 @@ $("personForm").addEventListener("submit", async event => {
     const duplicate = people.find(item => item.id !== id && searchable(item.firstName) === searchable(data.firstName) && searchable(item.lastName) === searchable(data.lastName) && (birthLabel === "—" || formatGenealogyDate(item.birthDateInfo, item.birthDate) === birthLabel));
     if (duplicate && !confirm(`Une fiche proche existe déjà : ${nameOf(duplicate.id)}${birthLabel !== "—" ? ` (${birthLabel})` : ""}.\n\nEnregistrer quand même cette personne ?`)) return;
     if (id) {
-      await updateDoc(doc(db, "people", id), data);
+      const saveFromPersonPageSession = personPageInlineEditing && personPageEditSession;
+      if (saveFromPersonPageSession) {
+        await persistPersonPageEditSession(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan);
+      } else {
+        await updateDoc(doc(db, "people", id), data);
+      }
       focusAfterRender = id;
-      if (personPageInlineEditing) finishPersonPageInlineEdit();
+      if (saveFromPersonPageSession) finishPersonPageInlineEdit({ discardDrafts: false });
+      else if (personPageInlineEditing) finishPersonPageInlineEdit();
       else {
         close("personDialog");
         refreshOpenPersonPage();
       }
-      toast("Personne mise à jour");
+      toast(saveFromPersonPageSession ? "Fiche Personne enregistrée." : "Personne mise à jour");
     } else {
       const createData = { ...data };
       const destinationTreeId = personDialogSource === "directory" ? $("personTreeSelect").value : personCreationTreeId;
@@ -18622,7 +19211,11 @@ $("personForm").addEventListener("submit", async event => {
   } catch (error) {
     console.error(error);
     const errorText = `${error.code || ""} ${error.message || ""}`;
-    const message = /permission-denied|insufficient permissions/i.test(errorText)
+    const message = personPageEditSession?.persistedPartially
+      ? `Enregistrement partiel : les modifications déjà confirmées restent enregistrées; le reste du brouillon est conservé pour une nouvelle tentative. ${error.message || ""}`.trim()
+      : personPageInlineEditing && /permission-denied|insufficient permissions/i.test(errorText)
+        ? "Enregistrement refusé par le serveur. Les saisies de la fiche sont conservées; aucune restauration compensatoire n’a été tentée."
+      : /permission-denied|insufficient permissions/i.test(errorText)
       ? "Création refusée par les règles Firestore. L’arbre choisi est peut-être en cours de suppression ou votre accès est insuffisant. Aucune fiche n’a été créée."
       : /unavailable|network|offline|failed to fetch|deadline-exceeded/i.test(errorText)
         ? "Connexion impossible : la fiche n’a pas pu être enregistrée. Réessayez sans fermer ce formulaire."
@@ -18934,7 +19527,8 @@ function syncJourneyEntryDialog() {
   const signature = `${kind}:${editing ? "edit" : "add"}:${entryId}`;
   if (dialog.open && signature === journeyEntryDialogSignature) return;
   const entry = editing
-    ? personLifeList(activePersonPageItem, journeyFieldFor(kind)).find(value => value.id === entryId)
+    ? (kind === "profession" ? personProfessionViews(activePersonPageItem) : personLifeList(activePersonPageItem, journeyFieldFor(kind)))
+      .find(value => value.id === entryId)
     : null;
   const template = document.createElement("template");
   template.innerHTML = journeyEntryFormMarkup(kind, entry);
@@ -19219,8 +19813,39 @@ async function journeySaveEntry() {
   if (type === "event" && countryCode) entryFields.countryCode = countryCode;
   const item = activePersonPageItem;
   if (!item) return;
+  const factEntry = type === "profession" && journeyEditor.mode === "edit"
+    ? personProfessionViews(item).find(value => value.id === journeyEditor.entryId && value.source === "fact")
+    : null;
+  if (factEntry) {
+    const current = personPageEditSession?.factDrafts.get(factEntry.id);
+    const previousData = current?.data || {
+      schemaVersion: 1, factType: "profession", label: factEntry.label,
+      dateInfo: factEntry.dateInfo || null, place: factEntry.place || null, attributes: {}
+    };
+    const data = {
+      schemaVersion: 1, factType: "profession", label: entryFields.label,
+      dateInfo: entryFields.dateInfo || null, place: entryFields.place || null,
+      attributes: previousData.attributes || {}
+    };
+    if (JSON.stringify(previousData) !== JSON.stringify(data)) {
+      stagePersonPageFactDraft(factEntry.id, {
+        action: "revise", expectedRevisionId: current?.expectedRevisionId || factEntry.revisionId,
+        revisionId: current?.revisionId || createGenealogyId(collection(db, "genealogyFactRevisions")),
+        eventId: current?.eventId || createGenealogyId(collection(db, "genealogyEvents")),
+        data, reason: "Correction d’une profession autonome depuis le parcours détaillé"
+      });
+    }
+    journeyEditor = null;
+    journeyEditorBaseline = null;
+    toast("Profession autonome préparée. Elle sera enregistrée avec la fiche.");
+    renderJourneySection({ preserveForm: false });
+    return;
+  }
   const field = journeyFieldFor(type);
-  const list = personLifeList(item, field).map(entry => ({ ...entry }));
+  const sourceList = personLifeList(item, field);
+  const list = (type === "profession" && personPageInlineEditing
+    ? sessionProfessionEditorList(item, sourceList)
+    : sourceList).map(entry => ({ ...entry }));
   const pendingAttestations = journeyPendingEntryAttestations.map(attestation => ({
     ...attestation,
     documentIds: [...(attestation.documentIds || [])],
@@ -19242,21 +19867,26 @@ async function journeySaveEntry() {
       return updated;
     });
   }
-  const saved = type === "profession"
+  const stagedInPersonSession = personPageInlineEditing && personPageEditSession;
+  const saved = type === "profession" && !stagedInPersonSession
     ? await journeyWriteLegacyProfessionCommand(item.id, journeyEditor.mode === "edit" ? entryId : null,
       next.find(entry => entry.id === entryId), pendingAttestations)
     : await journeyWriteSnapshot(item.id, field, next);
   if (!saved) return;
-  if (type === "profession") {
+  if (type === "profession" && !stagedInPersonSession) {
     const updated = { ...item, professions: next };
     people = people.map(record => record.id === item.id ? updated : record);
     if (activePersonPageItem?.id === item.id) activePersonPageItem = updated;
   }
   /* §14.3 : seules les associations des attestations réellement écrites sont
      promues en Preuves ; un abandon du formulaire ne laisse rien derrière. */
-  const flushedAssociations = await journeyFlushDraftAssociations(pendingAttestations.map(value => value.id));
+  const flushedAssociations = stagedInPersonSession
+    ? null
+    : await journeyFlushDraftAssociations(pendingAttestations.map(value => value.id));
   const label = { residence: "Résidence", profession: "Profession", event: "Événement" }[type];
-  toast(`${label} ${journeyEditor.mode === "add" ? "enregistrée" : "modifiée"}.${journeyAssociationFlushLabel(flushedAssociations)}`);
+  toast(stagedInPersonSession
+    ? `${label} ${journeyEditor.mode === "add" ? "ajoutée" : "modifiée"} au brouillon de la fiche.`
+    : `${label} ${journeyEditor.mode === "add" ? "enregistrée" : "modifiée"}.${journeyAssociationFlushLabel(flushedAssociations)}`);
   journeyEditor = null;
   journeyEditorBaseline = null;
   journeyClearPendingEntryAttestations();
@@ -19445,6 +20075,9 @@ function journeyStashDraftAssociations(attestationId) {
     composerSourcePlaceInfo: draft.composerSourcePlaceInfo,
     composerReferenceDateInfo: draft.composerReferenceDateInfo
   });
+  if (personPageInlineEditing && personPageEditSession) {
+    personPageEditSession.pendingAssociationIds.add(attestationId);
+  }
   return pending;
 }
 
@@ -19461,6 +20094,11 @@ async function journeyFlushDraftAssociations(attestationIds = []) {
     journeyDraftAssociations.delete(id);
     if (!stashed) continue;
     const partial = await journeyPersistAttestationAssociations(stashed);
+    if (partial.failed || partial.blocked) {
+      journeyDraftAssociations.set(id, stashed);
+    } else {
+      personPageEditSession?.pendingAssociationIds.delete(id);
+    }
     summary.created += partial.created;
     summary.updated += partial.updated;
     summary.removed += partial.removed;
@@ -19477,13 +20115,17 @@ function journeyForgetDraftAssociations(attestationId) {
 }
 
 function journeyClearPendingEntryAttestations() {
-  for (const attestation of journeyPendingEntryAttestations) journeyForgetDraftAssociations(attestation?.id);
+  for (const attestation of journeyPendingEntryAttestations) {
+    if (!personPageEditSession?.pendingAssociationIds.has(attestation?.id)) journeyForgetDraftAssociations(attestation?.id);
+  }
   journeyPendingEntryAttestations.splice(0, journeyPendingEntryAttestations.length);
 }
 
 function journeyClearPendingRelationAttestations(kind) {
   if (!Object.hasOwn(pendingRelationAttestations, kind)) return;
-  for (const attestation of pendingRelationAttestations[kind] || []) journeyForgetDraftAssociations(attestation?.id);
+  for (const attestation of pendingRelationAttestations[kind] || []) {
+    if (!personPageEditSession?.pendingAssociationIds.has(attestation?.id)) journeyForgetDraftAssociations(attestation?.id);
+  }
   pendingRelationAttestations[kind].splice(0, pendingRelationAttestations[kind].length);
 }
 
@@ -19721,15 +20363,32 @@ async function journeySaveAttestationApply() {
   const hasPreparedOfficialWork = hasPendingCollectionWork
     || journeyAttestationDraft.associations.some(association => !association.existing || association.pendingRevision)
     || journeyAttestationDraft.removedExisting.length > 0;
-  const saved = hasPreparedOfficialWork
-    ? true
-    : majorTarget
-      ? await lifeEventWriteAttestations(majorTarget, next)
-    : await journeyWriteSnapshot(item.id, field, next);
+  const stagedInPersonSession = personPageInlineEditing && personPageEditSession;
+  const saved = stagedInPersonSession
+    ? hasPreparedOfficialWork
+      ? true
+      : majorTarget
+        ? await lifeEventWriteAttestations(majorTarget, next)
+        : await journeyWriteSnapshot(item.id, field, next)
+    : hasPreparedOfficialWork
+      ? true
+      : majorTarget
+        ? await lifeEventWriteAttestations(majorTarget, next)
+        : await journeyWriteSnapshot(item.id, field, next);
   if (!saved) return;
-  const proofSummary = await journeyPersistAttestationAssociations();
-  const collectedSummary = await persistCollectedInformations();
-  const savedLabel = journeyEditor.mode === "add" ? "Justificatif enregistré." : "Justificatif modifié.";
+  if (stagedInPersonSession) {
+    journeyStashDraftAssociations(attId);
+    personPageEditSession.documentWorkPending = personPageEditHasPendingDocumentChanges();
+  }
+  const proofSummary = stagedInPersonSession
+    ? { created: 0, updated: 0, removed: 0, preserved: 0, existing: 0, failed: 0, blocked: false }
+    : await journeyPersistAttestationAssociations();
+  const collectedSummary = stagedInPersonSession
+    ? { registered: 0, proposed: 0, failed: 0, deferred: 0, proofs: 0, proofFailures: 0, blocked: 0 }
+    : await persistCollectedInformations();
+  const savedLabel = stagedInPersonSession
+    ? (journeyEditor.mode === "add" ? "Justificatif ajouté" : "Justificatif modifié") + " au brouillon de la fiche."
+    : journeyEditor.mode === "add" ? "Justificatif enregistré." : "Justificatif modifié.";
   const parts = [savedLabel];
   if (preservedReferenceCount) {
     parts.push(`${preservedReferenceCount} référence${preservedReferenceCount > 1 ? "s" : ""} non disponible${preservedReferenceCount > 1 ? "s" : ""} dans ce contexte conservée${preservedReferenceCount > 1 ? "s" : ""}.`);
@@ -19754,7 +20413,7 @@ async function journeySaveAttestationApply() {
   if (proofSummary.failed || proofSummary.blocked
     || collectedSummary?.failed || collectedSummary?.deferred || collectedSummary?.blocked
     || collectedSummary?.proofFailures
-    || collectedAllItems().some(information => information.selected && information.status !== "registered")) {
+    || (!stagedInPersonSession && collectedAllItems().some(information => information.selected && information.status !== "registered"))) {
     /* Les cartes et leurs erreurs restent dans la modale pour correction ou
        nouvel essai ; aucune saisie non enregistrée n'est abandonnée. */
     return;
@@ -19774,8 +20433,33 @@ async function journeyDeleteEntry(type, entryId) {
   if (!journeyConfirmDiscard()) return;
   const item = activePersonPageItem;
   if (!item) return;
+  const autonomousFact = type === "profession"
+    ? personProfessionViews(item).find(value => value.id === entryId && value.source === "fact")
+    : null;
+  if (autonomousFact) {
+    if (!personPageInlineEditing || !isAdminUser()) {
+      toast("Le retrait d’une profession autonome exige un compte administrateur et la fiche en modification.", "error");
+      return false;
+    }
+    if (!window.confirm("Retirer cette profession officielle ? Le fait sera archivé logiquement; ses révisions, justificatifs et informations documentaires resteront conservés.")) return;
+    const pending = personPageEditSession.factDrafts.get(entryId);
+    stagePersonPageFactDraft(entryId, {
+      action: "retract",
+      expectedRevisionId: pending?.expectedRevisionId || autonomousFact.revisionId,
+      revisionId: pending?.action === "retract"
+        ? pending.revisionId : createGenealogyId(collection(db, "genealogyFactRevisions")),
+      eventId: pending?.action === "retract"
+        ? pending.eventId : createGenealogyId(collection(db, "genealogyEvents")),
+      reason: "Retrait logique d’une profession autonome depuis le parcours détaillé"
+    });
+    toast("Retrait logique préparé. Il sera enregistré avec la fiche.");
+    return true;
+  }
   const field = journeyFieldFor(type);
-  const list = personLifeList(item, field);
+  const sourceList = personLifeList(item, field);
+  const list = type === "profession" && personPageInlineEditing
+    ? sessionProfessionEditorList(item, sourceList)
+    : sourceList;
   const entry = list.find(value => value.id === entryId);
   if (!entry) return;
   const count = lifeAttestations(entry).length;
@@ -19792,7 +20476,9 @@ async function journeyDeleteEntry(type, entryId) {
   if (!window.confirm(message)) return;
   const saved = await journeyWriteSnapshot(item.id, field, list.filter(value => value.id !== entryId));
   if (!saved) return;
-  toast(type === "residence" ? "Résidence supprimée." : type === "profession" ? "Profession supprimée." : "Événement supprimé.");
+  toast(personPageInlineEditing
+    ? `${type === "residence" ? "Résidence" : type === "profession" ? "Profession" : "Événement"} retiré du brouillon.`
+    : type === "residence" ? "Résidence supprimée." : type === "profession" ? "Profession supprimée." : "Événement supprimé.");
   if (journeyEditor?.entryId === entryId) {
     journeyEditor = null;
     journeyEditorBaseline = null;
@@ -19819,7 +20505,7 @@ async function journeyDeleteAttestation(type, entryId, attId) {
     ? await lifeEventWriteAttestations(majorTarget, next)
     : await journeyWriteSnapshot(item.id, field, next);
   if (!saved) return;
-  toast("Attestation supprimée.");
+  toast(personPageInlineEditing ? "Justificatif retiré du brouillon." : "Attestation supprimée.");
   if (journeyEditor?.attId === attId) {
     journeyEditor = null;
     journeyEditorBaseline = null;
@@ -19831,6 +20517,14 @@ async function journeyDeleteAttestation(type, entryId, attId) {
 
 async function journeyWriteSnapshot(personId, field, value) {
   const id = personId;
+  if (personPageInlineEditing && personPageEditSession?.personId === id) {
+    if (!personSessionListFields.includes(field)) {
+      throw new Error("Cette liste ne peut pas être modifiée dans la session de la fiche.");
+    }
+    personPageEditSession.draftPerson[field] = clonePersonSessionValue(value);
+    activePersonPageItem = personPageEditSession.draftPerson;
+    return true;
+  }
   const data = { [field]: value };
   try {
     await updateDoc(doc(db, "people", id), data);
@@ -19846,6 +20540,19 @@ async function journeyWriteSnapshot(personId, field, value) {
 }
 
 async function lifeEventWriteAttestations(target, next) {
+  if (personPageInlineEditing && personPageEditSession) {
+    if (target.kind === "marriage") {
+      const family = personPageEditFamilies().find(item => item.id === target.id);
+      if (!family) return false;
+      stagePersonPageFamily(target.id, { marriageAttestations: clonePersonSessionValue(next) });
+    } else {
+      const field = target.kind === "birth" ? "birthAttestations" : "deathAttestations";
+      const record = personPageEditSession.draftPerson;
+      record[field] = clonePersonSessionValue(next);
+      activePersonPageItem = record;
+    }
+    return true;
+  }
   try {
     if (target.kind === "marriage") {
       await updateDoc(doc(db, "families", target.id), { marriageAttestations: next, updatedAt: serverTimestamp() });

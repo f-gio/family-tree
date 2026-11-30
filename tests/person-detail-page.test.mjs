@@ -130,6 +130,29 @@ window.__personPageTest = {
   updateFamilyDetails(id, data) {
     families = families.map(item => item.id === id ? { ...item, ...data } : item);
   },
+  updatePersonIdentity(id, data) {
+    this.update(id, data);
+  },
+  seedDetailedLifeEvent() {
+    const item = people.find(personItem => personItem.id === "person-page-a");
+    item.lifeEvents = [{
+      id: "person-page-detailed-event",
+      kind: "baptism",
+      label: "Baptême d’Ada",
+      dateInfo: { type: "year", year: 1910 },
+      place: "Orino",
+      showInLifeTimeline: false,
+      attestations: [
+        { id: "detailed-attestation-1", comment: "Acte de baptême", documentIds: ["person-page-document"], sourceIds: [], proofIds: [] },
+        { id: "detailed-attestation-2", comment: "Mention marginale", documentIds: ["person-page-pdf"], sourceIds: [], proofIds: [] }
+      ]
+    }];
+    people = people.map(personItem => personItem.id === item.id ? item : personItem);
+    window.__personPageWebkitFixture = { ...item };
+    $("authScreen").hidden = true;
+    renderPersonPage(item, { kind: "view", view: "directory" });
+    $("authScreen").hidden = true;
+  },
   openTree() { renderTree(); setView("tree"); },
   openDirectory() { setView("directory"); },
   openEvidenceModal(section = "documents") {
@@ -138,7 +161,9 @@ window.__personPageTest = {
   },
   openCreatePerson() { openPerson(null, "directory"); },
   journeyState() {
-    const person = people.find(item => item.id === "person-page-a");
+    const person = personPageEditSession?.personId === "person-page-a"
+      ? personPageEditSession.draftPerson
+      : people.find(item => item.id === "person-page-a");
     return {
       residences: person?.residences || [],
       professions: person?.professions || [],
@@ -172,12 +197,17 @@ window.__personPageTest = {
     window.__personPageLifeEventWrites = [...(window.__personPageLifeEventWrites || []), { kind, attestations: attestations.map(value => ({ ...value })) }];
   },
   seedLegacyResidenceAttestations() {
-    const item = people.find(personItem => personItem.id === "person-page-a");
-    item.residences[0].attestations = [
+    const item = personPageEditSession?.personId === "person-page-a"
+      ? personPageEditSession.draftPerson
+      : people.find(personItem => personItem.id === "person-page-a");
+    const attestations = [
       { id: "legacy-residence-attestation-1", date: null, comment: "Justificatif historique un", documentIds: ["person-page-document"], sourceIds: [], proofIds: [] },
       { id: "legacy-residence-attestation-2", date: null, comment: "Justificatif historique deux", documentIds: ["person-page-pdf"], sourceIds: [], proofIds: [] }
     ];
-    people = people.map(personItem => personItem.id === item.id ? item : personItem);
+    item.residences ||= [];
+    if (item.residences[0]) item.residences[0].attestations = attestations;
+    if (personPageEditSession?.personId === item.id) activePersonPageItem = personPageEditSession.draftPerson;
+    else people = people.map(personItem => personItem.id === item.id ? item : personItem);
     renderJourneySection({ preserveForm: false });
   },
   seedLegacyMarriageAttestation() {
@@ -356,6 +386,9 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       const update = 'await updateDoc(doc(db, "people", id), data);';
       assert.ok(source.includes(update), "les points de sauvegarde people passent par le hook du harnais");
       source = source.split(update).join("await window.__personPageTest.update(id, data);");
+      const identitySave = "await persistPersonPageIdentity(id, data, session.basePerson);";
+      assert.ok(source.includes(identitySave), "la sauvegarde transactionnelle de l’identité passe par le hook du harnais");
+      source = source.replace(identitySave, "await window.__personPageTest.updatePersonIdentity(id, data);");
       const familyUpdate = 'await withButtonPending(submitButton, () => updateDoc(doc(db, "families", familyId), data));';
       assert.ok(source.includes(familyUpdate), "la sauvegarde des détails de relation reste testable via le harnais");
       source = source.split(familyUpdate).join('await withButtonPending(submitButton, () => window.__personPageTest.updateFamilyDetails(familyId, data));');
@@ -1085,8 +1118,17 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
 
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
-    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 5000 })
+      .catch(async error => {
+        const state = await page.evaluate(() => ({
+          hidden: document.getElementById("personPageEditHost").hidden,
+          toast: document.getElementById("toastMessage")?.textContent || "",
+          valid: document.getElementById("personForm")?.checkValidity(),
+          invalid: [...document.querySelectorAll("#personForm :invalid")].map(field => field.id)
+        }));
+        throw new Error(`${error.message}; state=${JSON.stringify(state)}; pageerrors=${JSON.stringify(errors)}`);
+      });
     const emptyResidenceAttestations = page.locator('#personPageDetailedJourney [data-journey-kind="residence"]');
     assert.match(await emptyResidenceAttestations.innerText(), /2 justificatifs/, "compteur des deux attestations historiques visible en consultation");
     assert.equal(await emptyResidenceAttestations.locator(".life-entry-attestation-count .ui-icon use").getAttribute("href"), "#icon-document", "icône document devant le compteur en consultation");
@@ -3528,12 +3570,12 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       const response = await route.fetch();
       let source = await response.text();
       source = source.replace('payload => callGenealogyBusiness(payload)', 'payload => { window.__businessCommandWrites = (window.__businessCommandWrites || 0) + 1; return callGenealogyBusiness(payload); }');
-      const update = 'await updateDoc(doc(db, "people", id), data);';
-      assert.ok(source.includes(update), "sauvegarde personne interceptable sans Firestore distant");
-      source = source.split(update).join("await window.__personPageTest.update(id, data);");
+      const identitySave = "await persistPersonPageIdentity(id, data, session.basePerson);";
+      assert.ok(source.includes(identitySave), "sauvegarde identité interceptable sans Firestore distant");
+      source = source.replace(identitySave, "await window.__personPageTest.updatePersonIdentity(id, data);");
       return route.fulfill({
         response,
-        body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}\nwindow.__personPageWebkitHarness = { openEdit() { const item = people.find(value => value.id === "person-page-a"); item.birthDateInfo = { type: "exact", value: "1904-08-25" }; item.deathDateInfo = { type: "exact", value: "1931-07-28" }; people = people.map(value => value.id === item.id ? item : value); window.__personPageWebkitFixture = { ...item }; $("authScreen").hidden = true; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, savedDates() { const data = window.__personPageUpdates.at(-1) || {}; return { birth: data.birthDateInfo || null, death: data.deathDateInfo || null }; }, reopenSaved() { const data = window.__personPageUpdates.at(-1) || {}; const item = { ...window.__personPageWebkitFixture, ...data }; window.__personPageWebkitFixture = item; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, journeyLists() { const item = activePersonPageItem || {}; return { residences: item.residences || [], professions: item.professions || [], lifeEvents: item.lifeEvents || [] }; }, writeCount() { return (window.__personPageUpdates || []).length + (window.__businessCommandWrites || 0); }, addLegacyEvent() { const item = activePersonPageItem; const event = { id: "webkit-legacy-event", kind: "studies", label: "Études historiques", dateInfo: { type: "before", value: "1912-05-01" }, attestations: [] }; item.lifeEvents = [...(item.lifeEvents || []), event]; people = people.map(value => value.id === item.id ? item : value); renderJourneySection({ preserveForm: false }); }, attachLegacyEventAttestations() { const item = activePersonPageItem; item.lifeEvents[0].attestations = [{ id: "legacy-att-1", date: null, comment: "Attestation historique un", documentIds: ["person-page-document"], sourceIds: [], proofIds: [] }, { id: "legacy-att-2", date: null, comment: "Attestation historique deux", documentIds: ["person-page-document"], sourceIds: [], proofIds: [] }]; people = people.map(value => value.id === item.id ? item : value); renderJourneySection({ preserveForm: false }); } };`
+        body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}\nwindow.__personPageWebkitHarness = { openEdit() { const item = people.find(value => value.id === "person-page-a"); item.birthDateInfo = { type: "exact", value: "1904-08-25" }; item.deathDateInfo = { type: "exact", value: "1931-07-28" }; people = people.map(value => value.id === item.id ? item : value); window.__personPageWebkitFixture = { ...item }; $("authScreen").hidden = true; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, savedDates() { const data = window.__personPageUpdates.at(-1) || {}; return { birth: data.birthDateInfo || null, death: data.deathDateInfo || null }; }, reopenSaved() { const data = window.__personPageUpdates.at(-1) || {}; const item = { ...window.__personPageWebkitFixture, ...data }; window.__personPageWebkitFixture = item; renderPersonPage(item, { kind: "view", view: "directory" }); $("authScreen").hidden = true; $("personPageEditBtn").click(); }, journeyLists() { const item = activePersonPageItem || {}; return { residences: item.residences || [], professions: item.professions || [], lifeEvents: item.lifeEvents || [] }; }, writeCount() { return (window.__personPageUpdates || []).length + (window.__businessCommandWrites || 0); }, addLegacyEvent() { const item = activePersonPageItem; const event = { id: "webkit-legacy-event", kind: "studies", label: "Études historiques", dateInfo: { type: "before", value: "1912-05-01" }, attestations: [] }; item.lifeEvents = [...(item.lifeEvents || []), event]; people = people.map(value => value.id === item.id ? item : value); renderJourneySection({ preserveForm: false }); }, attachLegacyEventAttestations() { const item = activePersonPageItem; item.lifeEvents[0].attestations = [{ id: "legacy-att-1", date: null, comment: "Attestation historique un", documentIds: ["person-page-document"], sourceIds: [], proofIds: [] }, { id: "legacy-att-2", date: null, comment: "Attestation historique deux", documentIds: ["person-page-document"], sourceIds: [], proofIds: [] }]; renderJourneySection({ preserveForm: false }); } };`
       });
     }
     if (new URL(url).pathname.endsWith("/js/firebase-environment.js")) {
@@ -3546,7 +3588,9 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
   });
   const page = await context.newPage();
   const webkitDialogs = [];
+  const webkitErrors = [];
   page.on("dialog", async dialog => { webkitDialogs.push(dialog.message()); await dialog.accept(); });
+  page.on("pageerror", error => webkitErrors.push(error.stack || error.message));
   const stageSavedAttestation = async (kind, comment, documentId = "") => {
     await page.locator(`#personPageDetailedJourney [data-journey-entry-kind="${kind}"] [data-journey-attestation-add]`).first().click();
     await page.waitForSelector("#personAttestationDialog[open]");
@@ -3750,11 +3794,11 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     await page.waitForFunction(() => window.__personPageWebkitHarness.journeyLists().residences.length === 1);
     let journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
     assert.equal(journeyLists.residences[0].attestations.length, 0, "résidence enregistrée avant toute attestation");
-    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), entryWrites + 1, "un seul point d'écriture pour la résidence");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), entryWrites, "la résidence reste dans le brouillon de la fiche");
     await stageSavedAttestation("residence", "Acte de résidence", "person-page-document");
     journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
     assert.equal(journeyLists.residences[0].attestations.length, 0, "collecte documentaire distincte : aucune écriture legacy imbriquée");
-    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), entryWrites + 2, "l'attestation devient une écriture distincte postérieure");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), entryWrites, "le justificatif reste préparé jusqu'à l'enregistrement final");
 
     const beforeCancelledProfession = await page.evaluate(() => window.__personPageWebkitHarness.writeCount());
     await tap('#personPageDetailedJourney [data-journey-add="profession"]');
@@ -3773,11 +3817,11 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     await page.waitForFunction(() => window.__personPageWebkitHarness.journeyLists().professions.length === 1);
     journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
     assert.equal(journeyLists.professions[0].attestations.length, 0, "profession enregistrée avant toute attestation");
-    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeProfession + 1, "profession dans une seule écriture");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeProfession, "profession ajoutée uniquement au brouillon");
     await stageSavedAttestation("profession", "Registre professionnel");
     journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
     assert.equal(journeyLists.professions[0].attestations.length, 0, "la collecte ne modifie pas le tableau legacy de profession");
-    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeProfession + 2, "attestation écrite après la profession");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeProfession, "justificatif de profession non persisté avant l’enregistrement final");
 
     const beforeEvent = await page.evaluate(() => window.__personPageWebkitHarness.writeCount());
     await tap('#personPageDetailedJourney [data-journey-add="event"]');
@@ -3804,7 +3848,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
     assert.equal(journeyLists.lifeEvents[0].showInLifeTimeline, false, "baptême conservé dans le Parcours détaillé sans affichage de frise");
     assert.equal(journeyLists.lifeEvents[0].attestations.length, 0, "événement enregistré avant ses attestations");
-    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeEvent + 1, "événement enregistré en une seule écriture");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeEvent, "événement préparé sans écriture immédiate");
     await page.evaluate(() => window.__personPageWebkitHarness.attachLegacyEventAttestations());
     const legacyEventAttestationsBeforeCollection = await page.evaluate(() =>
       window.__personPageWebkitHarness.journeyLists().lifeEvents[0].attestations);
@@ -3813,15 +3857,26 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
     assert.deepEqual(journeyLists.lifeEvents[0].attestations, legacyEventAttestationsBeforeCollection,
       "les collectes ne réécrivent pas les attestations legacy existantes");
-    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeEvent + 3, "événement puis deux attestations : trois écritures distinctes");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), beforeEvent, "événement et justificatifs restent dans le même brouillon");
 
     await tap('#personPageEditHost [data-close="personDialog"]');
-    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 5000 })
+      .catch(async error => {
+        const state = await page.evaluate(() => ({
+          hidden: document.getElementById("personPageEditHost").hidden,
+          closeButton: document.querySelector('#personPageEditHost [data-close="personDialog"]')?.outerHTML || null
+        }));
+        throw new Error(`${error.message}; state=${JSON.stringify(state)}; dialogs=${JSON.stringify(webkitDialogs)}; pageerrors=${JSON.stringify(webkitErrors)}`);
+      });
+    journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
+    assert.deepEqual(journeyLists, { residences: [], professions: [], lifeEvents: [] },
+      "Annuler abandonne les créations de parcours préparées sans écriture");
     let timelineIds = await page.locator("#personPageTimeline [data-life-event]").evaluateAll(buttons => buttons.map(button => button.dataset.lifeEvent));
     let timelineTitles = await page.locator("#personPageTimeline .timeline-title").allTextContents();
     assert.equal(timelineIds.filter(id => id.startsWith("detailed-event-")).length, 0, "un événement désactivé reste absent de la frise");
     assert.deepEqual(timelineTitles, ["Naissance", "Mariage", "Décès"], "jalons fondamentaux présents une seule fois");
 
+    await page.evaluate(() => window.__personPageTest.seedDetailedLifeEvent());
     await page.locator("#personPageEditBtn").evaluate(button => button.click());
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     await page.locator('#personPageEditHost [data-journey-edit^="event:"]').evaluate(button => button.click());
@@ -3844,7 +3899,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     await page.fill("#journeyPlace", "Palermo");
     await tap('#personJourneyEntryDialog [data-journey-save="event"]');
     await page.waitForFunction(() => window.__personPageWebkitHarness.journeyLists().lifeEvents[0]?.showInLifeTimeline === true);
-    await tap('#personPageEditHost [data-close="personDialog"]');
+    await tap("#savePersonBtn");
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     timelineIds = await page.locator("#personPageTimeline [data-life-event]").evaluateAll(buttons => buttons.map(button => button.dataset.lifeEvent));
     timelineTitles = await page.locator("#personPageTimeline .timeline-title").allTextContents();
@@ -3898,7 +3953,8 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
           contentId: content?.id,
           labelledBy: content?.getAttribute("aria-labelledby"),
           attestations: content?.querySelectorAll(".life-attestation").length || 0,
-          documentLinks: content?.querySelectorAll('[data-view-document="person-page-document"]').length || 0,
+          documentIds: [...(content?.querySelectorAll("[data-view-document]") || [])].map(link => link.dataset.viewDocument),
+          documentLinks: content?.querySelectorAll("[data-view-document]").length || 0,
           chevronTransform: chevron ? getComputedStyle(chevron).transform : "",
           iconBg: (() => { const svg = button?.querySelector(".timeline-icon"); return svg ? getComputedStyle(svg).backgroundColor : "absent"; })(),
           iconColor: (() => { const svg = button?.querySelector(".timeline-icon"); return svg ? getComputedStyle(svg).color : "absent"; })(),
@@ -3920,7 +3976,9 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       assert.ok(mobileDetailed.contentId && mobileDetailed.labelledBy === detailedButtonId, `${width}px : contenu associé au déclencheur`);
        assert.equal(mobileDetailed.attestations, 2, `${width}px : les deux attestations historiques restent affichées après collecte`);
        assert.equal(mobileDetailed.attestationHeading, "Justificatifs", `${width}px : titre au pluriel pour les attestations historiques`);
-       assert.equal(mobileDetailed.documentLinks, 2, `${width}px : les références documentaires historiques restent accessibles`);
+        assert.equal(mobileDetailed.documentLinks, 2, `${width}px : les références documentaires historiques restent accessibles`);
+        assert.deepEqual(mobileDetailed.documentIds, ["person-page-document", "person-page-pdf"],
+          `${width}px : les deux documents historiques sont conservés`);
       assert.ok(mobileDetailed.chevronTransform.startsWith("matrix(-1"), `${width}px : chevron bas vers haut à l’ouverture`);
       assert.equal(mobileDetailed.iconBg, "rgba(0, 0, 0, 0)", `${width}px : icône sans carré plein`);
       assert.equal(mobileDetailed.iconColor, "rgb(70, 98, 122)", `${width}px : icône en bleu source`);
@@ -3967,7 +4025,8 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
         panelTitle: panel?.querySelector(":scope > h4")?.textContent || "",
         panelBorder: panel ? getComputedStyle(panel).borderTopColor : "absent",
         attestations: document.querySelectorAll("#personPageTimelineDetail .life-attestation").length,
-        documentLinks: document.querySelectorAll('#personPageTimelineDetail [data-view-document="person-page-document"]').length,
+        documentIds: [...document.querySelectorAll("#personPageTimelineDetail [data-view-document]")].map(link => link.dataset.viewDocument),
+        documentLinks: document.querySelectorAll("#personPageTimelineDetail [data-view-document]").length,
         primaryFactsDisplay: panel?.querySelector(".life-event-primary-facts") ? getComputedStyle(panel.querySelector(".life-event-primary-facts")).display : "absent",
         attestationHeading: panel?.querySelector(".life-event-attestations h4")?.textContent || "",
         expanded: document.querySelector(`#personPageTimeline [data-life-event="detailed-event-${id}"]`)?.getAttribute("aria-expanded"),
@@ -3988,7 +4047,9 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.equal(desktopMetrics.panelTitle, "Baptême d’Ada", "titre de l’événement dans le panneau");
     assert.equal(desktopMetrics.panelBorder, "rgb(70, 98, 122)", "bordure bleue #46627a pour un événement de vie");
      assert.equal(desktopMetrics.attestations, 2, "les attestations historiques restent affichées après collecte");
-     assert.equal(desktopMetrics.documentLinks, 2, "les liens documentaires historiques restent affichés");
+      assert.equal(desktopMetrics.documentLinks, 2, "les liens documentaires historiques restent affichés");
+      assert.deepEqual(desktopMetrics.documentIds, ["person-page-document", "person-page-pdf"],
+        "les deux documents historiques restent associés aux attestations");
     assert.equal(desktopMetrics.primaryFactsDisplay, "flex", "date et lieu sur une ligne souple");
      assert.equal(desktopMetrics.attestationHeading, "Justificatifs", "titre au pluriel pour les attestations historiques");
     assert.ok(desktopMetrics.icon, "1280px : icône de l’événement de vie présente");
@@ -4080,7 +4141,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     }
     journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());
     assert.equal(journeyLists.lifeEvents[0].attestations.length, 0, "les attestations de l'événement restent retirables une à une");
-    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), writesBeforeBlockedDelete + 2, "chaque retrait d'attestation reste une écriture distincte");
+    assert.equal(await page.evaluate(() => window.__personPageWebkitHarness.writeCount()), writesBeforeBlockedDelete, "les retraits d'attestations restent temporaires dans la session");
 
     const deleteEventIndex = webkitDialogs.length;
     await page.locator('#personPageEditHost [data-journey-delete^="event:"]').evaluate(button => button.click());
@@ -4088,7 +4149,10 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.match(webkitDialogs[deleteEventIndex] || "", /Supprimer cet événement/);
     await tap('#personPageEditHost [data-close="personDialog"]');
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
-    assert.equal(await page.locator('#personPageTimeline [data-life-event^="detailed-event-"]').count(), 0, "suppression retire l'événement des deux affichages");
+    assert.equal(await page.locator(`#personPageTimeline [data-life-event="detailed-event-${detailedEntryId}"]`).count(), 1,
+      "Annuler rétablit l’événement initial dans la frise");
+    assert.equal(await page.locator(`#personPageDetailedJourney [data-journey-id="${detailedEntryId}"] .life-attestation`).count(), 2,
+      "Annuler rétablit les deux justificatifs initiaux");
     const webkitFamilyCounters = await page.evaluate(() => {
       const groups = [...document.querySelectorAll("#personPageFamily .relation-group")];
       const textOf = title => groups.find(group => group.querySelector("h4")?.textContent === title)?.innerText || "";

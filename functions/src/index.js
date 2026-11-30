@@ -21,7 +21,7 @@ import {
   documentChunkId,
   FILE_CHUNK_BYTES
 } from "./restore-core.js";
-import { executeBusinessCommand, requireBusinessAdministrator } from "./business-commands.js";
+import { executeBusinessCommand, requireBusinessCommandAccess } from "./business-commands.js";
 import { assertGenealogyEnvironment, assertRestoreEmulators } from "./environment-guard.js";
 
 const LOCAL_PROJECT_ID = "demo-b3b-local";
@@ -614,7 +614,7 @@ export const genealogyBusinessCommand = onCall({
 }, async request => {
   try {
     assertGenealogyEnvironment();
-    const uid = await requireBusinessAdministrator(db, request.auth);
+    const uid = await requireBusinessCommandAccess(db, request.auth, request.data?.name);
     await assertMaintenanceFree();
     return await executeBusinessCommand({ db, uid, request: request.data });
   } catch (error) {

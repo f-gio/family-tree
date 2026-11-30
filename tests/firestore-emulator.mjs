@@ -979,6 +979,20 @@ test("DIFF R2 — scénarios minimaux A–J pour les règles personne, foyer et 
     await expectPermissionDenied(updateDoc(person("g"), { professions: [] }));
   }, async () => assert.equal((await getDoc(person("g"))).data().professions[0].attestations[0].id, "att-g"));
 
+  await runCase("K suppression legacy sans justificatif via commande", "k", async () => {
+    const entry = { id: "profession-k", label: "Fileuse", year: 1901, attestations: [] };
+    await setDoc(person("k"), { firstName: "Fictive", lastName: "K", professions: [entry] });
+    await expectPermissionDenied(updateDoc(person("k"), { professions: [] }));
+    await invokeBusinessCommand("profession.legacy-edit", {
+      action: "delete", personId: "diff-r2-k", entryId: entry.id,
+      expectedFingerprint: stableTestValue({ id: entry.id, label: entry.label, year: entry.year }),
+      eventId: "diff-r2-k-event", reason: "Suppression métier d’une profession fictive"
+    });
+  }, async () => {
+    assert.deepEqual((await getDoc(person("k"))).data().professions, []);
+    assert.equal((await getDoc(doc(db, "genealogyEvents", "diff-r2-k-event"))).data().eventType, "legacy.profession.delete");
+  });
+
   await runCase("H modification légitime foyer", "h", async () => {
     await setDoc(family("h"), {
       partnerIds: ["parent-h-1", "parent-h-2"], childIds: ["child-h"],
@@ -2140,6 +2154,140 @@ test("lecture Sources & preuves : les requêtes sans résultat sont des snapshot
     "membre approuvé peut lire sa requête de propositions");
   assert.equal((await getDocs(query(collection(db, "genealogyNotifications"), where("recipientUid", "==", memberUid), where("id", "==", "aucune-entree-fixture-emulator")))).empty, true,
     "membre approuvé peut lire sa requête de notifications sans résultat");
+});
+
+test("session Personne : compte approuvé, listes et relations passent par la commande transactionnelle", async () => {
+  await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+  const personId = `edit-session-${randomUUID()}`;
+  const relativeId = `edit-relative-${randomUUID()}`;
+  const familyId = `edit-family-${randomUUID()}`;
+  const eventId = `edit-session-event-${randomUUID()}`;
+  const personRef = doc(db, "people", personId);
+  const relativeRef = doc(db, "people", relativeId);
+  const familyRef = doc(db, "families", familyId);
+  const unrelatedPersonId = `edit-unrelated-${randomUUID()}`;
+  const unrelatedFamilyId = `edit-unrelated-family-${randomUUID()}`;
+  const originalEvents = [{ id: "event-before", kind: "other", label: "Événement fictif" }];
+  const originalProfessions = [{ id: "profession-before", label: "Activité fictive" }];
+  try {
+    await setDoc(personRef, {
+      firstName: "Personne", lastName: "Fictive",
+      lifeEvents: originalEvents, professions: originalProfessions,
+      updatedBy: memberUid, updatedByName: "Membre Émulateur"
+    });
+    await setDoc(relativeRef, { firstName: "Proche", lastName: "Fictif", updatedBy: memberUid });
+    await setDoc(doc(db, "people", unrelatedPersonId), { firstName: "Sans lien", lastName: "Fictif", updatedBy: memberUid });
+    await setDoc(familyRef, {
+      partnerIds: [personId], childIds: [], parentChildLinks: [],
+      relationType: "unknown", unionDateInfo: { type: "unknown" }, endType: "none",
+      endDateInfo: { type: "unknown" }, unionPlace: "", endPlace: ""
+    });
+    await setDoc(doc(db, "families", unrelatedFamilyId), {
+      partnerIds: [unrelatedPersonId], childIds: [], relationType: "marriage",
+      unionDateInfo: { type: "unknown" }, endType: "none",
+      endDateInfo: { type: "unknown" }, unionPlace: "", endPlace: ""
+    });
+    const personBefore = (await getDoc(personRef)).data();
+    const familyBefore = (await getDoc(familyRef)).data();
+    const payload = {
+      personId,
+      expected: {
+        lifeEvents: { exists: true, value: personBefore.lifeEvents },
+        professions: { exists: true, value: personBefore.professions }
+      },
+      changes: {
+        lifeEvents: [],
+        professions: [...originalProfessions, { id: "profession-after", label: "Nouvelle activité fictive" }]
+      },
+      familyChanges: [{
+        id: familyId, action: "update",
+        expected: { partnerIds: { exists: true, value: familyBefore.partnerIds } },
+        data: { partnerIds: [personId, relativeId] }, deleteFields: []
+      }],
+      eventId, reason: "Qualification émulateur d’une session Personne"
+    };
+    await expectPermissionDenied(updateDoc(personRef, { lifeEvents: [] }));
+    await expectPermissionDenied(updateDoc(familyRef, { partnerIds: [personId, relativeId] }));
+
+    const result = await invokeBusinessCommand("person.edit-session", payload);
+    assert.equal(result.personId, personId);
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, []);
+    assert.deepEqual((await getDoc(personRef)).data().professions, payload.changes.professions);
+    assert.deepEqual((await getDoc(familyRef)).data().partnerIds, [personId, relativeId]);
+
+    const replay = await invokeBusinessCommand("person.edit-session", payload);
+    assert.equal(replay.idempotent, true, "la reprise du même événement ne duplique pas les modifications");
+
+    await assert.rejects(
+      invokeBusinessCommand("person.edit-session", {
+        ...payload,
+        eventId: `edit-session-stale-${randomUUID()}`
+      }),
+      error => {
+        assert.match(error.message, /a changé depuis l’ouverture/);
+        return true;
+      }
+    );
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, [], "le conflit ne restaure ni n’écrase la valeur persistée");
+
+    const unrelatedFamilyRef = doc(db, "families", unrelatedFamilyId);
+    const unrelatedFamilyBefore = (await getDoc(unrelatedFamilyRef)).data();
+    await assert.rejects(
+      invokeBusinessCommand("person.edit-session", {
+        ...payload,
+        expected: {},
+        changes: {},
+        familyChanges: [{
+          id: unrelatedFamilyId, action: "update",
+          expected: { relationType: { exists: true, value: unrelatedFamilyBefore.relationType } },
+          data: { relationType: "civil" }, deleteFields: []
+        }],
+        eventId: `edit-session-unrelated-${randomUUID()}`
+      }),
+      error => {
+        assert.match(error.message, /foyer lié à la personne/);
+        return true;
+      }
+    );
+    assert.equal((await getDoc(unrelatedFamilyRef)).data().relationType, "marriage",
+      "la commande ne modifie pas un foyer étranger à la fiche");
+
+    await updateDoc(familyRef, { relationType: "marriage" });
+    await assert.rejects(
+      invokeBusinessCommand("person.edit-session", {
+        ...payload,
+        expected: {},
+        changes: {},
+        familyChanges: [{
+          id: familyId, action: "update",
+          expected: { relationType: { exists: true, value: familyBefore.relationType } },
+          data: { relationType: "civil" }, deleteFields: []
+        }],
+        eventId: `edit-session-family-stale-${randomUUID()}`
+      }),
+      error => {
+        assert.match(error.message, /détails familiaux ont changé/);
+        return true;
+      }
+    );
+    assert.equal((await getDoc(familyRef)).data().relationType, "marriage",
+      "la transaction préserve la modification familiale concurrente");
+
+    await assert.rejects(
+      invokeBusinessCommand("assertion.create", {}),
+      error => {
+        assert.match(error.code || "", /permission-denied/i, "un membre approuvé ne valide pas une information officielle");
+        return true;
+      }
+    );
+  } finally {
+    await deleteEmulatorFixture(["people", personId]);
+    await deleteEmulatorFixture(["people", relativeId]);
+    await deleteEmulatorFixture(["people", unrelatedPersonId]);
+    await deleteEmulatorFixture(["families", familyId]);
+    await deleteEmulatorFixture(["families", unrelatedFamilyId]);
+    await deleteEmulatorFixture(["genealogyEvents", eventId]);
+  }
 });
 
 test("Sécurité Sources & preuves : matrice des accès sur les 11 collections", async () => {

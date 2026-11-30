@@ -1,4 +1,5 @@
 import { HttpsError } from "firebase-functions/v2/https";
+import { FieldValue } from "firebase-admin/firestore";
 
 const ID = value => typeof value === "string" && value.trim().length > 0
   && value.length <= 128 && !value.includes("/");
@@ -38,6 +39,28 @@ export async function requireBusinessAdministrator(db, auth) {
     throw new HttpsError("permission-denied", "Un compte administrateur approuvé est requis.");
   }
   return auth.uid;
+}
+
+export async function requireBusinessApprovedUser(db, auth) {
+  if (!auth?.uid) throw new HttpsError("unauthenticated", "Connectez-vous pour cette opération.");
+  const [user, access] = await Promise.all([
+    db.doc(`users/${auth.uid}`).get(), db.doc("settings/access").get()
+  ]);
+  const approved = user.exists && user.data().status === "approved";
+  const primaryAdmin = access.exists && access.data().primaryAdminUid === auth.uid;
+  if (!approved && !primaryAdmin) {
+    throw new HttpsError("permission-denied", "Un compte approuvé est requis.");
+  }
+  return auth.uid;
+}
+
+const APPROVED_BUSINESS_COMMANDS = new Set([
+  "person.edit-session"
+]);
+export async function requireBusinessCommandAccess(db, auth, commandName) {
+  return APPROVED_BUSINESS_COMMANDS.has(commandName)
+    ? requireBusinessApprovedUser(db, auth)
+    : requireBusinessAdministrator(db, auth);
 }
 
 function validateAssertion(data) {
@@ -236,6 +259,39 @@ async function reviseFact({ db, uid, payload }) {
     return { id, revisionId, version };
   });
 }
+async function retractFact({ db, uid, payload }) {
+  exactKeys(payload, ["id", "expectedRevisionId", "revisionId", "eventId", "reason"], "La commande");
+  const { id, expectedRevisionId, revisionId, eventId } = payload;
+  const reason = validateReason(payload.reason);
+  const head = ref(db, "genealogyFacts", id);
+  const previous = ref(db, "genealogyFactRevisions", expectedRevisionId);
+  const revision = ref(db, "genealogyFactRevisions", revisionId);
+  const event = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [h, p, n, e] = await Promise.all([tx.get(head), tx.get(previous), tx.get(revision), tx.get(event)]);
+    if (h.exists && h.data().state === "retracted" && h.data().revisionId === revisionId
+      && h.data().eventId === eventId) {
+      return { id, revisionId, version: h.data().version, idempotent: true };
+    }
+    if (!h.exists || h.data().revisionId !== expectedRevisionId || !p.exists || p.data().objectId !== id) {
+      precondition("Le fait a changé : la révision attendue n’est plus courante.");
+    }
+    if (h.data().state !== "active") precondition("Seul un fait actif peut être retiré.");
+    if (n.exists || e.exists) precondition("Identifiant de révision ou d’événement déjà utilisé.");
+    const now = timestamp(), version = h.data().version + 1;
+    tx.update(head, { state: "retracted", revisionId, version, updatedAt: now, updatedBy: uid, eventId });
+    tx.create(revision, {
+      objectId: id, revisionNumber: version, schemaVersion: 1,
+      previousRevisionId: expectedRevisionId, authorUid: uid, createdAt: now,
+      data: p.data().data, eventId
+    });
+    tx.create(event, eventData({
+      eventId, eventType: "fact.retracted", objectType: "fact", objectId: id,
+      actorUid: uid, previousVersionId: expectedRevisionId, newVersionId: revisionId, reason
+    }));
+    return { id, revisionId, version };
+  });
+}
 
 function legacyCore(entry) {
   const keys = ["id", "label", "dateInfo", "year", "place", "kind", "source", "comment"];
@@ -246,6 +302,243 @@ function stableStringify(value) {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
   return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(",")}}`;
 }
+
+function validSessionGenealogyDate(value) {
+  if (!object(value) || typeof value.type !== "string") return false;
+  if (value.type === "unknown") return true;
+  if (value.type === "exact") return typeof value.value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.value);
+  if (value.type === "year" || value.type === "about") {
+    return Number.isInteger(value.year) && value.year >= 1 && value.year <= 9999;
+  }
+  if (value.type === "before" || value.type === "after") {
+    return (typeof value.value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.value))
+      || (Number.isInteger(value.year) && value.year >= 1 && value.year <= 9999);
+  }
+  return value.type === "between" && Number.isInteger(value.from) && Number.isInteger(value.to)
+    && value.from >= 1 && value.to <= 9999 && value.from <= value.to;
+}
+
+const PERSON_SESSION_LIST_FIELDS = new Set([
+  "residences", "professions", "lifeEvents", "birthAttestations", "deathAttestations"
+]);
+const PERSON_SESSION_FAMILY_FIELDS = new Set([
+  "partnerIds", "childIds", "parentChildLinks", "relationType", "unionDateInfo",
+  "unionPlace", "unionPlaceInfo", "endType", "endDateInfo", "endPlace",
+  "endPlaceInfo", "marriageAttestations", "marriageDate", "marriagePlace",
+  "divorceDate", "separationDate"
+]);
+function validateLegacyList(field, value) {
+  if (!Array.isArray(value) || value.length > 1000) invalid(`La liste ${field} est invalide.`);
+  const ids = new Set();
+  for (const item of value) {
+    if (!object(item)) invalid(`Une entrée de ${field} est invalide.`);
+    if (field.endsWith("Attestations") && !ID(item.id)) invalid(`Identifiant de justificatif invalide dans ${field}.`);
+    if (item.id !== undefined) {
+      if (!ID(item.id) || ids.has(item.id)) invalid(`Identifiant invalide ou dupliqué dans ${field}.`);
+      ids.add(item.id);
+    }
+    if (item.attestations !== undefined) {
+      if (!Array.isArray(item.attestations) || item.attestations.length > 200) invalid("Liste de justificatifs invalide.");
+      const attestationIds = new Set();
+      for (const attestation of item.attestations) {
+        if (!object(attestation) || !ID(attestation.id) || attestationIds.has(attestation.id)) {
+          invalid("Justificatif invalide ou dupliqué.");
+        }
+        attestationIds.add(attestation.id);
+      }
+    }
+  }
+}
+function validateSessionFamilyPatch(change) {
+  exactKeys(change, ["id", "action", "expected", "data", "deleteFields"], "Un changement familial");
+  if (!ID(change.id) || !["create", "update"].includes(change.action) || !object(change.data)) invalid("Changement familial invalide.");
+  const data = change.data;
+  if (Object.keys(data).some(key => !PERSON_SESSION_FAMILY_FIELDS.has(key))) invalid("Le changement familial contient un champ interdit.");
+  const deleteFields = change.deleteFields ?? [];
+  if (!Array.isArray(deleteFields) || deleteFields.some(key => !PERSON_SESSION_FAMILY_FIELDS.has(key))
+    || new Set(deleteFields).size !== deleteFields.length
+    || deleteFields.some(key => Object.hasOwn(data, key))) invalid("Suppression de champ familial invalide.");
+  if (change.action === "update") {
+    if (!object(change.expected) || !Object.keys(data).every(key => Object.hasOwn(change.expected, key))
+      || deleteFields.some(key => !Object.hasOwn(change.expected, key))) invalid("Précondition familiale manquante.");
+  } else if ((change.expected !== null && change.expected !== undefined) || deleteFields.length) {
+    invalid("Une création familiale ne doit pas avoir d’état initial ni de suppression de champ.");
+  } else if (!Object.hasOwn(data, "partnerIds") || !Object.hasOwn(data, "childIds")) {
+    invalid("Un nouveau foyer doit préciser ses partenaires et ses enfants.");
+  }
+  for (const key of ["partnerIds", "childIds"]) {
+    if (Object.hasOwn(data, key)) {
+      const ids = data[key];
+      const max = key === "partnerIds" ? 2 : 1000;
+      if (!Array.isArray(ids) || ids.length > max || (key === "partnerIds" && ids.length < 1)
+        || ids.some(id => !ID(id)) || new Set(ids).size !== ids.length) {
+        invalid(`Liste familiale ${key} invalide.`);
+      }
+    }
+  }
+  if (Object.hasOwn(data, "parentChildLinks")) {
+    if (!Array.isArray(data.parentChildLinks) || data.parentChildLinks.length > 200) {
+      invalid("Liens de filiation invalides.");
+    }
+    const linkKeys = data.parentChildLinks.map(link => `${link?.parentId}:${link?.childId}`);
+    if (data.parentChildLinks.some(link => !object(link) || !ID(link.parentId) || !ID(link.childId)
+      || !["unknown", "biological", "adoptive", "uncertain"].includes(link.type))
+      || new Set(linkKeys).size !== linkKeys.length) invalid("Liens de filiation invalides.");
+  }
+  if (Object.hasOwn(data, "relationType")
+    && !["marriage", "civil", "partner", "other", "unknown"].includes(data.relationType)) invalid("Type d’union invalide.");
+  if (Object.hasOwn(data, "endType")
+    && !["none", "separation", "divorce", "other", "unknown"].includes(data.endType)) invalid("Type de fin d’union invalide.");
+  for (const field of ["unionDateInfo", "endDateInfo"]) {
+    if (Object.hasOwn(data, field) && !validSessionGenealogyDate(data[field])) invalid(`Date familiale ${field} invalide.`);
+  }
+  for (const field of ["unionPlace", "endPlace"]) {
+    if (Object.hasOwn(data, field) && (typeof data[field] !== "string" || data[field].length > 2000)) {
+      invalid(`Lieu familial ${field} invalide.`);
+    }
+  }
+  if (Object.hasOwn(data, "marriageAttestations")) validateLegacyList("marriageAttestations", data.marriageAttestations);
+  return { ...change, deleteFields };
+}
+function validatePersonEditSessionPayload(payload) {
+  exactKeys(payload, ["personId", "expected", "changes", "familyChanges", "eventId", "reason"], "La commande");
+  if (!ID(payload.personId) || !ID(payload.eventId) || !object(payload.expected) || !object(payload.changes)
+    || !Array.isArray(payload.familyChanges) || payload.familyChanges.length > 100) {
+    invalid("Paramètres de session Personne invalides.");
+  }
+  const fields = Object.keys(payload.changes);
+  if (!fields.length && !payload.familyChanges.length) invalid("La session ne contient aucune modification persistante.");
+  if (fields.some(field => !PERSON_SESSION_LIST_FIELDS.has(field))) invalid("La session contient un champ Personne interdit.");
+  if (fields.some(field => !Object.hasOwn(payload.expected, field))
+    || Object.keys(payload.expected).some(field => !fields.includes(field))) invalid("Précondition Personne manquante ou inattendue.");
+  for (const field of fields) validateLegacyList(field, payload.changes[field]);
+  const familyChanges = payload.familyChanges.map(validateSessionFamilyPatch);
+  if (new Set(familyChanges.map(change => change.id)).size !== familyChanges.length) invalid("Un foyer ne peut être modifié qu’une fois par session.");
+  return { familyChanges, reason: validateReason(payload.reason) };
+}
+async function editPersonSession({ db, uid, payload }) {
+  const { familyChanges, reason } = validatePersonEditSessionPayload(payload);
+  const personRef = ref(db, "people", payload.personId);
+  const eventRef = ref(db, "genealogyEvents", payload.eventId);
+  const familyRefs = familyChanges.map(change => ref(db, "families", change.id));
+  return db.runTransaction(async tx => {
+    const [personSnap, eventSnap, ...familySnaps] = await Promise.all([
+      tx.get(personRef), tx.get(eventRef), ...familyRefs.map(familyRef => tx.get(familyRef))
+    ]);
+    if (eventSnap.exists) {
+      const existingEvent = eventSnap.data();
+      if (existingEvent.eventType === "person.edit-session" && existingEvent.objectType === "person"
+        && existingEvent.objectId === payload.personId && existingEvent.actorUid === uid
+        && existingEvent.newVersionId === payload.eventId) {
+        return { personId: payload.personId, eventId: payload.eventId, idempotent: true };
+      }
+      precondition("Identifiant d’événement déjà utilisé.");
+    }
+    if (!personSnap.exists) precondition("La personne n’existe plus.");
+    const current = personSnap.data();
+    for (const field of Object.keys(payload.changes)) {
+      const expected = payload.expected[field];
+      if (!object(expected) || typeof expected.exists !== "boolean"
+        || expected.exists !== Object.hasOwn(current, field)
+        || (expected.exists && stableStringify(current[field]) !== stableStringify(expected.value))) {
+        precondition(`La liste ${field} a changé depuis l’ouverture de la fiche; rechargez avant d’enregistrer.`);
+      }
+    }
+    const professionLinks = current.professionFactLinks ?? {};
+    if (!object(professionLinks)) precondition("Marqueur de conversion incohérent.");
+    if (Object.hasOwn(payload.changes, "professions")) {
+      const nextProfessions = payload.changes.professions;
+      for (const marker of Object.values(professionLinks)) {
+        const matches = nextProfessions.filter(entry => (entry.id || stableStringify(legacyCore(entry))) === marker);
+        if (matches.length !== 1) precondition("Une profession convertie ne peut pas être modifiée ou supprimée par cette session.");
+        const before = (current.professions || []).find(entry => (entry.id || stableStringify(legacyCore(entry))) === marker);
+        if (!before || stableStringify(before) !== stableStringify(matches[0])) {
+          precondition("Une profession convertie ne peut pas être modifiée par cette session.");
+        }
+      }
+    }
+    const referencedPeople = new Set();
+    const finalFamilies = [];
+    for (let index = 0; index < familyChanges.length; index += 1) {
+      const change = familyChanges[index], snapshot = familySnaps[index];
+      if (change.action === "create") {
+        if (snapshot.exists) precondition("L’identifiant du nouveau foyer est déjà utilisé.");
+        finalFamilies.push({ change, data: { ...change.data } });
+      } else {
+        if (!snapshot.exists || !object(change.expected)) precondition("Le foyer n’existe plus.");
+        const before = snapshot.data();
+        for (const field of [...Object.keys(change.data), ...change.deleteFields]) {
+          const expected = change.expected[field];
+          if (!object(expected) || typeof expected.exists !== "boolean"
+            || expected.exists !== Object.hasOwn(before, field)
+            || (expected.exists && stableStringify(before[field]) !== stableStringify(expected.value))) {
+            precondition("Les détails familiaux ont changé depuis l’ouverture de la fiche; rechargez avant d’enregistrer.");
+          }
+        }
+        const next = { ...before, ...change.data };
+        for (const field of change.deleteFields) delete next[field];
+        finalFamilies.push({ change, data: next });
+      }
+      const nextFamily = finalFamilies.at(-1).data;
+      const partners = nextFamily.partnerIds ?? [];
+      const children = nextFamily.childIds ?? [];
+      if (!Array.isArray(partners) || !Array.isArray(children)
+        || partners.length < 1 || partners.length > 2 || children.length > 1000
+        || new Set(partners).size !== partners.length || new Set(children).size !== children.length
+        || partners.some(id => children.includes(id))
+        || (partners.length === 0 && children.length > 0)) {
+        invalid("La composition du foyer est incohérente.");
+      }
+      const originalFamily = change.action === "update" ? familySnaps[index].data() : null;
+      const previouslyRelated = originalFamily
+        && [...(originalFamily.partnerIds || []), ...(originalFamily.childIds || [])].includes(payload.personId);
+      const currentlyRelated = [...partners, ...children].includes(payload.personId);
+      if (!previouslyRelated && !currentlyRelated) {
+        precondition("La session ne peut modifier qu’un foyer lié à la personne concernée.");
+      }
+      if (!previouslyRelated && change.action === "update") {
+        const allowedFields = new Set([
+          ...(Object.hasOwn(change.data, "partnerIds") ? ["partnerIds"] : []),
+          ...(Object.hasOwn(change.data, "childIds") ? ["childIds"] : []),
+          ...(Object.hasOwn(change.data, "parentChildLinks") ? ["parentChildLinks"] : [])
+        ]);
+        if ([...Object.keys(change.data), ...change.deleteFields].some(field => !allowedFields.has(field))) {
+          precondition("Un foyer existant ne peut pas être modifié en dehors du rattachement de la personne concernée.");
+        }
+      }
+      for (const id of [...partners, ...children]) referencedPeople.add(id);
+      for (const link of nextFamily.parentChildLinks || []) {
+        if (!partners.includes(link.parentId) || !children.includes(link.childId)) {
+          invalid("Un lien de filiation ne correspond pas aux personnes du foyer.");
+        }
+      }
+    }
+    const personRefs = [...referencedPeople].map(id => ref(db, "people", id));
+    const peopleSnaps = await Promise.all(personRefs.map(personRefToRead => tx.get(personRefToRead)));
+    if (peopleSnaps.some(snapshot => !snapshot.exists)) precondition("Une personne liée au foyer n’existe plus.");
+
+    tx.update(personRef, { ...payload.changes, updatedAt: timestamp(), updatedBy: uid });
+    for (const { change, data } of finalFamilies) {
+      const familyRef = ref(db, "families", change.id);
+      const patch = { ...change.data, updatedAt: timestamp() };
+      for (const field of change.deleteFields) patch[field] = FieldValue.delete();
+      if (change.action === "create") {
+        tx.create(familyRef, { ...data, createdAt: timestamp(), updatedAt: timestamp() });
+      } else {
+        tx.update(familyRef, patch);
+      }
+    }
+    tx.create(eventRef, eventData({
+      eventId: payload.eventId, eventType: "person.edit-session", objectType: "person",
+      objectId: payload.personId, actorUid: uid, newVersionId: payload.eventId, reason
+    }));
+    return {
+      personId: payload.personId, eventId: payload.eventId,
+      changedFields: Object.keys(payload.changes), familyIds: familyChanges.map(change => change.id)
+    };
+  });
+}
+
 async function convertProfession({ db, uid, payload }) {
   exactKeys(payload, ["personId", "entryIndex", "entryId", "expectedFingerprint", "factId", "revisionId", "eventId", "reason"], "La commande");
   const { personId, entryIndex, entryId, expectedFingerprint, factId, revisionId, eventId } = payload;
@@ -295,7 +588,7 @@ async function editLegacyProfession({ db, uid, payload }) {
   exactKeys(payload, ["action", "personId", "entryId", "expectedFingerprint", "entry", "attestation", "attestationsToAdd", "eventId", "reason"], "La commande");
   const { action, personId, entryId, expectedFingerprint, eventId } = payload;
   const reason = validateReason(payload.reason);
-  if (!["add", "revise", "add-attestation"].includes(action)) invalid("Opération legacy invalide.");
+  if (!["add", "revise", "add-attestation", "delete"].includes(action)) invalid("Opération legacy invalide.");
   const personRef = ref(db, "people", personId);
   const eventRef = ref(db, "genealogyEvents", eventId);
   return db.runTransaction(async tx => {
@@ -324,7 +617,15 @@ async function editLegacyProfession({ db, uid, payload }) {
       if (Object.values(person.data().professionFactLinks ?? {}).includes(current.id || stableStringify(legacyCore(current)))) {
         precondition("Une profession convertie ne peut plus être modifiée par la voie legacy.");
       }
-      if (action === "revise") {
+      if (action === "delete") {
+        if (Object.values(person.data().professionFactLinks ?? {}).includes(current.id || stableStringify(legacyCore(current)))) {
+          precondition("Une profession convertie ne peut pas être supprimée par la voie legacy.");
+        }
+        if ((current.attestations || []).length) {
+          precondition("Une profession portant des attestations ne peut pas être supprimée.");
+        }
+        professions.splice(index, 1);
+      } else if (action === "revise") {
         const entry = payload.entry;
         exactKeys(entry, ["label", "dateInfo", "year", "place", "region", "country", "notes", "kind", "source", "comment"], "La correction de profession");
         if (typeof entry.label !== "string" || !entry.label.trim() || entry.label.length > 300) invalid("Profession invalide.");
@@ -490,10 +791,12 @@ async function deleteOfficial({ db, uid, payload }) {
 
 export async function executeBusinessCommand({ db, uid, request }) {
   const commands = {
+    "person.edit-session": editPersonSession,
     "assertion.create": createAssertion,
     "assertion.revise": reviseAssertion,
     "fact.create": createFact,
     "fact.revise": reviseFact,
+    "fact.retract": retractFact,
     "fact.convert-profession": convertProfession,
     "profession.legacy-edit": editLegacyProfession,
     "conclusion.create": createConclusion,
@@ -512,7 +815,8 @@ export async function executeBusinessCommand({ db, uid, request }) {
 }
 
 export const BUSINESS_COMMAND_NAMES = Object.freeze([
-  "assertion.create", "assertion.revise", "fact.create", "fact.revise",
+  "person.edit-session",
+  "assertion.create", "assertion.revise", "fact.create", "fact.revise", "fact.retract",
   "fact.convert-profession", "profession.legacy-edit", "conclusion.create", "conclusion.revise",
   "official.delete"
 ]);

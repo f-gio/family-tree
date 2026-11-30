@@ -151,6 +151,11 @@ export function createGenealogyFactStore(db, sdk) {
       });
     },
 
+    async retract({ id, expectedRevisionId, revisionId, eventId, reason }) {
+      const reasonText = checkReason(reason, "de retrait");
+      return sdk.businessCommand("fact.retract", { id, expectedRevisionId, revisionId, eventId, reason: reasonText });
+    },
+
     /**
      * Conversion INDIVIDUELLE et explicite d'une entrée profession historique.
      * La transaction relit la personne, identifie sans ambiguïté l'entrée

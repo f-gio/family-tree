@@ -34,6 +34,10 @@ test("LOT 01-D 1 : création d'une profession autonome avec tête, révision et 
   assert.equal(head.state, "active");
   assert.equal(head.legacyOrigin, null);
   assert.equal(head.version, 1);
+  assert.equal(createFactHead({
+    id: "fact-retracted", subjectKind: "person", subjectId: PERSON, factType: "profession",
+    revisionId: "fact-retracted-rev-1", version: 1, state: "retracted"
+  }).state, "retracted", "le retrait logique conserve la tête et l’historique du fait");
   assert.throws(() => createFactData({ factType: "profession", label: "  " }), /label/);
   assert.throws(() => createFactData({ factType: "residence", label: "Rome" }), /non pris en charge/);
   assert.throws(() => createFactHead({ id: "a/b", subjectKind: "person", subjectId: PERSON, factType: "profession", revisionId: "r" }), /slash/);
@@ -116,6 +120,16 @@ test("LOT 01-D 6-7 : lecture commune sans doublon et conservation des attestatio
   assert.equal(merged.convertedLegacy.length, 1);
   assert.equal(merged.divergences.length, 0);
   assert.deepEqual(legacyProfessionAttestations({}), []);
+  assert.equal(mergeProfessionViews({
+    legacyEntries: [], facts: [{ ...fact, state: "retracted" }]
+  }).entries.length, 0, "un fait retiré n’est plus présenté dans les professions actives");
+  const afterRetraction = mergeProfessionViews({
+    legacyEntries,
+    facts: [{ ...fact, state: "retracted" }],
+    factLinks: { "fact-1": "profession-001" }
+  });
+  assert.deepEqual(afterRetraction.entries.map(entry => entry.id), ["profession-002"],
+    "le retrait d’un fait converti ne fait pas réapparaître sa valeur legacy comme profession officielle");
 
   const mutated = [{ id: "profession-001", label: "Autre métier", attestations: [] }];
   const diverged = mergeProfessionViews({ legacyEntries: mutated, facts: [fact] });
