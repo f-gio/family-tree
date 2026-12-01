@@ -9088,7 +9088,7 @@ details.attestation-form-section:not([open]) > summary.attestation-section-head 
 }
 
 /* R02 — rétablir la hiérarchie graphique de la modale historique :
-   coque ivoire, sections fonctionnelles beige, contenus clairs, contrôles. */
+   coque ivoire, sections fonctionnelles beige et récapitulatif blanc. */
 #personAttestationDialog[open] {
   background: var(--color-surface-soft);
 }
@@ -9100,8 +9100,16 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #personAttestationDialog .person-attestation-modal-body {
   background: var(--color-surface-soft);
 }
-#personAttestationDialog .collection-functional-block,
 #personAttestationDialog .collection-summary-block {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border: var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .collection-functional-block {
   display: grid;
   gap: var(--space-3);
   min-width: 0;
@@ -9505,6 +9513,114 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   background: var(--color-brand-soft);
   color: var(--color-brand);
   border-color: var(--color-brand);
+}
+.research-page-heading {
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+.research-page-actions {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.research-more-actions { position: relative; }
+.research-more-actions > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  list-style: none;
+  cursor: pointer;
+}
+.research-more-actions > summary::-webkit-details-marker { display: none; }
+.research-more-actions-menu {
+  position: absolute;
+  z-index: 20;
+  inset-inline-end: 0;
+  top: calc(100% + var(--space-1));
+  display: grid;
+  min-width: 13rem;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-low);
+}
+.research-tabs .research-tab {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-touch);
+  padding-inline: var(--space-3);
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  text-align: start;
+  cursor: pointer;
+}
+.research-tabs .research-tab[aria-pressed="true"] {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+}
+.research-tab-count {
+  display: inline-grid;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-muted);
+  font-size: var(--text-xs);
+}
+.research-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.research-display-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: var(--space-1);
+}
+.research-display-switch button {
+  display: inline-grid;
+  width: var(--control-touch);
+  height: var(--control-touch);
+  place-items: center;
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+.research-display-switch button[aria-pressed="true"] {
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+}
+#genealogyResults.research-results--list {
+  grid-template-columns: minmax(0, 1fr);
+}
+#genealogyResults.research-results--list .research-information-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+#genealogyResults.research-results--list .research-information-list > .card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: var(--space-3);
+}
+.research-other-filter { min-width: min(100%, 14rem); }
+@media (max-width: 600px) {
+  .research-page-heading { flex-direction: column; }
+  .research-page-actions { width: 100%; }
+  .research-page-actions > #genealogyPrimaryAction { flex: 1 1 auto; }
+  .research-toolbar { flex-wrap: wrap; }
+  .research-toolbar .search-bar { flex: 1 1 100%; }
+  .research-display-switch { margin-inline-start: auto; }
+  .research-other-filter { flex: 1 1 12rem; }
 }
 .assertion-editor > form {
   display: flex;

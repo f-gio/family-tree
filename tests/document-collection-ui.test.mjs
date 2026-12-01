@@ -18,6 +18,17 @@ const svg = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w
 
 const hooks = `
 window.__collectionUiTest = {
+  addSuggestionPeople() {
+    people = [...people, ...Array.from({ length: 8 }, (_, index) => ({
+      id: "collect-suggestion-" + index,
+      firstName: "Personne",
+      lastName: "Suggérée " + index,
+      partnerIds: [],
+      childIds: [],
+      inTree: true
+    }))];
+    renderCollectedSubjectResults();
+  },
   seed() {
     const documentItem = {
       id: "collect-doc-fixture", title: "Dossier militaire fictif de Carlo Rossi",
@@ -1065,6 +1076,9 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        await page.setViewportSize({ width: 1280, height: 900 });
        await page.evaluate(() => window.__collectionUiTest.settle());
        await page.evaluate(() => window.__collectionUiTest.startRecording());
+       await page.evaluate(() => window.__collectionUiTest.addSuggestionPeople());
+       assert.equal(await page.locator("[data-collected-subject-pick]").count(), 5,
+         "les suggestions de personnes sont plafonnées à cinq malgré dix personnes disponibles");
        await captureCollectionPage(page, "action-relever-1280.png");
        await captureCollectionAt(page, 320, 568, "M04-relever-320x568.png");
        await captureCollectionAt(page, 768, 1024, "T01-portrait-768x1024.png");
@@ -1230,12 +1244,12 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const summaryStyles = await page.evaluate(() => window.__collectionUiTest.summaryVisualStyles());
       assert.equal(summaryStyles.count, 3,
         `le récapitulatif contient les trois blocs fonctionnels requis : ${JSON.stringify(summaryStyles)}`);
-      assert.equal(summaryStyles.blockBackground, initialStyles.surfaceMutedToken,
-        `le bloc Documents est beige : ${JSON.stringify(summaryStyles)}`);
-      assert.equal(summaryStyles.preparedBlockBackground, initialStyles.surfaceMutedToken,
-        `le bloc Informations préparées est beige : ${JSON.stringify(summaryStyles)}`);
-      assert.equal(summaryStyles.commentBlockBackground, initialStyles.surfaceMutedToken,
-        `le commentaire général appartient à son propre bloc beige : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.blockBackground, initialStyles.surfaceRaisedToken,
+        `le bloc Documents a un fond blanc : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.preparedBlockBackground, initialStyles.surfaceRaisedToken,
+        `le bloc Informations préparées a un fond blanc : ${JSON.stringify(summaryStyles)}`);
+      assert.equal(summaryStyles.commentBlockBackground, initialStyles.surfaceRaisedToken,
+        `le commentaire général appartient à son propre bloc blanc : ${JSON.stringify(summaryStyles)}`);
       assert.equal(summaryStyles.itemDisplay, "grid",
         `les éléments préparés utilisent leur disposition compacte : ${JSON.stringify(summaryStyles)}`);
       assert.equal(summaryStyles.itemBorderColor, initialStyles.borderToken,
@@ -1504,9 +1518,32 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           assert.equal(await page.locator("[data-proof-filter]").count(), 4);
           assert.match(await page.locator(".research-proof-card .card-meta").first().innerText(), /Confirme/);
         }
-        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
-          `aucun débordement horizontal Recherches ${tab} à ${width}px`);
+        const researchOverflow = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          offenders: [...document.querySelectorAll("body *")]
+            .map(element => ({ selector: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ""}${element.classList?.length ? `.${[...element.classList].join(".")}` : ""}`,
+              right: Math.round(element.getBoundingClientRect().right), width: Math.round(element.getBoundingClientRect().width) }))
+            .filter(item => item.right > document.documentElement.clientWidth + 1)
+            .slice(0, 8)
+        }));
+        assert.ok(researchOverflow.scrollWidth <= researchOverflow.clientWidth,
+          `aucun débordement horizontal Recherches ${tab} à ${width}px : ${JSON.stringify(researchOverflow)}`);
         if (researchCaptureDir) await page.screenshot({ path: join(researchCaptureDir, filename), fullPage: false });
+      }
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.locator('[data-research-tab="proofs"]').click();
+      for (const mode of ["cards", "list"]) {
+        await page.locator(`[data-genealogy-display-mode="${mode}"]`).click();
+        const proofTile = page.locator(".research-proof-card").first();
+        assert.equal(await proofTile.getAttribute("data-primary-tile"), "");
+        assert.equal(await proofTile.getAttribute("tabindex"), "0");
+        await proofTile.click({ position: { x: 8, y: 8 } });
+        await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+        assert.equal(await page.locator("#proofPageTitle").isVisible(), true,
+          `un clic sur la surface du justificatif ouvre sa fiche dédiée en mode ${mode}`);
+        await page.locator("#proofPageBackBtn").click();
+        await page.waitForFunction(() => document.getElementById("proofDetailView").hidden && !document.getElementById("genealogyView").hidden);
       }
       assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur non gérée sur l’ensemble du parcours");
     });

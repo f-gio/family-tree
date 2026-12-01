@@ -99,6 +99,12 @@ window.__documentPageTest = {
     genealogyCollectionErrors.delete("sourceDocuments");
     openStoredDocument(documents[0], "directory");
   },
+  async openBrokenImage() {
+    documents[0].mimeType = "image/jpeg";
+    documents[0].externalUrl = location.origin + "/broken-image.jpg";
+    documents[0].fileData = "";
+    await openStoredDocument(documents[0], "directory");
+  },
   state() {
     return {
       view: activeView,
@@ -148,6 +154,10 @@ window.__documentPageTest = {
       returnRowPresent: !!document.querySelector("#documentDetailView .document-detail-return-row"),
       categoryBadgeText: $("viewerCategoryBadge").textContent,
       categoryBadgeHidden: $("viewerCategoryBadge").hidden,
+      viewerMessage: $("viewerMessage").textContent,
+      viewerMessageVisible: !$("viewerMessage").hidden,
+      imageVisible: !$("viewerImage").hidden,
+      imageControlsVisible: !$("viewerImageControls").hidden,
       categoryBadgeRowHidden: $("viewerCategoryBadgeRow").hidden,
       categoryBadgeRowRect: (() => { const rect = $("viewerCategoryBadgeRow").getBoundingClientRect(); return { y: rect.y, height: rect.height }; })(),
       titleRect: (() => { const rect = $("viewerTitle").getBoundingClientRect(); return { y: rect.y, bottom: rect.bottom }; })(),
@@ -205,6 +215,9 @@ test("la page Document restitue ses origines et conserve les parcours métier", 
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   await context.route("**/*", async route => {
     const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/broken-image.jpg")) {
+      return route.fulfill({ status: 200, contentType: "image/jpeg", body: "not-an-image" });
+    }
     if (new URL(url).pathname.endsWith("/js/app.js")) {
       const response = await route.fetch();
       return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
@@ -708,6 +721,18 @@ test("la page Document restitue ses origines et conserve les parcours métier", 
     const standaloneState = await page.evaluate(() => window.__documentPageTest.state());
     assert.deepEqual([standaloneState.sourceCount, standaloneState.proofCount], [0, 0], "l’atelier fonctionne sans Source ni Preuve");
     assert.equal(await page.locator("#transcriptionPageInitDialog").count(), 0, "toujours aucune modale d’initialisation sur mobile");
+    /* Une ressource image illisible ne laisse ni écran vide ni commandes
+       d’image inutilisables ; l’original reste téléchargeable. */
+    await page.evaluate(() => window.__documentPageTest.openBrokenImage());
+    await page.waitForFunction(() => {
+      const message = document.getElementById("viewerMessage");
+      return !message.hidden && message.textContent.includes("aperçu de cette image est indisponible");
+    }, undefined, { timeout: 10000 });
+    const brokenImageState = await page.evaluate(() => window.__documentPageTest.state());
+    assert.equal(brokenImageState.imageVisible, false, "image illisible masquée");
+    assert.equal(brokenImageState.imageControlsVisible, false, "commandes de zoom masquées pour l’image illisible");
+    assert.ok((await page.locator("#viewerExternalBtn").getAttribute("href"))?.endsWith("/broken-image.jpg"),
+      "la référence au fichier original reste disponible au téléchargement");
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
   } finally {
     await context.close();

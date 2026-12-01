@@ -210,7 +210,13 @@ test("Recherches conserve les identifiants internes et présente les quatre sect
   assert.match(html, /<h2 class="page-title">Recherches<\/h2>/);
   assert.deepEqual([...html.matchAll(/data-research-tab="([^"]+)"/g)].map(match => match[1]),
     ["informations", "proofs", "transcriptions", "conclusions"]);
-  assert.match(html, /placeholder="Rechercher dans les recherches/);
+  assert.match(html, /placeholder="Rechercher un nom, une valeur, un document/);
+  assert.match(html, /id="genealogyPrimaryAction"/);
+  assert.match(html, /data-research-count="informations"/);
+  assert.match(html, /data-genealogy-display-mode="list"/);
+  assert.match(app, /function openResearchProofContribution\(\)/);
+  assert.match(app, /if \(action === "proofs"\) return openResearchProofContribution\(\)/);
+  assert.match(app, /function applyResearchDisplayMode\(panel\)/);
   assert.match(html, /id="genealogyView"/);
   assert.match(app, /view === "genealogy"\) renderGenealogyWorkspace/);
   assert.match(app, /genealogyCollections = \["sourceDocuments"/);

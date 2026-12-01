@@ -3248,7 +3248,7 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
    jamais reconstruit à partir du DOM.
    ------------------------------------------------------------------ */
 const JOURNEY_DOCUMENT_PAGE_SIZE = 6;
-const JOURNEY_SUBJECT_RESULT_LIMIT = 8;
+const JOURNEY_SUBJECT_RESULT_LIMIT = 5;
 
 const journeyAttestationDraft = {
   documentIds: [],
@@ -3577,8 +3577,13 @@ function collectionComposerValid() {
       && (composer.kind !== "free-text" || composer.templateKey || Boolean((composer.freeLabel || "").trim()));
   }
   if (draft.collectionAction === "justify" && draft.panel === "info") {
-    const target = journeyComposerTargets().find(item => item.id === draft.composerFactId);
+    const subject = journeyParseSubjectKey(draft.composerSubject);
+    const relationKind = journeyRelationFactKind(draft.composerFactId);
+    const target = relationKind
+      ? journeyResolveRelationTarget(relationKind, subject, draft.composerSecondId)
+      : journeyComposerTargets().find(item => item.id === draft.composerFactId);
     if (!draft.composerSubject || !target || !draft.documentIds.includes(draft.composerDocumentId)) return false;
+    if (relationKind) return subject?.kind === "person" && Boolean(draft.composerSecondId);
     if (journeyVitalStatusTarget(target) || target.valueType === "date") {
       return Boolean(draft.composerSourceDateInfo || document.querySelector("#journeyInfoPanel [data-journey-date]"));
     }
@@ -4505,6 +4510,22 @@ function journeySubjectOptions(item, query) {
       label: owner.label,
       hint: owner.kind === "person" ? "Personne actuelle" : "Foyer de la fiche"
     });
+  }
+  const documentIds = new Set([
+    ...(journeyAttestationDraft.documentIds || []),
+    ...(activeCollectionContext?.documentId ? [activeCollectionContext.documentId] : [])
+  ]);
+  for (const documentId of documentIds) {
+    const documentItem = documents.find(record => record.id === documentId);
+    for (const personId of documentItem?.personIds || []) {
+      const personItem = person(personId);
+      if (!personItem || pool.some(option => option.key === journeySubjectKey("person", personId))) continue;
+      pool.push({
+        key: journeySubjectKey("person", personId),
+        label: journeyPersonLabel(personItem),
+        hint: "Personne associée au document"
+      });
+    }
   }
   for (const suggestion of journeyKinshipSuggestions(item)) pool.push(suggestion);
   for (const personItem of people) {
@@ -10484,6 +10505,71 @@ const researchInformationFilters = { person: "", document: "", kind: "", attachm
 const researchProofFilters = { person: "", fact: "", document: "", qualification: "" };
 let activeResearchTab = "informations";
 let researchHistoricalAssertionId = "";
+let researchDisplayMode = (() => {
+  try { return window.localStorage.getItem("genealogyResearchDisplayMode") === "list" ? "list" : "cards"; }
+  catch { return "cards"; }
+})();
+
+const RESEARCH_SEARCH_PLACEHOLDERS = Object.freeze({
+  informations: "Rechercher un nom, une valeur, un document…",
+  proofs: "Rechercher un fait, une personne, un document…",
+  transcriptions: "Rechercher un document, une transcription…",
+  conclusions: "Rechercher une conclusion…"
+});
+
+function openResearchProofContribution() {
+  if (isAdminUser()) return openGenealogyContribution({ official: true, proofContext: {} });
+  openGenealogyContribution();
+  $("genealogyContributionType").value = "proof";
+  updateGenealogyContributionPresentation();
+  $("genealogyContributionTitleField").value = "Preuve";
+  $("genealogyContributionTarget").value = "";
+  $("genealogyContributionPayload").value = JSON.stringify({
+    factId: "", factType: "", personIds: [], documentId: "", pageId: null, passageId: null,
+    transcriptionRevisionId: null, sourceValue: null, relation: "supports", citationIt: null, citationFr: null
+  }, null, 2);
+}
+
+function syncResearchHeader() {
+  const counts = {
+    informations: (genealogyRecords.genealogyAssertions || []).filter(assertionIsActive).length,
+    proofs: (genealogyRecords.genealogyProofs || []).filter(record => genealogyRecordData(record).technicalStatus !== "historical").length,
+    transcriptions: (genealogyRecords.transcriptionHeads || []).length,
+    conclusions: (genealogyRecords.factConclusions || []).length
+  };
+  for (const [tab, count] of Object.entries(counts)) {
+    const node = document.querySelector(`[data-research-count="${tab}"]`);
+    if (node) node.textContent = String(count);
+  }
+  const active = activeResearchTab || "informations";
+  const search = $("genealogySearch");
+  if (search) search.placeholder = RESEARCH_SEARCH_PLACEHOLDERS[active] || "Rechercher dans les recherches…";
+  const primary = $("genealogyPrimaryAction");
+  if (primary) {
+    const actions = {
+      informations: ["+ Relever des informations", () => openDocumentCollectionDialog(null, { research: true })],
+      proofs: ["+ Ajouter un justificatif", openResearchProofContribution],
+      transcriptions: ["+ Nouvelle transcription", () => openTranscriptionWorkshop()],
+      conclusions: ["+ Nouvelle conclusion", () => {
+        if (!isAdminUser()) return toast("La création d’une conclusion est réservée aux administrateurs.", "error");
+        openGenealogyContribution({ official: true });
+        $("genealogyContributionType").value = "conclusion";
+        updateGenealogyContributionPresentation();
+      }]
+    }[active];
+  primary.textContent = actions?.[0] || "+ Relever des informations";
+    primary.dataset.researchAction = active;
+  }
+  document.querySelectorAll("[data-research-tab]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.researchTab === activeResearchTab)));
+  document.querySelectorAll("[data-genealogy-display-mode]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.genealogyDisplayMode === researchDisplayMode)));
+}
+
+function applyResearchDisplayMode(panel) {
+  panel?.classList.toggle("research-results--list", researchDisplayMode === "list");
+  panel?.classList.toggle("research-results--cards", researchDisplayMode === "cards");
+}
 
 function renderResearchProofs(panel, queryText) {
   const proofs = genealogyRecords.genealogyProofs.filter(record => {
@@ -10506,22 +10592,23 @@ function renderResearchProofs(panel, queryText) {
     ${select("document", "Document", documents.map(item => [item.id, documentDisplayLabel(item)]))}
     ${select("qualification", "Qualification", [...new Set(genealogyRecords.genealogyProofs.map(proof => genealogyRecordData(proof).relation).filter(Boolean))].map(value => [value, PROOF_RELATION_LABELS[value] || value]))}
   </div>`;
-  panel.innerHTML = `<section class="research-information-content">${controls}<div class="research-information-list">${proofs.length ? proofs.map(record => {
+   panel.innerHTML = `<section class="research-information-content">${controls}<div class="research-information-list">${proofs.length ? proofs.map(record => {
     const data = genealogyRecordData(record);
     const title = proofFactLabel(data.factType) || "Justificatif";
     const peopleText = genealogyPersonNames(data.personIds).join(", ");
     const documentText = genealogyDocumentLabel(data.documentId);
     const citedAssertion = data.assertionId
       ? `<button class="btn small" type="button" data-research-open-assertion="${esc(data.assertionId)}">Consulter l’information documentaire</button>` : "";
-    return `<article class="card research-proof-card">
+     return `<article class="card research-proof-card" data-primary-tile data-genealogy-tile-kind="proof" data-genealogy-tile-id="${esc(record.id)}" tabindex="0" role="group" aria-label="Consulter le justificatif : ${esc(title)}" aria-keyshortcuts="Enter Space">
        <div class="card-head"><div><h3>${esc(title)}</h3><p class="card-meta">${esc(PROOF_RELATION_LABELS[data.relation] || data.relation || "Relation non précisée")} · ${esc(data.scope || "Portée non précisée")}</p></div>
       <button class="btn small" type="button" data-research-proof="${esc(record.id)}">Consulter le justificatif</button></div>
-      <p>${esc(data.sourceValue?.value ?? data.sourceValue ?? data.citation?.textIt ?? data.interpretation ?? "Contenu documentaire conservé dans sa révision.")}</p>
+       <p>${documentaryValueMarkup(title, data.sourceValue, data.referenceDateInfo)}</p>
       ${peopleText ? `<p class="card-meta">Personnes : ${esc(peopleText)}</p>` : ""}
       ${documentText ? `<p class="card-meta">Document : ${esc(documentText)}</p>` : ""}
       ${citedAssertion}</article>`;
-  }).join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
-  $("genealogyStatus").textContent = `${proofs.length} justificatif${proofs.length > 1 ? "s" : ""}`;
+   }).join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
+   $("genealogyStatus").textContent = `${proofs.length} justificatif${proofs.length > 1 ? "s" : ""}`;
+   applyResearchDisplayMode(panel);
 }
 
 function renderResearchInformations(panel, queryText, historical = false) {
@@ -10592,8 +10679,9 @@ function renderResearchInformations(panel, queryText, historical = false) {
         return `<li>${esc(revision.id)} — ${esc(snapshot.literalValue || snapshot.normalizedValue || "")} — ${esc(genealogyActorLabel(revision.authorUid))} — ${esc(formatGenealogyRevisionDate(revision.createdAt).label)}</li>`;
       }).join("")}</ul></details>`
     });
-  }).join("") : emptyState({ iconName: "document", title: historical ? "Aucune information retirée" : "Aucune information trouvée", description: "Modifiez la recherche ou les filtres sélectionnés." })}</div></section>`;
+   }).join("") : emptyState({ iconName: "document", title: historical ? "Aucune information retirée" : "Aucune information trouvée", description: "Modifiez la recherche ou les filtres sélectionnés." })}</div></section>`;
   $("genealogyStatus").textContent = `${rows.length} information${rows.length > 1 ? "s" : ""}${historical ? " retirée(s)" : ""}`;
+  applyResearchDisplayMode(panel);
 }
 
 document.addEventListener("change", event => {
@@ -10631,10 +10719,9 @@ document.addEventListener("click", event => {
 function renderGenealogyWorkspace() {
   const panel = $("genealogyResults");
   if (!panel) return;
+  syncResearchHeader();
   const queryText = searchable($("genealogySearch")?.value || "");
   const kind = activeResearchTab || $("genealogyKindFilter")?.value || "main";
-  document.querySelectorAll("[data-research-tab]").forEach(button =>
-    button.setAttribute("aria-pressed", String(button.dataset.researchTab === activeResearchTab)));
   if (["informations", "withdrawn-informations"].includes(kind)) {
     renderResearchInformations(panel, queryText, kind === "withdrawn-informations");
     return;
@@ -10742,6 +10829,7 @@ function renderGenealogyWorkspace() {
     const openable = item.kind !== "legacy-source";
     return `<article class="content-card genealogy-entry${legacyDetails ? " genealogy-entry-legacy-document" : ""}"${openable ? ` data-primary-tile data-genealogy-tile-kind="${esc(item.kind)}" data-genealogy-tile-id="${esc(record.id)}" tabindex="0" role="group" aria-label="Consulter ${esc(title)}" aria-keyshortcuts="Enter Space"` : ""}><header class="genealogy-entry-heading">${kindBadge}<span class="genealogy-entry-status-actions">${status ? `<span class="genealogy-status-badge${statusTone ? ` genealogy-status-badge--${statusTone}` : ""}">${esc(status)}</span>` : ""}${menu}</span></header><h3 class="genealogy-entry-title" title="${esc(title)}">${esc(title)}</h3><p class="card-meta genealogy-entry-meta"${subtitle ? ` title="${esc(subtitle)}"` : ""}>${esc(subtitle || " ")}</p><div class="genealogy-entry-metadata">${review}${contradiction}${entryContent}</div></article>`;
   }).join("") : emptyState({ iconName: "document", title: "Aucun élément trouvé", description: "Modifiez la recherche ou le filtre sélectionné." });
+  applyResearchDisplayMode(panel);
   $("genealogyOfficialBtn").hidden = !isAdminUser();
   refreshOpenSourcePage();
   refreshOpenProofPage();
@@ -18192,6 +18280,7 @@ function closeDocumentPage() {
   $("viewerFrame").removeAttribute("src");
   $("viewerImage").removeAttribute("src");
   $("viewerImage").onload = null;
+  $("viewerImage").onerror = null;
   $("viewerImage").removeAttribute("style");
   $("viewerExternalBtn").removeAttribute("href");
   $("viewerExternalBtn").hidden = true;
@@ -18299,6 +18388,7 @@ async function openStoredDocument(item, returnContext = "previous") {
   $("viewerImageControls").hidden = true;
   document.querySelectorAll("#documentDetailView .viewer-image-only").forEach(control => { control.hidden = true; });
   $("viewerImage").onload = null;
+  $("viewerImage").onerror = null;
   $("viewerImage").removeAttribute("style");
   viewerImageState?.destroy();
   viewerImageState = null;
@@ -18336,10 +18426,28 @@ async function openStoredDocument(item, returnContext = "previous") {
     $("viewerMessage").hidden = true;
     const isPdf = mimeType.toLowerCase().includes("pdf") || /\.pdf(?:$|[?#])/i.test(item.fileName || source);
     if (mimeType.startsWith("image/")) {
-      $("viewerImage").onload = () => setupViewerImage(item);
+      $("viewerImage").onload = () => {
+        if (activeViewerDocumentId !== item.id) return;
+        $("viewerMessage").hidden = true;
+        setupViewerImage(item);
+      };
+      $("viewerImage").onerror = () => {
+        if (activeViewerDocumentId !== item.id) return;
+        viewerImageState?.destroy();
+        viewerImageState = null;
+        $("viewerImage").hidden = true;
+        $("viewerImageControls").hidden = true;
+        document.querySelectorAll("#documentDetailView .viewer-image-only").forEach(control => { control.hidden = true; });
+        $("viewerMessage").textContent = "L’aperçu de cette image est indisponible. Vous pouvez télécharger le fichier original.";
+        $("viewerMessage").hidden = false;
+        arrangeViewerImageChrome();
+      };
       $("viewerImage").src = source;
       $("viewerImage").hidden = false;
-      if ($("viewerImage").complete) setupViewerImage(item);
+      if ($("viewerImage").complete && $("viewerImage").naturalWidth > 0) {
+        $("viewerMessage").hidden = true;
+        setupViewerImage(item);
+      }
     } else if (isPdf) {
       viewerPdfState = await setupViewerPdf(source, item.id);
     } else {
@@ -20811,9 +20919,9 @@ async function journeySaveAttestationApply() {
      update legacy, qui serait refusé et empêcherait ces écritures. */
   const hasPendingCollectionWork = collectedAllItems().some(information =>
     information.selected && information.status !== "registered");
-  const hasPreparedOfficialWork = hasPendingCollectionWork
-    || journeyAttestationDraft.associations.some(association => !association.existing || association.pendingRevision)
+  const hasPendingAssociationWork = journeyAttestationDraft.associations.some(association => !association.existing || association.pendingRevision)
     || journeyAttestationDraft.removedExisting.length > 0;
+  const hasPreparedOfficialWork = hasPendingCollectionWork || hasPendingAssociationWork;
   const stagedInPersonSession = personPageInlineEditing && personPageEditSession;
   const saved = stagedInPersonSession
     ? hasPreparedOfficialWork
@@ -20827,7 +20935,13 @@ async function journeySaveAttestationApply() {
         ? await lifeEventWriteAttestations(majorTarget, next)
         : await journeyWriteSnapshot(item.id, field, next);
   if (!saved) return;
-  if (stagedInPersonSession) {
+  if (stagedInPersonSession && hasPendingAssociationWork) {
+    /* Les travaux officiels attendent l’enregistrement du brouillon Personne,
+       mais l’attestation parent doit déjà refléter les documents/commentaires
+       dans cette session. Sans cette mise à jour, les justificatifs préparés
+       seraient promus après sauvegarde sans que leur parent soit enregistré. */
+    personPageEditSession.draftPerson[field] = clonePersonSessionValue(next);
+    activePersonPageItem = personPageEditSession.draftPerson;
     journeyStashDraftAssociations(attId);
     personPageEditSession.documentWorkPending = personPageEditHasPendingDocumentChanges();
   }
@@ -22206,11 +22320,31 @@ $("genealogyKindFilter").value = "";
   other.textContent = "Autres sections…";
   $("genealogyKindFilter").prepend(other);
 }
-  document.querySelectorAll("[data-research-tab]").forEach(button => {
+document.querySelectorAll("[data-research-tab]").forEach(button => {
   button.addEventListener("click", () => {
     researchHistoricalAssertionId = "";
     activeResearchTab = button.dataset.researchTab;
     $("genealogyKindFilter").value = "";
+    renderGenealogyWorkspace();
+  });
+});
+if ($("genealogyPrimaryAction")) $("genealogyPrimaryAction").addEventListener("click", () => {
+  const action = $("genealogyPrimaryAction").dataset.researchAction;
+  if (action === "transcriptions") return openTranscriptionWorkshop();
+  if (action === "proofs") return openResearchProofContribution();
+  if (action === "conclusions") {
+    if (!isAdminUser()) return toast("La création d’une conclusion est réservée aux administrateurs.", "error");
+    openGenealogyContribution({ official: true });
+    $("genealogyContributionType").value = "conclusion";
+    updateGenealogyContributionPresentation();
+    return;
+  }
+  openDocumentCollectionDialog(null, { research: true });
+});
+document.querySelectorAll("[data-genealogy-display-mode]").forEach(button => {
+  button.addEventListener("click", () => {
+    researchDisplayMode = button.dataset.genealogyDisplayMode === "list" ? "list" : "cards";
+    try { window.localStorage.setItem("genealogyResearchDisplayMode", researchDisplayMode); } catch {}
     renderGenealogyWorkspace();
   });
 });
