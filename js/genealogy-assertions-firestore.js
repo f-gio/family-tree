@@ -83,6 +83,12 @@ export function createGenealogyAssertionStore(db, sdk) {
       return sdk.businessCommand("assertion.revise", { id, expectedRevisionId, revisionId, eventId, data: snapshot, reason: reasonText });
     },
 
+    async retract({ id, expectedRevisionId, revisionId, eventId, reason }) {
+      const reasonText = typeof reason === "string" ? reason.trim() : "";
+      if (!reasonText || reasonText.length > 2000) throw new TypeError("Un motif de retrait valide est requis");
+      return sdk.businessCommand("assertion.retract", { id, expectedRevisionId, revisionId, eventId, reason: reasonText });
+    },
+
     async getCurrent(id) {
       const snapshot = await sdk.getDoc(headRef(id));
       if (!snapshot.exists()) return null;

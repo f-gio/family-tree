@@ -1,6 +1,6 @@
 const COMMANDS = new Set([
   "person.edit-session",
-  "assertion.create", "assertion.revise",
+  "assertion.create", "assertion.revise", "assertion.retract",
   "fact.create", "fact.revise", "fact.retract", "fact.convert-profession", "profession.legacy-edit",
   "conclusion.create", "conclusion.revise", "official.delete"
 ]);

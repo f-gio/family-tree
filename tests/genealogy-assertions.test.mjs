@@ -69,6 +69,23 @@ test("l'index personne est dérivé du snapshot et sert à retrouver tous les su
   }), /subjectPersonIds/);
 });
 
+test("une affirmation retirée conserve une tête versionnée et le même index de sujets", () => {
+  const assertion = createDocumentaryAssertion(base);
+  const head = createAssertionHead({
+    id: "assertion-retiree", documentId: assertion.documentId,
+    subjectPersonIds: assertion.subjectPersonIds, revisionId: "revision-retrait",
+    version: 2, state: "retracted"
+  });
+  assert.equal(head.state, "retracted");
+  assert.equal(head.version, 2);
+  assert.equal(assertionMatchesPerson(head, "person-2"), true);
+  assert.throws(() => createAssertionHead({
+    id: "assertion-invalid", documentId: assertion.documentId,
+    subjectPersonIds: assertion.subjectPersonIds, revisionId: "revision-invalide",
+    state: "deleted"
+  }), /état de tête/);
+});
+
 test("le passage cité exige une page et une révision de transcription exacte", () => {
   assert.throws(() => createDocumentaryAssertion({
     documentId: "doc-1", kind: "date",

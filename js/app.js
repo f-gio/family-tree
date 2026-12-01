@@ -153,7 +153,7 @@ import {
   transcriptionDraftSnapshotPreview
 } from "./transcription-draft-sync.js";
 import { PROOF_FACT_KINDS, PROOF_FACT_KIND_LABELS, PROOF_RELATION_LABELS, showProofFamilyRelation, validateProofGuidedFields, buildProofGuidedInput } from "./genealogy-proof-form.js";
-import { BACKUP_ARCHIVE_VERSION, createBackupArchiveManifest, compareBackupCaptureMarkers, generateBackupZip, readBackupZip, prepareBackupRestorePlan } from "./backup-archive.js";
+import { BACKUP_ARCHIVE_VERSION, createBackupArchiveManifest, compareBackupCaptureMarkers, generateBackupZip, readBackupZip, prepareBackupRestorePlan, addBackupArchiveFinalEntries } from "./backup-archive.js";
 import { personNameVariants, nameVariantLabel, validateNameVariant, personNameVariantsSearchText, nameVariantsWritePlan } from "./person-name-variants.js";
 import { LIFE_DATE_TYPES, LIFE_EVENT_KINDS, LIFE_EVENT_KIND_GROUPS, lifeEventKindLabel, formatLifeDate, buildLifeDate, personLifeList, lifeAttestations, validateLifeResidence, validateLifeProfession, validateLifeEvent, validateLifeAttestation, hasSimilarLifeAttestation, toggleIdInList, compareLifeEntries } from "./life-journey.js";
 
@@ -354,6 +354,7 @@ let personPageInlineInitialDraft = null;
 let personPageEditSession = null;
 let personPageInlineHome = null;
 let personPageInlineDesktopSections = null;
+let personPageDocumentaryBlockPlaceholder = null;
 let activeGenealogyItem = null;
 let activeSourcePageItem = null;
 let sourcePageReturnContext = null;
@@ -943,7 +944,7 @@ async function setOfficialSourceArchived(sourceId, archived) {
   if ((sourceData.status || "active") === nextStatus) return toast(archived ? "Cette source est déjà archivée." : "Cette source est déjà active.", "info");
   const prompt = archived
     ? "Archiver cette source ? Elle restera consultable dans Sources archivées et ses liens seront conservés."
-    : "Restaurer cette source dans les Archives actives ? Son historique et ses liens seront conservés.";
+    : "Restaurer cette source dans les Recherches actives ? Son historique et ses liens seront conservés.";
   if (!window.confirm(prompt)) return;
   const revisionId = createGenealogyId(refs.sourceRevisions);
   const eventId = createGenealogyId(refs.genealogyEvents);
@@ -2347,7 +2348,7 @@ async function performArchiveCardAction(id, action) {
     try {
       const adminSnapshot = await getDocs(query(refs.users, where("role", "==", "admin"), where("status", "==", "approved")));
       const admins = [...new Set([primaryAdminUid, ...adminSnapshot.docs.map(snapshot => snapshot.id)].filter(Boolean))];
-      await genealogyStore.createReexaminationEvent({ type, objectId: id, eventId: createGenealogyId(refs.genealogyEvents), reason: "Réexamen demandé depuis les Archives", administratorUids: admins, notificationIds: admins.map(() => createGenealogyId(refs.genealogyNotifications)), actorUid: auth.currentUser.uid });
+      await genealogyStore.createReexaminationEvent({ type, objectId: id, eventId: createGenealogyId(refs.genealogyEvents), reason: "Réexamen demandé depuis Recherches", administratorUids: admins, notificationIds: admins.map(() => createGenealogyId(refs.genealogyNotifications)), actorUid: auth.currentUser.uid });
       toast("Demande de réexamen et notifications enregistrées.");
     } catch (error) { toast(describeCollectionFailure(error, "Demande de réexamen impossible."), "error"); }
   }
@@ -2777,6 +2778,7 @@ function personDocumentaryBlockMarkup(item) {
   const assertions = (genealogyRecords.genealogyAssertions || [])
     .filter(head => {
       const headData = genealogyRecordData(head);
+      if (!assertionIsActive(head)) return false;
       if (!(headData.subjectPersonIds || []).includes(item.id)) return false;
       /* F-C05/GF08 : masquée seulement si ENTIÈREMENT représentée par une preuve
          affichée (lien explicite, document, sujets, valeur, source unique).
@@ -2792,8 +2794,9 @@ function personDocumentaryBlockMarkup(item) {
   const rows = assertions.map(head => {
     const headData = genealogyRecordData(head);
     const revisionRecord = revisionIndex.get(headData.revisionId) || {};
-    const data = revisionRecord && typeof revisionRecord === "object" && "kind" in revisionRecord
-      ? revisionRecord : (revisionRecord.data || {});
+    const data = (personPageInlineEditing && personPageEditSession?.assertionDrafts.get(head.id)?.data)
+      || (revisionRecord && typeof revisionRecord === "object" && "kind" in revisionRecord
+        ? revisionRecord : (revisionRecord.data || {}));
     const documentItem = documents.find(entry => entry.id === headData.documentId);
     const originalValue = typeof data.literalValue === "string" ? data.literalValue.trim() : "";
     const normalizedValue = typeof data.normalizedValue === "string" ? data.normalizedValue.trim() : "";
@@ -2807,7 +2810,8 @@ function personDocumentaryBlockMarkup(item) {
       documentLabel: documentItem ? documentDisplayLabel(documentItem) : "",
       documentAction: documentItem?.id || null,
       comment: data.comments || "",
-      proofLabel: proofAssertionIds.has(head.id) ? "Justificatif associé" : "Sans rattachement"
+      proofLabel: proofAssertionIds.has(head.id) ? "Justificatif associé" : "Sans rattachement",
+      footer: assertionRetractionControl(head, "person")
     });
   });
   return `<div class="person-detail-documentary-block" data-person-documentary-block>
@@ -3217,9 +3221,9 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
           </div>
          </div>
        </section>
-     </section>
+      </section>
       <section class="collected-step" id="collectionSummary" data-collected-section="summary" hidden>
-        <h4 class="sr-only">Récapitulatif</h4>
+         <header class="collected-step-heading"><h4>Récapitulatif</h4></header>
         <div data-collection-summary></div>
         <section class="collection-summary-block collection-summary-comment" aria-labelledby="collectionSummaryCommentTitle">
           <h5 id="collectionSummaryCommentTitle">Commentaire général</h5>
@@ -3345,6 +3349,163 @@ function documentaryAssertionDateLabel(data = {}) {
   return date ? formatGenealogyDate(date) : "";
 }
 
+function assertionIsActive(head) {
+  return genealogyRecordData(head).state !== "retracted";
+}
+
+function assertionRetractionControl(head, context = "document") {
+  if (!isAdminUser() || !assertionIsActive(head)) return "";
+  if (context === "person" && !personPageInlineEditing) return "";
+  if (context === "person" && personPageEditSession?.assertionDrafts.get(head.id)?.action === "retract") {
+    return `<span class="card-meta" role="status">Retrait préparé — à enregistrer avec la fiche</span>`;
+  }
+  return `${context === "person" && personPageEditSession?.assertionDrafts.get(head.id)?.action === "revise" ? '<span class="card-meta">Modification préparée</span>' : ""}
+    <button class="btn small" type="button" data-assertion-edit="${esc(head.id)}" data-assertion-context="${context}">${icon("edit")}Modifier l’information</button>
+    <button class="btn small" type="button" data-assertion-retract="${esc(head.id)}" data-assertion-context="${context}">${icon("trash")}Retirer l’information</button>`;
+}
+
+async function persistAssertionRetraction(operation) {
+  const result = operation.action === "revise"
+    ? await genealogyAssertionStore.revise(operation)
+    : await genealogyAssertionStore.retract(operation);
+  const current = await genealogyAssertionStore.getCurrent(operation.id);
+  if (!current) throw new Error("L’opération a été envoyée, mais sa relecture est indisponible. Réessayez pour confirmer son état.");
+  genealogyRecords.genealogyAssertions = genealogyRecords.genealogyAssertions.map(head => head.id === operation.id
+    ? current.head : head);
+  if (!genealogyRecords.genealogyAssertionRevisions.some(record => record.id === current.revision.id)) {
+    genealogyRecords.genealogyAssertionRevisions.push(current.revision);
+  }
+  documentReconcileOpen = null;
+  documentReconcileError = "";
+  return result;
+}
+
+function refreshAssertionSurfaces() {
+  if (personPageInlineEditing && activePersonPageItem) {
+    const block = document.querySelector("[data-person-documentary-block]");
+    if (block) block.outerHTML = personDocumentaryBlockMarkup(activePersonPageItem);
+  } else refreshOpenPersonPage();
+  if (isDocumentPageVisible()) refreshDocumentCollectionPanel();
+  renderGenealogyWorkspace();
+}
+
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-assertion-edit]");
+  if (!button || !isAdminUser()) return;
+  const id = button.dataset.assertionEdit;
+  const inPerson = button.dataset.assertionContext === "person";
+  if (inPerson && (!personPageInlineEditing || !personPageEditSession)) return;
+  if (document.querySelector("dialog[open]")) return toast("Fermez le formulaire ouvert avant de modifier cette information.", "info");
+  const head = genealogyRecords.genealogyAssertions.find(record => record.id === id);
+  if (!head || !assertionIsActive(head)) return toast("Cette information n’est plus active.", "error");
+  const headData = genealogyRecordData(head);
+  const revision = genealogyRecords.genealogyAssertionRevisions.find(record => record.id === headData.revisionId);
+  const snapshot = revision && genealogyRecordData(revision);
+  const staged = inPerson ? personPageEditSession.assertionDrafts.get(id) : null;
+  if (staged?.action === "retract") return toast("Le retrait de cette information est déjà préparé.", "info");
+  const data = structuredClone(staged?.data || (snapshot?.kind ? snapshot : snapshot?.data));
+  if (!data) return toast("La révision est indisponible. Rechargez les données.", "error");
+  const dialog = document.createElement("dialog");
+  dialog.className = "person-dialog modal-xl modal-mobile-sheet modal-mobile-sheet--long assertion-editor";
+  dialog.setAttribute("aria-label", "Modifier l’information documentaire");
+  const fields = [
+    ["literalValue", "Mention originale", 5000], ["normalizedValue", "Valeur normalisée", 1000],
+    ["translation", "Traduction", 5000], ["interpretation", "Interprétation", 5000],
+    ["comments", "Commentaire", 4000]
+  ];
+  dialog.innerHTML = `<form>
+    <header class="modal-head"><div><h3>Modifier l’information</h3><p>${esc(data.infoLabel || COMMON_KIND_LABELS[data.kind])} · ${esc(genealogyDocumentLabel(data.documentId))}</p></div></header>
+    <div class="modal-body"><p class="card-meta">La correction conserve l’identifiant, les sujets, la provenance et les références historiques.</p>
+    ${fields.map(([key, label, max]) => `<label>${label}<textarea class="field" name="${key}" maxlength="${max}">${esc(data[key] || "")}</textarea></label>`).join("")}
+    <p class="field-error" role="alert" data-assertion-error></p></div>
+    <footer class="modal-actions"><button class="btn" type="button" data-assertion-cancel>Annuler</button><button class="btn primary" type="submit">${inPerson ? "Préparer la modification" : "Enregistrer"}</button></footer>
+  </form>`;
+  const session = inPerson ? personPageEditSession : null;
+  let operation = null, saving = false;
+  dialog.querySelector("[data-assertion-cancel]").onclick = () => { if (!saving) dialog.close(); };
+  dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+  dialog.addEventListener("close", () => { dialog.remove(); button.focus(); }, { once: true });
+  dialog.querySelector("form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (saving) return;
+    if (inPerson && personPageEditSession !== session) return dialog.close();
+    const updated = { ...data };
+    for (const [key] of fields) {
+      const value = dialog.querySelector(`[name="${key}"]`).value;
+      if (value !== (data[key] || "")) updated[key] = value;
+    }
+    if (stablePersonSessionValue(data) === stablePersonSessionValue(updated)) {
+      dialog.close();
+      return;
+    }
+    if (!operation || stablePersonSessionValue(operation.data) !== stablePersonSessionValue(updated)) {
+      operation = {
+        action: "revise", id, expectedRevisionId: staged?.expectedRevisionId || headData.revisionId,
+        revisionId: doc(refs.genealogyAssertionRevisions).id, eventId: doc(refs.genealogyEvents).id,
+        data: updated, reason: "Correction de l’information documentaire"
+      };
+    }
+    if (inPerson) {
+      session.assertionDrafts.set(id, operation);
+      dialog.close();
+      refreshAssertionSurfaces();
+      return toast("Modification préparée. Enregistrez la fiche pour l’appliquer.", "info");
+    }
+    saving = true;
+    const saveButton = dialog.querySelector('[type="submit"]');
+    saveButton.disabled = true;
+    try {
+      await persistAssertionRetraction(operation);
+      dialog.close();
+      refreshAssertionSurfaces();
+      toast("Information corrigée. La révision précédente est conservée.");
+    } catch (error) {
+      dialog.querySelector("[data-assertion-error]").textContent = describeCollectionFailure(error, "Modification non confirmée. Réessayez sans fermer le formulaire.");
+    } finally { saving = false; saveButton.disabled = false; }
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+});
+
+const pendingAssertionRetractions = new Map();
+document.addEventListener("click", async event => {
+  const button = event.target.closest("[data-assertion-retract]");
+  if (!button || button.disabled || !isAdminUser()) return;
+  const id = button.dataset.assertionRetract;
+  const head = genealogyRecords.genealogyAssertions.find(record => record.id === id);
+  if (!head || !assertionIsActive(head)) return toast("Cette information n’est plus active.", "error");
+  const inPerson = button.dataset.assertionContext === "person";
+  if (inPerson && (!personPageInlineEditing || !personPageEditSession)) return;
+  if (!confirm(inPerson
+    ? "Préparer le retrait de cette information ? Il sera appliqué à l’enregistrement de la fiche. Annuler la fiche abandonnera ce retrait."
+    : "Retirer l’information ? Son historique sera conservé. Un justificatif ou une conclusion dépendante peut empêcher le retrait.")) return;
+  const operation = pendingAssertionRetractions.get(id) || {
+    action: "retract",
+    id, expectedRevisionId: genealogyRecordData(head).revisionId,
+    revisionId: doc(refs.genealogyAssertionRevisions).id, eventId: doc(refs.genealogyEvents).id,
+    reason: "Retrait explicite de l’information documentaire"
+  };
+  if (inPerson) {
+    personPageEditSession.assertionDrafts.set(id, operation);
+    button.replaceWith(Object.assign(document.createElement("span"), {
+      className: "card-meta", textContent: "Retrait préparé — à enregistrer avec la fiche"
+    }));
+    return toast("Retrait préparé. Enregistrez la fiche pour l’appliquer.", "info");
+  }
+  button.disabled = true;
+  pendingAssertionRetractions.set(id, operation);
+  try {
+    await persistAssertionRetraction(operation);
+    pendingAssertionRetractions.delete(id);
+    refreshAssertionSurfaces();
+    toast("Information retirée. Son historique est conservé.");
+  } catch (error) {
+    toast(describeCollectionFailure(error, "Retrait impossible. L’information est conservée."), "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
 function collectedDateEditorMarkup(scope, dateInfo = null) {
   const type = dateInfo?.type || "";
   const value = type === "year" || type === "about" ? dateInfo?.year
@@ -3393,6 +3554,10 @@ function collectedDateValue(raw) {
 
 function collectedPreparedCount() {
   return collectedAllItems().length + journeyAttestationDraft.associations.length;
+}
+
+function canReviewExistingAttestation() {
+  return journeyEditor?.type === "attestation" && journeyEditor.mode === "edit";
 }
 
 function collectionComposerDirty() {
@@ -3463,7 +3628,9 @@ function refreshCollectionNavigation() {
     const active = button.dataset.collectionStep === step;
     const accessible = button.dataset.collectionStep === "documents"
       || (button.dataset.collectionStep === "informations" && draft.documentIds.length > 0)
-      || (button.dataset.collectionStep === "summary" && collectedPreparedCount() > 0 && !collectionComposerDirty());
+      || (button.dataset.collectionStep === "summary"
+        && (collectedPreparedCount() > 0 || canReviewExistingAttestation())
+        && !collectionComposerDirty());
     button.disabled = !accessible;
     button.classList.toggle("active", active);
     button.setAttribute("aria-current", active ? "step" : "false");
@@ -3489,7 +3656,7 @@ function refreshCollectionNavigation() {
     next.disabled = draft.collectionAction ? !collectionComposerValid() : (!collectedPreparedCount() || dirty);
     if (draft.collectionAction && !dirty) next.disabled = true;
   }
-  save.disabled = collectedPreparedCount() === 0 || collectionComposerDirty();
+  save.disabled = (collectedPreparedCount() === 0 && !canReviewExistingAttestation()) || collectionComposerDirty();
   save.textContent = "Enregistrer";
   renderCollectionSummary();
 }
@@ -3608,6 +3775,7 @@ function collectedFactOptionsForItem(item) {
 /** G03 : faits compatibles pour rattacher une affirmation déjà enregistrée,
     depuis ses sujets identifiés (aucune navigation vers la fiche Personne). */
 function directFactOptionsForAssertion(data, headData) {
+  if (headData.state === "retracted") return [];
   const subjectIds = [...(headData.subjectPersonIds || [])];
   if (!subjectIds.length) return [];
   const heldFamilies = familiesHoldingSubjects(subjectIds);
@@ -5668,9 +5836,9 @@ function openJourneyAttestationDialog(returnFocus = null, scrollSnapshot = null)
 /* Point d'entrée « Relever des informations » de la fiche Document : la MÊME
    modale et le MÊME moteur que depuis la fiche Personne ; seuls le titre et
    les informations préremplies diffèrent. */
-function openDocumentCollectionDialog(documentId) {
+function openDocumentCollectionDialog(documentId, { research = false } = {}) {
   const record = documents.find(entry => entry.id === documentId);
-  if (!record) return toast("Ce document n’est plus disponible.", "error");
+  if (!record && !research) return toast("Ce document n’est plus disponible.", "error");
   if (!(isAdminUser() || currentUserProfile?.status === "approved")) {
     return toast("La collecte documentaire attend un compte approuvé.", "error");
   }
@@ -5681,14 +5849,14 @@ function openDocumentCollectionDialog(documentId) {
   /* F-C02 : le contexte de sections est posé AVANT le rendu du formulaire, et
      le document ouvert prérempli (sélection + composer de rapprochements). */
   journeyApplySectionOpenContext({ documentMode: true, hasFactContext: false });
-  journeyAttestationDraft.documentIds = [documentId];
-  journeyAttestationDraft.composerDocumentId = documentId;
+  journeyAttestationDraft.documentIds = record ? [documentId] : [];
+  journeyAttestationDraft.composerDocumentId = record ? documentId : "";
   const formRoot = document.createElement("div");
   formRoot.innerHTML = journeyAttestationFormMarkup(null, null, null, { documentMode: true });
   const form = formRoot.firstElementChild;
   form?.querySelector(".life-journey-form-actions")?.remove();
   $("personAttestationDialogTitle").textContent = "Relever des informations";
-  $("personAttestationDialogContext").textContent = documentDisplayLabel(record);
+  $("personAttestationDialogContext").textContent = record ? documentDisplayLabel(record) : "Recherches — choisissez les documents d’origine";
   /* Libellé contextuel de l'action : la collecte s'enregistre d'un bloc,
      distinct de l'attestation historique. */
   const dialogSaveButton = document.querySelector("#personAttestationDialogActions [data-journey-attestation-save]");
@@ -5733,6 +5901,7 @@ async function validateDirectReconciliation(assertionId) {
   }
   const head = (genealogyRecords.genealogyAssertions || []).find(record => record.id === assertionId);
   if (!head) return;
+  if (!assertionIsActive(head)) return toast("Une information retirée ne peut plus être rattachée.", "error");
   const headData = genealogyRecordData(head);
   const revisionRecord = (genealogyRecords.genealogyAssertionRevisions || []).find(record => record.id === headData.revisionId);
   const data = revisionRecord ? genealogyRecordData(revisionRecord).data : null;
@@ -6229,6 +6398,7 @@ function personPageInlineDirty() {
   return Object.keys(changes).length > 0
     || personPageEditFamilyChanges().length > 0
     || Boolean(personPageEditSession?.factDrafts.size)
+    || Boolean(personPageEditSession?.assertionDrafts.size)
     || personPageEditHasPendingDocumentChanges()
     || Boolean(personPageEditSession?.documentWorkPending);
 }
@@ -6271,6 +6441,11 @@ function finishPersonPageInlineEdit({ refresh = true, discardDrafts = true } = {
   const editPersonId = personPageEditSession?.personId || activePersonPageItem?.id;
   if (discardDrafts) discardPersonPageEditDocumentDrafts();
   if (editPersonId) activePersonPageItem = person(editPersonId) || activePersonPageItem;
+  const documentaryBlock = document.querySelector("[data-person-documentary-block]");
+  if (documentaryBlock && personPageDocumentaryBlockPlaceholder?.parentNode) {
+    personPageDocumentaryBlockPlaceholder.replaceWith(documentaryBlock);
+  }
+  personPageDocumentaryBlockPlaceholder = null;
   personPageEditSession = null;
   familyPanelOpenState.clear();
   const { tabs, form, tabsAnchor, formAnchor, panels } = ensurePersonPageInlineHomeAnchors();
@@ -6359,6 +6534,7 @@ function enterPersonPageInlineEdit() {
     draftPerson: clonePersonSessionValue(originalPerson),
     familyDrafts: new Map(),
     factDrafts: new Map(),
+    assertionDrafts: new Map(),
     pendingAssociationIds: new Set(),
     documentWorkPending: false,
     persistedPartially: false,
@@ -6370,6 +6546,8 @@ function enterPersonPageInlineEdit() {
   personPageInlineInitialDraft = currentPersonPageDraftSignature();
   personPageEditSession.identityBaselineSignature = personPageInlineInitialDraft;
   renderJourneySection();
+  const documentaryBlock = document.querySelector("[data-person-documentary-block]");
+  if (documentaryBlock) documentaryBlock.outerHTML = personDocumentaryBlockMarkup(activePersonPageItem);
   const journeySection = $("personPageDetailedJourney");
   host.hidden = false;
   host.append(tabs);
@@ -6412,6 +6590,19 @@ function enterPersonPageInlineEdit() {
   } else if (timeline) host.append(timeline);
   if (journeySection) form.insertBefore(journeySection, $("personRelationsPanel"));
   host.append(form);
+  const documentaryBlockToMove = $("personPageContent")?.querySelector("[data-person-documentary-block]");
+  if (documentaryBlockToMove) {
+    personPageDocumentaryBlockPlaceholder = document.createComment("person-documentary-block");
+    documentaryBlockToMove.replaceWith(personPageDocumentaryBlockPlaceholder);
+    let researchCard = host.querySelector(".person-page-inline-research-card");
+    if (!researchCard) {
+      researchCard = document.createElement("section");
+      researchCard.className = "person-page-inline-card person-page-inline-research-card";
+      researchCard.setAttribute("aria-label", "Recherches");
+      host.append(researchCard);
+    }
+    researchCard.append(documentaryBlockToMove);
+  }
   $("personPageContent").hidden = true;
   $("personPageEditBtn").hidden = true;
   setPersonSection("identity");
@@ -6456,7 +6647,7 @@ function renderPersonPage(item, returnContext = null, preserveScroll = false, re
     : ["sourceDetail", "proofDetail"].includes(requestedOriginView) ? "genealogy"
       : requestedOriginView === "personDetail" ? origin.personReturnContext?.view || "directory"
         : requestedOriginView;
-  const rootLabels = { tree: "Arbre", directory: "Annuaire", documents: "Documents", genealogy: "Archives", tasks: "Actions" };
+  const rootLabels = { tree: "Arbre", directory: "Annuaire", documents: "Documents", genealogy: "Recherches", tasks: "Actions" };
   let parent = null;
   if (origin.kind === "document") {
     const documentItem = documents.find(value => value.id === origin.documentId);
@@ -6918,7 +7109,8 @@ function handlePersonPageContentClick(event) {
   const collectionStep = event.target.closest("[data-collection-step]");
   if (collectionStep) {
     const wanted = collectionStep.dataset.collectionStep;
-    if (collectionStep.disabled || (wanted === "summary" && (collectionComposerDirty() || !collectedPreparedCount()))) return;
+    if (collectionStep.disabled || (wanted === "summary"
+      && (collectionComposerDirty() || (!collectedPreparedCount() && !canReviewExistingAttestation())))) return;
     journeyAttestationDraft.step = wanted;
     refreshCollectionNavigation();
     return;
@@ -9979,6 +10171,9 @@ const GENEALOGY_EVENT_TYPE_LABELS = Object.freeze({
   "proposal.rejected": "Proposition refusée",
   "source.created": "Source créée",
   "source.revised": "Source révisée",
+  "assertion.created": "Information documentaire relevée",
+  "assertion.revised": "Information documentaire corrigée",
+  "assertion.retracted": "Information documentaire retirée",
   "transcription.revised": "Transcription révisée",
   "proof.created": "Preuve créée",
   "proof.revised": "Preuve révisée",
@@ -10285,11 +10480,169 @@ function genealogyItemTitle(item) {
   return genealogyKindLabels[kind] || record.id;
 }
 
+const researchInformationFilters = { person: "", document: "", kind: "", attachment: "" };
+const researchProofFilters = { person: "", fact: "", document: "", qualification: "" };
+let activeResearchTab = "informations";
+let researchHistoricalAssertionId = "";
+
+function renderResearchProofs(panel, queryText) {
+  const proofs = genealogyRecords.genealogyProofs.filter(record => {
+    const data = genealogyRecordData(record);
+    const label = searchable([
+      data.title, data.factType, data.sourceValue, data.interpretation,
+      genealogyDocumentLabel(data.documentId), ...genealogyPersonNames(data.personIds)
+    ].filter(Boolean).join(" "));
+    return (!researchProofFilters.person || (data.personIds || []).includes(researchProofFilters.person))
+      && (!researchProofFilters.fact || data.factId === researchProofFilters.fact)
+      && (!researchProofFilters.document || data.documentId === researchProofFilters.document)
+      && (!researchProofFilters.qualification || data.relation === researchProofFilters.qualification)
+      && (!queryText || label.includes(queryText));
+  });
+  const select = (key, label, options) => `<label>${label}<select class="field" data-proof-filter="${key}">
+    <option value="">Tous</option>${options.map(([value, text]) => `<option value="${esc(value)}"${researchProofFilters[key] === value ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+  const controls = `<div class="research-tabs">
+    ${select("person", "Personne", people.map(item => [item.id, nameOf(item.id)]))}
+    ${select("fact", "Fait", genealogyRecords.genealogyFacts.map(fact => [fact.id, proofFactLabel(genealogyRecordData(fact).factType)]))}
+    ${select("document", "Document", documents.map(item => [item.id, documentDisplayLabel(item)]))}
+    ${select("qualification", "Qualification", [...new Set(genealogyRecords.genealogyProofs.map(proof => genealogyRecordData(proof).relation).filter(Boolean))].map(value => [value, PROOF_RELATION_LABELS[value] || value]))}
+  </div>`;
+  panel.innerHTML = `<section class="research-information-content">${controls}<div class="research-information-list">${proofs.length ? proofs.map(record => {
+    const data = genealogyRecordData(record);
+    const title = proofFactLabel(data.factType) || "Justificatif";
+    const peopleText = genealogyPersonNames(data.personIds).join(", ");
+    const documentText = genealogyDocumentLabel(data.documentId);
+    const citedAssertion = data.assertionId
+      ? `<button class="btn small" type="button" data-research-open-assertion="${esc(data.assertionId)}">Consulter l’information documentaire</button>` : "";
+    return `<article class="card research-proof-card">
+       <div class="card-head"><div><h3>${esc(title)}</h3><p class="card-meta">${esc(PROOF_RELATION_LABELS[data.relation] || data.relation || "Relation non précisée")} · ${esc(data.scope || "Portée non précisée")}</p></div>
+      <button class="btn small" type="button" data-research-proof="${esc(record.id)}">Consulter le justificatif</button></div>
+      <p>${esc(data.sourceValue?.value ?? data.sourceValue ?? data.citation?.textIt ?? data.interpretation ?? "Contenu documentaire conservé dans sa révision.")}</p>
+      ${peopleText ? `<p class="card-meta">Personnes : ${esc(peopleText)}</p>` : ""}
+      ${documentText ? `<p class="card-meta">Document : ${esc(documentText)}</p>` : ""}
+      ${citedAssertion}</article>`;
+  }).join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
+  $("genealogyStatus").textContent = `${proofs.length} justificatif${proofs.length > 1 ? "s" : ""}`;
+}
+
+function renderResearchInformations(panel, queryText, historical = false) {
+  const revisions = new Map(genealogyRecords.genealogyAssertionRevisions.map(record => [record.id, genealogyRecordData(record)]));
+  const rows = genealogyRecords.genealogyAssertions.map(head => {
+    const snapshot = revisions.get(genealogyRecordData(head).revisionId) || {};
+    return { head, data: snapshot.kind ? snapshot : snapshot.data || {} };
+  }).filter(({ head, data }) => {
+    if (assertionIsActive(head) === historical) return false;
+    if (researchHistoricalAssertionId && head.id !== researchHistoricalAssertionId) return false;
+    const filters = researchInformationFilters;
+    const linked = genealogyRecords.genealogyProofs.some(proof => {
+      const value = genealogyRecordData(proof);
+      return value.assertionId === head.id && value.linkState !== "detached" && value.technicalStatus !== "historical";
+    });
+    return (!filters.person || (data.subjectPersonIds || []).includes(filters.person))
+      && (!filters.document || data.documentId === filters.document)
+      && (!filters.kind || data.kind === filters.kind)
+      && (!filters.attachment || linked === (filters.attachment === "attached"))
+      && (!queryText || searchable([
+        data.literalValue, data.normalizedValue, data.infoLabel, COMMON_KIND_LABELS[data.kind],
+        genealogyDocumentLabel(data.documentId), ...genealogyPersonNames(data.subjectPersonIds),
+        ...(data.subjects || []).map(subject => subject.label), data.comments
+      ].filter(Boolean).join(" ")).includes(queryText));
+  });
+  const filter = (key, label, options) => `<label>${label}<select class="field" data-research-filter="${key}">
+    <option value="">Tous</option>${options.map(([value, text]) => `<option value="${esc(value)}"${researchInformationFilters[key] === value ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+  const controls = `<div class="research-tabs">
+    ${filter("person", "Personne", people.map(item => [item.id, nameOf(item.id)]))}
+    ${filter("document", "Document", documents.map(item => [item.id, documentDisplayLabel(item)]))}
+    ${filter("kind", "Type d’information", Object.entries(COMMON_KIND_LABELS))}
+    ${filter("attachment", "Rattachement", [["attached", "Rattachée"], ["unattached", "Sans rattachement"]])}
+  </div>`;
+  panel.innerHTML = `<section class="research-information-content">${controls}
+    ${!historical && (isAdminUser() || currentUserProfile?.status === "approved")
+      ? `<button class="btn" type="button" data-research-collect>${icon("plus")}Relever des informations</button>` : ""}
+    <div class="research-information-list">${rows.length ? rows.map(({ head, data }) => {
+    const history = genealogyRecords.genealogyAssertionRevisions.filter(revision => revision.objectId === head.id);
+    return documentaryInfoRowMarkup({
+      kindLabel: data.infoLabel || COMMON_KIND_LABELS[data.kind] || "Information documentaire",
+      value: data.normalizedValue || data.literalValue || "",
+      originalValue: data.literalValue || "",
+      dateLabel: documentaryAssertionDateLabel(data),
+      subjectLabels: (data.subjects || []).map(subject => {
+        const subjectName = subject.personId ? nameOf(subject.personId)
+          : subject.label || "Personne non identifiée";
+        const role = SUBJECT_ROLE_LABELS[subject.role] || "";
+        const uncertaintyLabel = {
+          uncertain: "identification incertaine", unknown: "identification inconnue",
+          partial: "identification partielle", illegible: "mention illisible"
+        }[subject.identificationUncertainty] || "";
+        const identification = uncertaintyLabel ? ` · ${uncertaintyLabel}` : "";
+        return [subjectName, role ? `(${role}${identification})` : identification.trim()].filter(Boolean).join(" ");
+      }).filter(Boolean),
+      documentLabel: genealogyDocumentLabel(data.documentId),
+      documentAction: data.documentId, comment: data.comments || "",
+      proofLabel: historical ? "Information retirée" : "Information enregistrée",
+      footer: assertionRetractionControl(head, "research")
+        + (data.sourceId ? `<button class="btn small" type="button" data-research-source="${esc(data.sourceId)}">Consulter la source</button>` : "")
+        + `<details><summary>Références et historique (${history.length})</summary><ul>${(data.references || []).map(reference => {
+          const citation = [reference.pageId ? `Page ${reference.pageId}` : "",
+            reference.passageId ? `Passage ${reference.passageId}` : "",
+            reference.citation || ""].filter(Boolean).join(" · ");
+          return citation ? `<li>${esc(citation)}</li>` : "";
+        }).join("")}${history.map(revision => {
+        const value = genealogyRecordData(revision);
+        const snapshot = value.kind ? value : value.data || {};
+        return `<li>${esc(revision.id)} — ${esc(snapshot.literalValue || snapshot.normalizedValue || "")} — ${esc(genealogyActorLabel(revision.authorUid))} — ${esc(formatGenealogyRevisionDate(revision.createdAt).label)}</li>`;
+      }).join("")}</ul></details>`
+    });
+  }).join("") : emptyState({ iconName: "document", title: historical ? "Aucune information retirée" : "Aucune information trouvée", description: "Modifiez la recherche ou les filtres sélectionnés." })}</div></section>`;
+  $("genealogyStatus").textContent = `${rows.length} information${rows.length > 1 ? "s" : ""}${historical ? " retirée(s)" : ""}`;
+}
+
+document.addEventListener("change", event => {
+  const filter = event.target.closest("[data-research-filter]");
+  if (filter) {
+    researchInformationFilters[filter.dataset.researchFilter] = filter.value;
+    renderGenealogyWorkspace();
+    return;
+  }
+  const proofFilter = event.target.closest("[data-proof-filter]");
+  if (proofFilter) {
+    researchProofFilters[proofFilter.dataset.proofFilter] = proofFilter.value;
+    renderGenealogyWorkspace();
+  }
+});
+document.addEventListener("click", event => {
+  const proofButton = event.target.closest("[data-research-proof]");
+  if (proofButton) return openGenealogyItem("proof", proofButton.dataset.researchProof);
+  const sourceButton = event.target.closest("[data-research-source]");
+  if (sourceButton) return openGenealogyItem("source", sourceButton.dataset.researchSource);
+  const assertionButton = event.target.closest("[data-research-open-assertion]");
+  if (assertionButton) {
+    const target = genealogyRecords.genealogyAssertions.find(head => head.id === assertionButton.dataset.researchOpenAssertion);
+    researchHistoricalAssertionId = target && !assertionIsActive(target) ? target.id : "";
+    activeResearchTab = researchHistoricalAssertionId ? "withdrawn-informations" : "informations";
+    $("genealogyKindFilter").value = "";
+    renderGenealogyWorkspace();
+    return document.querySelector(`[data-assertion-edit="${CSS.escape(assertionButton.dataset.researchOpenAssertion)}"]`)?.scrollIntoView({ block: "center" });
+  }
+  if (event.target.closest("[data-research-collect]")) {
+    openDocumentCollectionDialog(researchInformationFilters.document || null, { research: true });
+  }
+});
+
 function renderGenealogyWorkspace() {
   const panel = $("genealogyResults");
   if (!panel) return;
   const queryText = searchable($("genealogySearch")?.value || "");
-  const kind = $("genealogyKindFilter")?.value || "main";
+  const kind = activeResearchTab || $("genealogyKindFilter")?.value || "main";
+  document.querySelectorAll("[data-research-tab]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.researchTab === activeResearchTab)));
+  if (["informations", "withdrawn-informations"].includes(kind)) {
+    renderResearchInformations(panel, queryText, kind === "withdrawn-informations");
+    return;
+  }
+  if (kind === "proofs") {
+    renderResearchProofs(panel, queryText);
+    return;
+  }
   const items = genealogyWorkspaceItems().filter(item => {
     const sourceStatus = item.kind === "source" ? item.data.status || "active" : "";
     const sourceAssociated = item.kind === "source" ? sourceHasAnyAssociation(item.record) : false;
@@ -10317,7 +10670,7 @@ function renderGenealogyWorkspace() {
     ? ` · Données indisponibles : ${[...genealogyCollectionErrors].map(([name, error]) => `${name} (${error.description}${error.code !== "unknown" ? `, ${error.code}` : ""})`).join(", ")}`
     : "";
   const associationLoadStatus = kind === "unassociated" && !sourceDependencySnapshotComplete() ? " · Vérification des associations en cours ou indisponible" : "";
-  $("genealogyStatus").textContent = genealogyLoaded ? `${loadedStatus}${associationLoadStatus}${unavailableStatus}` : genealogyCollectionErrors.size ? `Chargement incomplet${unavailableStatus}` : "Chargement des archives…";
+  $("genealogyStatus").textContent = genealogyLoaded ? `${loadedStatus}${associationLoadStatus}${unavailableStatus}` : genealogyCollectionErrors.size ? `Chargement incomplet${unavailableStatus}` : "Chargement des recherches…";
   panel.innerHTML = items.length ? items.map(item => {
     const record = item.record;
     const data = item.data;
@@ -10560,7 +10913,7 @@ function proofPageReturnContextFor(item) {
   return { kind: "view", view: activeView, focusId: item.record.id };
 }
 
-function renderConsultationBreadcrumb(navId, titleId, { title, root = "Archives", rootView = "genealogy", parent = null, sameTitlePrefix = "" } = {}) {
+function renderConsultationBreadcrumb(navId, titleId, { title, root = "Recherches", rootView = "genealogy", parent = null, sameTitlePrefix = "" } = {}) {
   const nav = $(navId);
   const heading = $(titleId);
   if (!nav || !heading) return;
@@ -10723,7 +11076,7 @@ function renderProofPage(item, returnContext = null, preserveScroll = false) {
   const proofParent = proofBreadcrumbParent(record, data, proofPageReturnContext);
   renderConsultationBreadcrumb("proofPageBreadcrumb", "proofPageTitle", {
     title,
-    root: proofParent?.action === "document" ? "Documents" : "Archives",
+    root: proofParent?.action === "document" ? "Documents" : "Recherches",
     rootView: proofParent?.action === "document" ? "documents" : "genealogy",
     parent: proofParent
   });
@@ -15611,7 +15964,7 @@ function renderSourcePage(item, returnContext = null, preserveScroll = false) {
     || sourceProofParent(record, data, sourcePageReturnContext);
   renderConsultationBreadcrumb("sourcePageBreadcrumb", "sourcePageTitle", {
     title,
-    root: sourceParent?.action === "document" ? "Documents" : "Archives",
+    root: sourceParent?.action === "document" ? "Documents" : "Recherches",
     rootView: sourceParent?.action === "document" ? "documents" : "genealogy",
     parent: sourceParent,
     sameTitlePrefix: "Source : "
@@ -16524,7 +16877,7 @@ async function handleGenealogyWorkspaceClick(event) {
       const admins = [...new Set([primaryAdminUid, ...adminSnapshot.docs.map(snapshot => snapshot.id)].filter(Boolean))];
       await genealogyStore.createReexaminationEvent({
         type: reviewButton.dataset.genealogyReview, objectId: reviewButton.dataset.genealogyId,
-        eventId: createGenealogyId(refs.genealogyEvents), reason: "Réexamen demandé depuis les Archives",
+        eventId: createGenealogyId(refs.genealogyEvents), reason: "Réexamen demandé depuis Recherches",
         administratorUids: admins, notificationIds: admins.map(() => createGenealogyId(refs.genealogyNotifications)), actorUid: auth.currentUser.uid
       });
       toast("Demande de réexamen et notifications enregistrées.");
@@ -16782,7 +17135,7 @@ async function exportCompleteBackup() {
         before, after
       }
     });
-    await zipWriter.add("family-tree.json", new zip.TextReader(JSON.stringify(archive.manifest, null, 2)));
+    await addBackupArchiveFinalEntries(zipWriter, archive, zip);
     button.innerHTML = '… <span class="label">Finalisation du ZIP</span>';
     await zipWriter.close();
     if (fileHandle) {
@@ -17355,7 +17708,7 @@ function renderUnifiedDocumentDetails(item) {
     ? genealogyCollectionErrors.has("genealogyAssertions") ? "unavailable" : "ready"
     : "loading";
   const documentAssertions = assertionState === "ready"
-    ? genealogyRecords.genealogyAssertions.filter(head => genealogyRecordData(head).documentId === item.id)
+    ? genealogyRecords.genealogyAssertions.filter(head => assertionIsActive(head) && genealogyRecordData(head).documentId === item.id)
     : [];
   const assertionRevisionIndex = new Map((genealogyRecords.genealogyAssertionRevisions || []).map(revision => [revision.id, genealogyRecordData(revision)]));
   const proofByAssertion = new Map();
@@ -17381,9 +17734,9 @@ function renderUnifiedDocumentDetails(item) {
     /* G03 : rapprochement direct — même moteur, mêmes sélecteurs, mêmes
        commandes ; l’assertion n’est jamais recréée. */
     const panelOpen = documentReconcileOpen === head.id;
-    const reconcileFooter = isAdminUser()
+    const reconcileFooter = assertionRetractionControl(head) + (isAdminUser()
       ? `<button class="btn small" type="button" data-collected-reconcile-open="${esc(head.id)}" aria-expanded="${panelOpen}">${panelOpen ? "Fermer le rapprochement" : "Rattacher à un fait"}</button>`
-      : "";
+      : "");
     const reconcilePanel = panelOpen
       ? documentaryReconcilePanelMarkup({
         assertionId: head.id,
@@ -19160,6 +19513,17 @@ async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateIn
           data: operation.action === "retract" ? previousRevision?.data : operation.data
         }
       ];
+    }
+  }
+
+  for (const [assertionId, operation] of [...session.assertionDrafts]) {
+    try {
+      await persistAssertionRetraction(operation);
+      session.assertionDrafts.delete(assertionId);
+      session.persistedPartially = true;
+    } catch (error) {
+      session.documentWorkPending = true;
+      throw new Error(`L’opération sur l’information ${assertionId} n’a pas été confirmée. Les opérations déjà enregistrées sont conservées; cet élément reste à traiter. ${describeCollectionFailure(error, "Réessayez l’enregistrement.")}`);
     }
   }
 
@@ -21828,8 +22192,29 @@ $("documentTypeFilter").onchange = renderDocuments;
 $("documentType").innerHTML = documentTypeOptionsMarkup();
 refreshDocumentTypeFilter();
 $("genealogySearch").oninput = renderGenealogyWorkspace;
-$("genealogyKindFilter").onchange = renderGenealogyWorkspace;
-$("genealogyResults").addEventListener("click", event => runSafely(() => handleGenealogyWorkspaceClick(event), "Action d’archive impossible"));
+$("genealogyKindFilter").onchange = () => {
+  activeResearchTab = null;
+  renderGenealogyWorkspace();
+};
+for (const [value, label] of [["withdrawn-informations", "Informations retirées"]]) {
+  const option = new Option(label, value);
+  $("genealogyKindFilter").prepend(option);
+}
+$("genealogyKindFilter").value = "";
+{
+  const other = new Option("", "");
+  other.textContent = "Autres sections…";
+  $("genealogyKindFilter").prepend(other);
+}
+  document.querySelectorAll("[data-research-tab]").forEach(button => {
+  button.addEventListener("click", () => {
+    researchHistoricalAssertionId = "";
+    activeResearchTab = button.dataset.researchTab;
+    $("genealogyKindFilter").value = "";
+    renderGenealogyWorkspace();
+  });
+});
+$("genealogyResults").addEventListener("click", event => runSafely(() => handleGenealogyWorkspaceClick(event), "Action de recherche impossible"));
 $("genealogyResults").addEventListener("keydown", event => {
   const tile = event.target.closest("[data-primary-tile][data-genealogy-tile-id]");
   if (!tile || event.target !== tile || !["Enter", " "].includes(event.key)) return;

@@ -606,6 +606,25 @@ export function addBackupEntriesToZip(zip, archive) {
   return zip;
 }
 
+/* Adaptateur pour les ZIP en écriture progressive : toutes les entrées
+   auxiliaires déclarées sont attendues avant le manifeste, puis avant close(). */
+export async function addBackupArchiveFinalEntries(zipWriter, archive, { BlobReader, TextReader } = {}) {
+  if (!zipWriter || typeof zipWriter.add !== "function" || typeof BlobReader !== "function"
+    || typeof TextReader !== "function" || !archive?.manifest || !(archive.entries instanceof Map)) {
+    throw new TypeError("Un écrivain ZIP et une archive préparée sont requis");
+  }
+  const auxiliaryEntries = archive.auxiliaryEntries instanceof Map ? archive.auxiliaryEntries : new Map();
+  for (const file of validateBackupAuxiliaryFiles(archive.manifest)) {
+    const bytes = auxiliaryEntries.get(file.path) ?? archive.entries.get(file.path);
+    if (bytes == null || bytesOf(bytes).byteLength !== file.sizeBytes) {
+      throw new Error("Une entrée auxiliaire déclarée est absente ou de taille incorrecte");
+    }
+    await zipWriter.add(file.path, new BlobReader(new Blob([bytes])), { level: 6 });
+  }
+  await zipWriter.add(BACKUP_MANIFEST_PATH, new TextReader(JSON.stringify(archive.manifest, null, 2)), { level: 6 });
+  return zipWriter;
+}
+
 function csvCell(value) {
   let text = value == null ? "" : String(value);
   /* Excel ne doit jamais interpréter une valeur documentaire comme une formule. */

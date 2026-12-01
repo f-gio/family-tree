@@ -175,6 +175,14 @@ window.__collectionUiTest = {
     this.seed();
     renderUnifiedDocumentDetails(documents[0]);
   },
+  openResearch() {
+    this.seed();
+    $("authScreen").hidden = true;
+    $("topbar").hidden = false;
+    $("appMain").hidden = false;
+    setView("genealogy");
+    renderGenealogyWorkspace();
+  },
   closeReconcile() {
     document.querySelector("[data-collected-reconcile-cancel]")?.click();
   },
@@ -1466,6 +1474,40 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const reopened = await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
       assert.equal(reopened.open, true);
       assert.equal(reopened.items.length, 0, "la saisie annulée ne réapparaît pas à la réouverture");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
+      await page.evaluate(() => window.__collectionUiTest.openResearch());
+      const researchCaptureDir = process.env.LOT01_RESEARCH_CAPTURE_DIR;
+      if (researchCaptureDir) mkdirSync(researchCaptureDir, { recursive: true });
+      await page.locator('[data-research-tab="informations"]').click();
+      assert.equal(await page.locator("[data-research-filter]").count(), 4, "Informations expose les quatre filtres transversaux");
+      assert.ok(await page.locator('[data-assertion-context="research"][data-assertion-retract="collect-assertion-3"]').isVisible(),
+        "le retrait porte le libellé métier depuis Recherches");
+      assert.equal(await page.locator("[data-assertion-retract]").allTextContents().then(values =>
+        values.every(value => value.includes("Retirer l’information"))), true);
+      for (const [tab, width, height, filename] of [
+        ["informations", 1440, 900, "Recherches-informations-desktop.png"],
+        ["proofs", 375, 812, "Recherches-justificatifs-mobile.png"],
+        ["transcriptions", 768, 1024, "Recherches-transcriptions-tablette.png"],
+        ["conclusions", 1024, 768, "Recherches-conclusions-tablette-paysage.png"]
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.locator(`[data-research-tab="${tab}"]`).click();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        assert.equal(await page.locator(`[data-research-tab="${tab}"]`).getAttribute("aria-pressed"), "true");
+        const tabMetrics = await page.locator(`[data-research-tab="${tab}"]`).evaluate(element => ({
+          height: element.getBoundingClientRect().height,
+          width: element.getBoundingClientRect().width
+        }));
+        assert.ok(tabMetrics.height >= 44 && tabMetrics.width > 0, `onglet accessible à ${width}px : ${JSON.stringify(tabMetrics)}`);
+        if (tab === "proofs") {
+          assert.equal(await page.locator("[data-proof-filter]").count(), 4);
+          assert.match(await page.locator(".research-proof-card .card-meta").first().innerText(), /Confirme/);
+        }
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true,
+          `aucun débordement horizontal Recherches ${tab} à ${width}px`);
+        if (researchCaptureDir) await page.screenshot({ path: join(researchCaptureDir, filename), fullPage: false });
+      }
       assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur non gérée sur l’ensemble du parcours");
     });
   } finally {

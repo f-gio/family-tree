@@ -149,7 +149,7 @@ export function createAssertionHead({ id, documentId, sourceId = null, subjectPe
     || subjectPersonIds.some(id => typeof id !== "string" || !id.trim()) || new Set(subjectPersonIds).size !== subjectPersonIds.length) {
     throw new TypeError("subjectPersonIds invalide");
   }
-  if (!Number.isInteger(version) || version < 1 || state !== "active") throw new TypeError("Version ou état de tête invalide");
+  if (!Number.isInteger(version) || version < 1 || !["active", "retracted"].includes(state)) throw new TypeError("Version ou état de tête invalide");
   return Object.freeze({ id, documentId, sourceId, subjectPersonIds: [...subjectPersonIds].sort(), revisionId, version, state });
 }
 

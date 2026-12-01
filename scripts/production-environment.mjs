@@ -13,8 +13,8 @@ export function productionOnlyEnvironment(source) {
   let output = source.replace(/\r\n/g, "\n");
 
   // 1. Identifiants de projet : seuls ceux de la Production subsistent.
-  assert.ok(output.includes('  recette: "la-nostra-storia-recette",\n  local: "family-tree-emulator-test"'), "les environnements Recette et local doivent être repérables avant exclusion");
-  output = output.replace('  recette: "la-nostra-storia-recette",\n  local: "family-tree-emulator-test"', "");
+  assert.ok(output.includes('  recette: "la-nostra-storia-recette",\n  local: "demo-b3b-local"'), "les environnements Recette et local doivent être repérables avant exclusion");
+  output = output.replace('  recette: "la-nostra-storia-recette",\n  local: "demo-b3b-local"', "");
 
   // 2. Configurations Firebase : Recette et local retirées.
   const isolatedConfigs = output.replace(/\n  recette: Object\.freeze\(\{[\s\S]*?\n  local: Object\.freeze\(\{[\s\S]*?\n  \}\)\n\}\);/, "\n});");
@@ -66,7 +66,8 @@ export function productionOnlyEnvironment(source) {
   // 10. Interdits explicites : la moindre subsistance fait échouer la construction.
   for (const forbidden of [
     "la-nostra-storia-recette",   // projet / route Recette
-    "family-tree-emulator-test",  // projet fictif local
+    "family-tree-emulator-test",  // ancien projet fictif local
+    "demo-b3b-local",             // projet fictif local
     "local-emulator-only",        // clé de configuration locale
     "localEmulatorHost",          // réglage d'hôte d'émulateur
     "isPrivateIpv4Hostname",      // détecteur de plages privées

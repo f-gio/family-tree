@@ -9,6 +9,10 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT = resolve(ROOT, "dist-production");
 const PDFJS_PACKAGE = resolve(ROOT, "node_modules/pdfjs-dist");
 const PDFJS_PREFIX = "vendor/pdfjs/";
+const JSZIP_PACKAGE = resolve(ROOT, "node_modules/jszip");
+const JSZIP_PREFIX = "vendor/jszip/";
+const ZIPJS_PACKAGE = resolve(ROOT, "node_modules/@zip.js/zip.js");
+const ZIPJS_PREFIX = "vendor/zipjs/";
 const STATIC_ROOTS = ["css", "js", "La_Nostra_Storia_icons"];
 
 function inside(base, candidate, label) {
@@ -41,6 +45,8 @@ async function productionFiles() {
     pdfFiles.push(...(await listFiles(absolute)).map(path => `${folder}/${path}`));
   }
   files.push(...pdfFiles.map(path => `${PDFJS_PREFIX}${path}`));
+  files.push(`${JSZIP_PREFIX}jszip.min.js`, `${JSZIP_PREFIX}LICENSE`);
+  files.push(`${ZIPJS_PREFIX}zip.min.js`, `${ZIPJS_PREFIX}LICENSE`);
   return [...new Set(files)].sort();
 }
 
@@ -121,6 +127,12 @@ for (const file of files) {
     const pdfJsPath = file.slice(PDFJS_PREFIX.length);
     const packagePath = ["pdf.mjs", "pdf.worker.mjs"].includes(pdfJsPath) ? join("build", pdfJsPath) : pdfJsPath;
     source = inside(PDFJS_PACKAGE, join(PDFJS_PACKAGE, packagePath), "Source PDF.js");
+  } else if (file.startsWith(JSZIP_PREFIX)) {
+    const jsZipPath = file.slice(JSZIP_PREFIX.length);
+    source = inside(JSZIP_PACKAGE, join(JSZIP_PACKAGE, jsZipPath === "jszip.min.js" ? join("dist", jsZipPath) : "LICENSE.markdown"), "Source JSZip");
+  } else if (file.startsWith(ZIPJS_PREFIX)) {
+    const zipJsPath = file.slice(ZIPJS_PREFIX.length);
+    source = inside(ZIPJS_PACKAGE, join(ZIPJS_PACKAGE, zipJsPath), "Source zip.js");
   } else source = inside(ROOT, join(ROOT, file), "Source frontend");
   const target = inside(OUTPUT, join(OUTPUT, file), "Destination production");
   await mkdir(dirname(target), { recursive: true });

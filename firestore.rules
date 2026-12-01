@@ -667,6 +667,9 @@ function validGenealogyDate(value) {
         && (!('linkState' in data) || data.linkState in ['attached', 'detached'])
         && (!('factRevisionId' in data) || data.factRevisionId == null || validFactProofReference(data))
         && (!('assertionRevisionId' in data) || data.assertionRevisionId == null || validAssertionProofReference(data))
+        && (!('assertionRevisionId' in data) || data.assertionRevisionId == null
+          || !proofAssertionLinkMustBeChecked(data, proofId, previousRevisionId)
+          || getAfter(/databases/$(database)/documents/genealogyAssertions/$(data.assertionId)).data.state == 'active')
         && proofAssertionReconciliationValid(data, proofId, previousRevisionId);
     }
 
@@ -723,6 +726,8 @@ function validGenealogyDate(value) {
          contrôle (un lien historique reste révisable et détachable). */
       let headPath = /databases/$(database)/documents/genealogyProofs/$(proofId);
       return previousRevisionId == null
+        || (('linkState' in get(headPath).data.data) && get(headPath).data.data.linkState == 'detached'
+          && (!('linkState' in data) || data.linkState != 'detached'))
         || get(headPath).data.data.assertionRevisionId != (('assertionRevisionId' in data) ? data.assertionRevisionId : null)
         || get(headPath).data.data.factId != data.factId
         || get(headPath).data.data.factType != data.factType

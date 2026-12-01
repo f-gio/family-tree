@@ -30,3 +30,16 @@ test("le client refuse toujours une commande inconnue", async () => {
     /Commande métier non autorisée côté client/
   );
 });
+
+test("assertion.retract reste une commande du registre client fermé", async () => {
+  const calls = [];
+  const command = createGenealogyBusinessCommand(async payload => {
+    calls.push(payload);
+    return { data: { id: payload.payload.id, state: "retracted" } };
+  }, () => "request-assertion-retract");
+  assert.deepEqual(await command("assertion.retract", {
+    id: "assertion-fictive", expectedRevisionId: "revision-1",
+    revisionId: "revision-2", eventId: "event-retract", reason: "Retrait explicite"
+  }), { id: "assertion-fictive", state: "retracted" });
+  assert.equal(calls[0].name, "assertion.retract");
+});

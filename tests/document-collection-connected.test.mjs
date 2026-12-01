@@ -65,6 +65,53 @@ window.__conn = {
     openStoredDocument(record, "directory");
     return true;
   },
+  openResearchInformations() {
+    setView("genealogy");
+    activeResearchTab = "informations";
+    renderGenealogyWorkspace();
+    return !document.getElementById("genealogyView").hidden;
+  },
+  openResearchTab(tab) {
+    setView("genealogy");
+    activeResearchTab = tab;
+    renderGenealogyWorkspace();
+    return !document.getElementById("genealogyView").hidden;
+  },
+  async waitForGenealogy() {
+    const start = Date.now();
+    return new Promise(resolve => {
+      const timer = setInterval(() => {
+        const ready = genealogyLoaded;
+        if (ready || Date.now() - start > 12000) {
+          clearInterval(timer);
+          resolve(ready);
+        }
+      }, 100);
+    });
+  },
+  async createAndSubmitProposal({ proposalId, createdEventId, submittedEventId }) {
+    await genealogyStore.createProposal({
+      proposal: {
+        id: proposalId, type: "source", targetType: "source", targetId: "conn-source-pending",
+        payload: { title: "Source fictive en attente", data: { title: "Source fictive en attente" } }
+      },
+      eventId: createdEventId, actorUid: auth.currentUser.uid
+    });
+    await genealogyStore.submitProposal({
+      proposalId, eventId: submittedEventId, actorUid: auth.currentUser.uid
+    });
+    return true;
+  },
+  async notifyAdminAboutPendingProposal({ proposalId, submittedEventId, notificationId, adminId }) {
+    await genealogyStore.notifyAdministrators({
+      type: "proposal-submitted", objectType: "proposal", objectId: proposalId,
+      eventId: submittedEventId, administratorUids: [adminId], notificationIds: [notificationId]
+    });
+    return true;
+  },
+  hasAdminRights() {
+    return isAdminUser();
+  },
   openPerson(id) {
     const record = people.find(item => item.id === id);
     if (!record) return false;
@@ -173,6 +220,51 @@ window.__conn = {
       },
       reason: "Préparation d’un fait autonome pour le parcours connecté"
     });
+  },
+  async createAssertionForRetractionCancel({ id, revisionId, eventId, personId, documentId }) {
+    return genealogyAssertionStore.create({
+      id, revisionId, eventId, actorUid: auth.currentUser.uid,
+      reason: "Fixture fictive pour annulation du retrait depuis Personne",
+      data: {
+        documentId, kind: "free-text", infoLabel: "Mention fictive à conserver",
+        literalValue: "Retrait préparé puis annulé",
+        subjects: [{ personId, role: "subject" }],
+        references: [{ documentId }]
+      }
+    });
+  },
+  preparedAssertionRetraction(id) {
+    const operation = personPageEditSession?.assertionDrafts.get(id);
+    return operation ? {
+      action: operation.action,
+      expectedRevisionId: operation.expectedRevisionId,
+      revisionId: operation.revisionId,
+      eventId: operation.eventId
+    } : null;
+  },
+  assertionRetractionFixtureState(id) {
+    const head = genealogyRecords.genealogyAssertions?.find(record => record.id === id);
+    const headData = head ? genealogyRecordData(head) : null;
+    const button = [...document.querySelectorAll("[data-person-documentary-block] [data-assertion-retract]")]
+      .find(candidate => candidate.dataset.assertionRetract === id);
+    const hiddenAncestors = [];
+    for (let node = button; node; node = node.parentElement) {
+      if (node.hidden || getComputedStyle(node).display === "none") hiddenAncestors.push(node.id || node.tagName.toLowerCase());
+    }
+    return {
+      admin: isAdminUser(),
+      inlineEditing: personPageInlineEditing,
+      sessionActive: Boolean(personPageEditSession),
+      collectionsLoaded: genealogyCollectionsLoaded.has("genealogyAssertions"),
+      collectionUnavailable: genealogyCollectionErrors.has("genealogyAssertions"),
+      headLoaded: Boolean(head),
+      active: Boolean(head && assertionIsActive(head)),
+      personLinked: Boolean(headData?.subjectPersonIds?.includes(personPageEditSession?.personId || activePersonPageItem?.id)),
+      blockPresent: Boolean(document.querySelector("[data-person-documentary-block]")),
+      retractButtonCount: button ? 1 : 0,
+      retractDisabled: button?.disabled === true,
+      hiddenAncestors
+    };
   },
   raceAutonomousProfessionRevision(factId, expectedRevisionId) {
     return genealogyBusinessCommand("fact.revise", {
@@ -1137,7 +1229,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
   }
 });
 
-test("REC-32 : suppression annulée puis enregistrée, navigateur relié aux émulateurs Auth/Firestore/Functions", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur relié aux émulateurs Auth/Firestore/Functions", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
   await signInWithEmailAndPassword(auth, MEMBER_EMAIL, MEMBER_PASSWORD);
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   await context.route("**/*", async route => {
@@ -1253,6 +1345,8 @@ test("REC-32 : suppression annulée puis enregistrée, navigateur relié aux ém
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     const attestationEditSelector = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att"]';
     await page.locator(attestationEditSelector).click();
+    assert.equal(await page.locator('#personAttestationDialog [data-collection-step="summary"]').isDisabled(), false,
+      "une attestation historique en édition permet d’ouvrir son récapitulatif même sans nouvelle collecte");
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
     await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
     await page.fill("#journeyAttComment", "Modification de justificatif abandonnée");
@@ -1322,6 +1416,8 @@ test("REC-32 : suppression annulée puis enregistrée, navigateur relié aux ém
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     const multiSessionAttestation = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att-multi"]';
     await page.locator(multiSessionAttestation).click();
+    assert.equal(await page.locator('#personAttestationDialog [data-collection-step="summary"]').isDisabled(), false,
+      "une attestation historique multi-session conserve l’accès à son récapitulatif");
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
     await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
     await page.fill("#journeyAttComment", "Justificatif modifié dans la session multiple");
@@ -2025,5 +2121,222 @@ test("Profession autonome : révision et retrait logique depuis la session Perso
     await memberContext.close();
   } finally {
     await context.close();
+  }
+});
+
+test("LOT01TARGET LOT01RETRACTTARGET Annuler un retrait logique préparé depuis Personne conserve l’affirmation dans les trois vues", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  const personId = "conn-person-assertion-retract-cancel";
+  const assertionId = "conn-assertion-retract-cancel";
+  const initialRevisionId = `${assertionId}-rev-1`;
+  const stagedRevisionId = `${assertionId}-rev-2`;
+  const stagedEventId = `${assertionId}-retracted`;
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "people", personId), {
+    firstName: "Personne", lastName: "Fictive retrait annulé", gender: "U",
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], inTree: true,
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", async dialog => { await dialog.accept(); });
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.fill("#loginEmail", ADMIN_EMAIL);
+    await page.fill("#loginPassword", ADMIN_PASSWORD);
+    await page.click("#loginBtn");
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    await page.evaluate(ids => window.__conn.createAssertionForRetractionCancel(ids), {
+      id: assertionId, revisionId: initialRevisionId,
+      eventId: `${assertionId}-created`, personId, documentId: DOC_MILITAIRE
+    });
+    await page.waitForFunction(id => window.__conn.assertionRetractionFixtureState(id).headLoaded, assertionId);
+    const initialHead = await getDoc(doc(db, "genealogyAssertions", assertionId));
+    assert.equal(initialHead.data()?.state, "active", "affirmation fictive officielle et active créée par l’administrateur");
+    assert.equal(initialHead.data()?.revisionId, initialRevisionId);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.waitForFunction(() => document.querySelector("[data-person-documentary-block]") !== null);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    const retract = page.locator(`[data-person-documentary-block] [data-assertion-retract="${assertionId}"]`);
+    const retractVisible = await retract.isVisible({ timeout: 5000 }).catch(() => false);
+    assert.equal(retractVisible, true,
+      `l’affirmation active et autorisée doit offrir le retrait; état technique synthétique : ${JSON.stringify(await page.evaluate(id => window.__conn.assertionRetractionFixtureState(id), assertionId))}`);
+    assert.equal(await page.evaluate(() => window.__conn.hasAdminRights()), true,
+      "le scénario exige les droits administrateur du retrait logique");
+    await retract.click();
+    const prepared = await page.evaluate(id => window.__conn.preparedAssertionRetraction(id), assertionId);
+    assert.equal(prepared?.action, "retract", "le retrait apparaît dans le brouillon de la fiche");
+    assert.equal(prepared?.expectedRevisionId, initialRevisionId);
+    assert.ok(prepared.revisionId && prepared.eventId, "les références prévues sont conservées dans le brouillon");
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", assertionId))).data()?.state, "active",
+      "préparer le retrait n’écrit pas la tête officielle");
+    assert.equal((await getDocs(query(collection(db, "genealogyAssertionRevisions"),
+      where("objectId", "==", assertionId)))).size, 1, "aucune révision nouvelle n’est créée avant Enregistrer");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    const afterCancel = (await getDoc(doc(db, "genealogyAssertions", assertionId))).data();
+    assert.equal(afterCancel.state, "active");
+    assert.equal(afterCancel.revisionId, initialRevisionId);
+    assert.equal((await getDocs(query(collection(db, "genealogyAssertionRevisions"),
+      where("objectId", "==", assertionId)))).size, 1, "l’annulation ne persiste pas de révision");
+    assert.equal((await getDoc(doc(db, "genealogyEvents", stagedEventId))).exists(), false,
+      "aucun événement de retrait n’est persisté");
+    assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", stagedRevisionId))).exists(), false,
+      "la révision planifiée n’est pas persistée");
+
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.waitForFunction(() => document.querySelector("[data-person-documentary-block]") !== null);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    assert.equal(await page.locator(`[data-person-documentary-block] [data-assertion-retract="${assertionId}"]`).count(), 1,
+      "Personnes recharge l’affirmation active et son action administrateur");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+
+    assert.equal(await page.evaluate(id => window.__conn.openDocument(id), DOC_MILITAIRE), true);
+    assert.equal(await page.evaluate(() => window.__conn.waitForDocumentPage()), true);
+    assert.equal(await page.locator(`#viewerDocumentDetailsContent [data-assertion-retract="${assertionId}"]`).count(), 1,
+      "Documents relit l’affirmation active après rechargement");
+
+    assert.equal(await page.evaluate(() => window.__conn.openResearchInformations()), true);
+    await page.waitForFunction(() => document.querySelector(".research-information-list") !== null);
+    assert.equal(await page.locator(`.research-information-list [data-assertion-retract="${assertionId}"]`).count(), 1,
+      "Recherches conserve l’affirmation dans Informations après lecture persistée");
+  } finally {
+    await context.close();
+  }
+});
+
+test("LOT01TARGET Une notification lue reste consultable et ne masque pas une proposition en attente", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  const proposalId = "conn-proposal-notification-pending";
+  const createdEventId = `${proposalId}-created`;
+  const submittedEventId = `${proposalId}-submitted`;
+  const notificationId = `${proposalId}-notification`;
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, MEMBER_EMAIL, MEMBER_PASSWORD);
+  const memberContext = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  const adminContext = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  const routeApp = async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  };
+  await memberContext.route("**/*", routeApp);
+  await adminContext.route("**/*", routeApp);
+  const memberPage = await memberContext.newPage();
+  const adminPage = await adminContext.newPage();
+  try {
+    await memberPage.goto(server.baseURL, { waitUntil: "load" });
+    await memberPage.waitForSelector("#loginEmail", { timeout: 15000 });
+    await memberPage.fill("#loginEmail", MEMBER_EMAIL);
+    await memberPage.fill("#loginPassword", MEMBER_PASSWORD);
+    await memberPage.click("#loginBtn");
+    await memberPage.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await memberPage.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await memberPage.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await memberPage.evaluate(ids => window.__conn.createAndSubmitProposal(ids), {
+      proposalId, createdEventId, submittedEventId
+    }), true, "l’auteur approuvé crée puis soumet son brouillon");
+    assert.equal((await getDoc(doc(db, "genealogyProposals", proposalId))).data()?.status, "pending");
+    await memberPage.evaluate(tab => window.__conn.openResearchTab(tab), "proposals");
+    await memberPage.waitForFunction(id => document.querySelector(`[data-genealogy-tile-kind="proposal"][data-genealogy-tile-id="${id}"]`), proposalId);
+    const memberTile = memberPage.locator(`[data-genealogy-tile-kind="proposal"][data-genealogy-tile-id="${proposalId}"]`);
+    assert.match(await memberTile.innerText(), /En attente de décision/);
+    assert.equal(await memberTile.locator('[data-tile-menu-action="proposal-accept"]').count(), 0,
+      "l’auteur ne reçoit aucune action d’acceptation");
+    assert.equal(await memberTile.locator('[data-tile-menu-action="proposal-reject"]').count(), 0,
+      "l’auteur ne reçoit aucune action de refus");
+
+    await signOut(auth);
+    await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+    await adminPage.goto(server.baseURL, { waitUntil: "load" });
+    await adminPage.waitForSelector("#loginEmail", { timeout: 15000 });
+    await adminPage.fill("#loginEmail", ADMIN_EMAIL);
+    await adminPage.fill("#loginPassword", ADMIN_PASSWORD);
+    await adminPage.click("#loginBtn");
+    await adminPage.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await adminPage.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await adminPage.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await adminPage.evaluate(data => window.__conn.notifyAdminAboutPendingProposal(data), {
+      proposalId, submittedEventId, notificationId, adminId: adminUid
+    }), true, "l’administrateur reçoit la notification émise pour l’événement de soumission");
+    assert.equal((await getDoc(doc(db, "genealogyNotifications", notificationId))).data()?.read, false);
+
+    await adminPage.evaluate(tab => window.__conn.openResearchTab(tab), "notifications");
+    const notificationTile = adminPage.locator(`[data-genealogy-tile-kind="notification"][data-genealogy-tile-id="${notificationId}"]`);
+    await notificationTile.waitFor({ state: "visible" });
+    await notificationTile.click();
+    await adminPage.waitForFunction(() => document.getElementById("genealogyItemDialog")?.open === true);
+    await adminPage.locator("#genealogyItemDialog [data-close='genealogyItemDialog']").click();
+    await adminPage.locator(`[data-genealogy-tile-id="${notificationId}"] [data-tile-menu-toggle]`).click();
+    await adminPage.locator(`[data-tile-menu-id="${notificationId}"][data-tile-menu-action="notification-read"]`).click();
+    await adminPage.waitForFunction(id => {
+      const tile = document.querySelector(`[data-genealogy-tile-kind="notification"][data-genealogy-tile-id="${id}"]`);
+      return tile?.innerText.includes("Lue") === true;
+    }, notificationId);
+    assert.equal((await getDoc(doc(db, "genealogyNotifications", notificationId))).data()?.read, true,
+      "l’action de lecture persiste côté Firestore");
+    await adminPage.waitForFunction(id => {
+      const tile = document.querySelector(`[data-genealogy-tile-kind="notification"][data-genealogy-tile-id="${id}"]`);
+      return tile?.innerText.includes("Lue") === true;
+    }, notificationId);
+    assert.equal(await adminPage.locator(`[data-genealogy-tile-id="${notificationId}"]`).count(), 1,
+      "la notification lue reste dans la liste");
+
+    await adminPage.evaluate(tab => window.__conn.openResearchTab(tab), "proposals");
+    const adminTile = adminPage.locator(`[data-genealogy-tile-kind="proposal"][data-genealogy-tile-id="${proposalId}"]`);
+    await adminTile.waitFor({ state: "visible" });
+    assert.match(await adminTile.innerText(), /En attente de décision/);
+    assert.equal(await adminTile.locator('[data-tile-menu-action="proposal-accept"]').count(), 1,
+      "l’administrateur conserve l’action autorisée sur la proposition en attente");
+    assert.equal(await adminTile.locator('[data-tile-menu-action="proposal-reject"]').count(), 1);
+    await adminPage.reload({ waitUntil: "load" });
+    await adminPage.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await adminPage.evaluate(() => window.__conn.isSignedIn()))) {
+      await adminPage.waitForSelector("#loginEmail", { timeout: 15000 });
+      await adminPage.fill("#loginEmail", ADMIN_EMAIL);
+      await adminPage.fill("#loginPassword", ADMIN_PASSWORD);
+      await adminPage.click("#loginBtn");
+      await adminPage.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await adminPage.evaluate(() => window.__conn.waitForGenealogy()), true);
+    await adminPage.evaluate(tab => window.__conn.openResearchTab(tab), "proposals");
+    await adminPage.waitForFunction(id => document.querySelector(`[data-genealogy-tile-kind="proposal"][data-genealogy-tile-id="${id}"]`), proposalId);
+    assert.equal((await getDoc(doc(db, "genealogyProposals", proposalId))).data()?.status, "pending",
+      "la proposition reste en attente après lecture et rechargement");
+  } finally {
+    await memberContext.close();
+    await adminContext.close();
   }
 });

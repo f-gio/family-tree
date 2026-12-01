@@ -2105,7 +2105,7 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
    pas modifié. Les valeurs ci-dessous sont les références visuelles validées. */
 @media (min-width: 761px) {
   #personAttestationDialog[open] {
-    width: min(70rem, calc(100vw - 2rem));
+    width: min(1400px, 90vw);
     height: fit-content;
     min-height: 0;
     max-height: min(90dvh, var(--modal-max-height));
@@ -9358,6 +9358,9 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   min-height: 5.5rem;
   width: 100%;
   max-width: 100%;
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  border-radius: var(--radius-md);
 }
 #personAttestationDialog .collected-item {
   grid-template-columns: minmax(0, 1fr) auto;
@@ -9471,4 +9474,54 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   #personAttestationDialog .collected-item-actions {
     justify-self: end;
   }
+}
+/* Socle Recherches : quatre entrées communes, accessibles sur petits écrans. */
+.research-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+.research-tabs .btn {
+  min-height: var(--control-touch);
+  min-width: 0;
+  white-space: normal;
+}
+.research-information-content {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.research-information-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  align-items: start;
+  gap: var(--space-3);
+}
+.research-information-list > * { min-width: 0; }
+.research-proof-card { align-self: start; }
+.research-tabs .btn[aria-pressed="true"] {
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+  border-color: var(--color-brand);
+}
+.assertion-editor > form {
+  display: flex;
+  flex-direction: column;
+  height: min(48rem, var(--modal-max-height));
+  min-height: 0;
+}
+.assertion-editor .modal-head,
+.assertion-editor .modal-actions { flex: 0 0 auto; }
+.assertion-editor .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  gap: var(--space-3);
+}
+@media (max-width: 560px) {
+  .research-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .research-information-list { grid-template-columns: minmax(0, 1fr); }
 }

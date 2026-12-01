@@ -205,13 +205,17 @@ test("les documents ont leur type après le titre, une liaison réelle et un men
   assert.doesNotMatch(app, /document-card-details[\s\S]{0,260}list-optional/);
 });
 
-test("les Archives remplacent le nom visible sans renommer les identifiants internes", () => {
-  assert.match(html, /data-view="genealogy"[^>]*aria-label="Archives"[\s\S]*?<span>Archives<\/span>/);
-  assert.match(html, /<h2 class="page-title">Archives<\/h2>/);
-  assert.match(html, /placeholder="Rechercher dans les archives/);
+test("Recherches conserve les identifiants internes et présente les quatre sections ordonnées", () => {
+  assert.match(html, /data-view="genealogy"[^>]*aria-label="Recherches"[\s\S]*?<span>Recherches<\/span>/);
+  assert.match(html, /<h2 class="page-title">Recherches<\/h2>/);
+  assert.deepEqual([...html.matchAll(/data-research-tab="([^"]+)"/g)].map(match => match[1]),
+    ["informations", "proofs", "transcriptions", "conclusions"]);
+  assert.match(html, /placeholder="Rechercher dans les recherches/);
   assert.match(html, /id="genealogyView"/);
   assert.match(app, /view === "genealogy"\) renderGenealogyWorkspace/);
   assert.match(app, /genealogyCollections = \["sourceDocuments"/);
+  assert.match(app, /data-research-filter/);
+  assert.match(app, /withdrawn-informations/);
 });
 
 test("la navigation et l’interface ne contiennent plus aucune entrée Démarches", () => {

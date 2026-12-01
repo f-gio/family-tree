@@ -197,6 +197,7 @@ async function reviseAssertion({ db, uid, payload }) {
     }
     if (!headSnap.exists || headSnap.data().revisionId !== expectedRevisionId || !previous.exists
       || previous.data().objectId !== id) precondition("L’affirmation a changé : la version attendue n’est plus la version courante.");
+    if (headSnap.data().state !== "active") precondition("Une information retirée ne peut plus être modifiée.");
     if (headSnap.data().documentId !== data.documentId || (headSnap.data().sourceId ?? null) !== data.sourceId) precondition("Le document et la source sont immuables.");
     if (next.exists || event.exists) {
       if (headSnap.data().revisionId === revisionId && headSnap.data().eventId === eventId) return { id, revisionId, version: headSnap.data().version, idempotent: true };
@@ -208,6 +209,58 @@ async function reviseAssertion({ db, uid, payload }) {
     tx.create(revisionRef, { objectId: id, revisionNumber: version, schemaVersion: 1, previousRevisionId: expectedRevisionId, authorUid: uid, createdAt: now, data, eventId });
     tx.create(eventRef, eventData({ eventId, eventType: "assertion.revised", objectType: "assertion", objectId: id,
       actorUid: uid, previousVersionId: expectedRevisionId, newVersionId: revisionId, reason }));
+    return { id, revisionId, version };
+  });
+}
+
+async function retractAssertion({ db, uid, payload }) {
+  exactKeys(payload, ["id", "expectedRevisionId", "revisionId", "eventId", "reason"], "La commande");
+  const { id, expectedRevisionId, revisionId, eventId } = payload;
+  const reason = validateReason(payload.reason);
+  const head = ref(db, "genealogyAssertions", id);
+  const previous = ref(db, "genealogyAssertionRevisions", expectedRevisionId);
+  const revision = ref(db, "genealogyAssertionRevisions", revisionId);
+  const event = ref(db, "genealogyEvents", eventId);
+  return db.runTransaction(async tx => {
+    const [h, p, n, e] = await Promise.all([tx.get(head), tx.get(previous), tx.get(revision), tx.get(event)]);
+    if (h.exists && h.data().state === "retracted" && h.data().revisionId === revisionId
+      && h.data().eventId === eventId) {
+      return { id, revisionId, version: h.data().version, idempotent: true };
+    }
+    if (!h.exists || h.data().revisionId !== expectedRevisionId || !p.exists || p.data().objectId !== id) {
+      precondition("L’information a changé : la révision attendue n’est plus courante.");
+    }
+    if (h.data().state !== "active") precondition("Seule une information active peut être retirée.");
+    if (n.exists || e.exists) precondition("Identifiant de révision ou d’événement déjà utilisé.");
+    // Sans réexamen atomique des dépendances, conserver intégralement l'information.
+    // Les lectures transactionnelles et le contrôle de tête des Rules protègent
+    // aussi contre un nouveau rattachement concurrent.
+    const proofs = await tx.get(db.collection("genealogyProofs").where("data.assertionId", "==", id).limit(450));
+    const conclusions = await tx.get(db.collection("factConclusions").limit(450));
+    if (proofs.size === 450 || conclusions.size === 450) {
+      precondition("Retrait bloqué : le volume des dépendances dépasse la limite de vérification sûre. Aucune donnée n’a été modifiée.");
+    }
+    const linkedProofs = proofs.docs.filter(snapshot => snapshot.data().data?.linkState !== "detached");
+    const dependentConclusions = conclusions.docs.filter(snapshot => {
+      const data = snapshot.data().data || {};
+      const value = data.revision || data;
+      return (value.examinedAssertionIds || []).includes(id)
+        || (value.examinedAssertionRevisions || []).some(reference => reference.assertionId === id);
+    });
+    if (linkedProofs.length || dependentConclusions.length) {
+      precondition(`Retrait bloqué : ${linkedProofs.length} justificatif(s) encore rattaché(s) et ${dependentConclusions.length} conclusion(s) référencent cette information. Détachez d’abord le justificatif ou résolvez le réexamen des conclusions; aucune référence historique n’a été modifiée.`);
+    }
+    const now = timestamp(), version = h.data().version + 1;
+    tx.update(head, { state: "retracted", revisionId, version, updatedAt: now, updatedBy: uid, eventId });
+    tx.create(revision, {
+      objectId: id, revisionNumber: version, schemaVersion: 1,
+      previousRevisionId: expectedRevisionId, authorUid: uid, createdAt: now,
+      data: p.data().data, eventId
+    });
+    tx.create(event, eventData({
+      eventId, eventType: "assertion.retracted", objectType: "assertion", objectId: id,
+      actorUid: uid, previousVersionId: expectedRevisionId, newVersionId: revisionId, reason
+    }));
     return { id, revisionId, version };
   });
 }
@@ -794,6 +847,7 @@ export async function executeBusinessCommand({ db, uid, request }) {
     "person.edit-session": editPersonSession,
     "assertion.create": createAssertion,
     "assertion.revise": reviseAssertion,
+    "assertion.retract": retractAssertion,
     "fact.create": createFact,
     "fact.revise": reviseFact,
     "fact.retract": retractFact,
@@ -816,7 +870,7 @@ export async function executeBusinessCommand({ db, uid, request }) {
 
 export const BUSINESS_COMMAND_NAMES = Object.freeze([
   "person.edit-session",
-  "assertion.create", "assertion.revise", "fact.create", "fact.revise", "fact.retract",
+  "assertion.create", "assertion.revise", "assertion.retract", "fact.create", "fact.revise", "fact.retract",
   "fact.convert-profession", "profession.legacy-edit", "conclusion.create", "conclusion.revise",
   "official.delete"
 ]);

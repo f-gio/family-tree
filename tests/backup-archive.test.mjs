@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   BACKUP_ARCHIVE_VERSION,
   BACKUP_MANIFEST_PATH,
+  addBackupArchiveFinalEntries,
   addBackupEntriesToZip,
   adaptLegacyV4Archive,
   compareBackupCaptureMarkers,
@@ -346,6 +347,80 @@ test("l'adaptateur JSZip reçoit uniquement les octets et le manifeste v6", asyn
   assert.match(index, /Nom du fichier original/);
   assert.match(index, /acte\.tif/);
   assert.match(index, /assets\/doc-1\//);
+});
+
+test("l’export ZIP progressif écrit l’index déclaré avant le manifeste et attend chaque ajout", async () => {
+  const input = completeCollections();
+  const writes = [];
+  class BinaryReader { constructor(value) { this.value = value; } }
+  class TextReader { constructor(value) { this.value = value; } }
+  const writer = {
+    async add(path, reader) {
+      await Promise.resolve();
+      writes.push({ path, reader });
+    },
+    async close() { writes.push({ path: "CLOSE" }); }
+  };
+  const archive = await createBackupArchiveManifest({
+    ...input, capture: { consistent: true }, cryptoProvider: webcrypto, retainEntries: false,
+    onAssetEntry: async (path, value) => writer.add(path, new BinaryReader(new Blob([value])))
+  });
+  await addBackupArchiveFinalEntries(writer, archive, { BlobReader: BinaryReader, TextReader });
+  await writer.close();
+  const assetPaths = archive.manifest.assets.map(asset => asset.archivePath);
+  assert.deepEqual(writes.map(item => item.path), [...assetPaths, "INDEX-DOCUMENTS.csv", BACKUP_MANIFEST_PATH, "CLOSE"]);
+  assert.equal(new Set(writes.map(item => item.path)).size, writes.length, "aucune entrée ZIP n’est dupliquée");
+  for (const [index, path] of assetPaths.entries()) {
+    const bytes = new Uint8Array(await writes[index].reader.value.arrayBuffer());
+    const asset = archive.manifest.assets[index];
+    assert.equal(bytes.byteLength, asset.sizeBytes);
+    assert.equal(await hash(bytes), asset.sha256, "l’original ou l’aperçu conserve son empreinte");
+  }
+  const indexBytes = new Uint8Array(await writes[assetPaths.length].reader.value.arrayBuffer());
+  assert.equal(indexBytes.byteLength, archive.manifest.auxiliaryFiles[0].sizeBytes);
+  assert.equal(await hash(indexBytes), archive.manifest.auxiliaryFiles[0].sha256);
+  assert.equal(JSON.parse(writes[assetPaths.length + 1].reader.value).auxiliaryFiles[0].path, "INDEX-DOCUMENTS.csv");
+  assert.equal(writes.at(-1).path, "CLOSE", "la finalisation intervient après l’index et le manifeste");
+});
+
+test("l’export ZIP progressif échoue sans écrire le manifeste si une entrée déclarée manque", async () => {
+  const input = completeCollections();
+  const archive = await createBackupArchiveManifest({ ...input, capture: { consistent: true }, cryptoProvider: webcrypto });
+  archive.auxiliaryEntries.delete("INDEX-DOCUMENTS.csv");
+  archive.entries.delete("INDEX-DOCUMENTS.csv");
+  const writes = [];
+  class Reader {}
+  await assert.rejects(
+    addBackupArchiveFinalEntries({ async add(path) { writes.push(path); } }, archive, { BlobReader: Reader, TextReader: Reader }),
+    /entrée auxiliaire déclarée est absente/
+  );
+  assert.deepEqual(writes, [], "aucune archive incohérente n’atteint l’étape manifeste");
+});
+
+test("une archive v6 déclarant un index absent est incohérente, les anciennes v6 sans champ restent lisibles", async () => {
+  const input = completeCollections();
+  const archive = await createBackupArchiveManifest({ ...input, capture: { consistent: true }, cryptoProvider: webcrypto });
+  const missingIndexZip = new Map(archive.entries);
+  missingIndexZip.delete("INDEX-DOCUMENTS.csv");
+  class SyntheticZip {
+    file(path) {
+      if (path === BACKUP_MANIFEST_PATH) return { async: async () => JSON.stringify(archive.manifest) };
+      const value = missingIndexZip.get(path);
+      return value == null ? null : { async: async () => value };
+    }
+  }
+  const invalid = await readBackupZip(new SyntheticZip(), { cryptoProvider: webcrypto });
+  assert.equal(invalid.integrity.valid, false);
+  assert.ok(invalid.integrity.errors.some(error => error.code === "FILE_MISSING" && error.path === "INDEX-DOCUMENTS.csv"));
+
+  const oldV6 = structuredClone(archive.manifest);
+  delete oldV6.auxiliaryFiles;
+  const legacyZip = new SyntheticZip();
+  legacyZip.file = path => path === BACKUP_MANIFEST_PATH
+    ? { async: async () => JSON.stringify(oldV6) }
+    : archive.entries.has(path) ? { async: async () => archive.entries.get(path) } : null;
+  const compatible = await readBackupZip(legacyZip, { cryptoProvider: webcrypto });
+  assert.equal(compatible.integrity.valid, true);
 });
 
 test("l'index explicite l’absence totale d’actif original", async () => {

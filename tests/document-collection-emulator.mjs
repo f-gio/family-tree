@@ -18,6 +18,7 @@ import {
 
 import { assertLocalEmulator, assertFictiveProject, EMULATOR_PROJECT_ID } from "./emulator-guard.mjs";
 import { createGenealogyAssertionStore } from "../js/genealogy-assertions-firestore.js";
+import { createDocumentaryAssertion } from "../js/genealogy-assertions.js";
 import { createGenealogyCollaborationStore } from "../js/genealogy-collaboration-firestore.js";
 import { createGenealogyFactStore } from "../js/genealogy-facts-firestore.js";
 import { createDocumentCollectionStore, readExploitationState } from "../js/document-collection-store.js";
@@ -217,6 +218,47 @@ after(async () => {
 });
 
 /* ── CA19 : scénario fonctionnel de référence ─────────────────────────── */
+
+async function qualifyAssertionRetraction() {
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const id = "information-retrait-fictive";
+  const documentId = "document-retrait-fictif";
+  await setDoc(doc(db, "documents", documentId), {
+    title: "Document fictif pour retrait", type: "Autre", personIds: [],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const data = createDocumentaryAssertion({
+    documentId, kind: "occupation", literalValue: "Artisan en 1912",
+    subjects: [{ personId: "person-decedent-fictive" }]
+  });
+  await assertionStore.create({ id, revisionId: `${id}-v1`, eventId: `${id}-creation`, data });
+  const payload = {
+    id, expectedRevisionId: `${id}-v1`, revisionId: `${id}-v2`,
+    eventId: `${id}-retrait`, reason: "Retrait fictif pour qualification"
+  };
+  await assert.rejects(callBusinessCommand(memberUid, "assertion.retract", payload), /administrateur/i);
+  await assert.rejects(callBusinessCommand(null, "assertion.retract", payload), /Connectez-vous/i);
+  await assert.rejects(assertionStore.retract({ ...payload, expectedRevisionId: "revision-inconnue" }), /révision attendue/i);
+  const before = await assertionStore.getCurrent(id);
+  const result = await assertionStore.retract(payload);
+  assert.equal(result.version, 2);
+  assert.equal((await assertionStore.retract(payload)).idempotent, true);
+  const after = await assertionStore.getCurrent(id);
+  assert.equal(after.head.id, id);
+  assert.equal(after.head.state, "retracted");
+  assert.deepEqual(after.revision.data, before.revision.data);
+  assert.equal(after.head.createdBy, before.head.createdBy);
+  assert.deepEqual(after.head.createdAt, before.head.createdAt);
+  assert.equal(after.revision.previousRevisionId, `${id}-v1`);
+  const { id: previousId, ...previousRecord } = before.revision;
+  assert.deepEqual((await getDoc(doc(db, "genealogyAssertionRevisions", previousId))).data(), previousRecord);
+  assert.equal((await assertionStore.listHistory(id)).items.length, 2);
+  assert.equal((await getDoc(doc(db, "genealogyEvents", payload.eventId))).data().eventType, "assertion.retracted");
+  await assert.rejects(assertionStore.revise({
+    id, expectedRevisionId: `${id}-v2`, revisionId: `${id}-v3`, eventId: `${id}-correction`,
+    data, reason: "Correction interdite après retrait"
+  }), /retirée/i);
+}
 
 test("CA19 : les huit informations d’un acte de décès fictif sont préparées, enregistrées et relues", async t => {
   await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
@@ -914,4 +956,48 @@ test("G01 : les rapprochements incompatibles sont refusés avant écriture, les 
   } finally {
     await signOut(auth).catch(() => {});
   }
+});
+
+test("Retrait logique : droits, concurrence, idempotence, dépendances et références historiques", async () => {
+  await qualifyAssertionRetraction();
+  const proofs = await getDocs(collection(db, "genealogyProofs"));
+  const proofSnapshot = proofs.docs.find(snapshot => snapshot.data().data?.assertionId && snapshot.data().data?.factRevisionId);
+  assert.ok(proofSnapshot, "un justificatif connecté avec référence exacte existe");
+  const proof = { id: proofSnapshot.id, ...proofSnapshot.data() };
+  const current = await assertionStore.getCurrent(proof.data.assertionId);
+  const conclusionId = "conclusion-dependance-fictive";
+  await collaborationStore.createOfficial({
+    type: "conclusion", id: conclusionId,
+    revisionId: "conclusion-dependance-fictive-v1", eventId: "conclusion-dependance-fictive-event",
+    actorUid: adminUid, reason: "Conclusion fictive pour qualifier le blocage",
+    data: {
+      conclusionId, factId: proof.data.factId, factType: proof.data.factType,
+      subject: { kind: "person", id: proof.data.personIds[0] },
+      status: "established", retainedValue: "Valeur issue de l’information citée",
+      justification: "Référence de test", factRevisionId: proof.data.factRevisionId,
+      examinedProofIds: [proof.id], examinedProofRevisions: [{
+        proofId: proof.id, revisionId: proof.revisionId
+      }],
+      examinedAssertionIds: [current.head.id],
+      examinedAssertionRevisions: [{
+        assertionId: current.head.id, revisionId: current.head.revisionId
+      }],
+      decisiveProofIds: [proof.id], contradictoryProofIds: [], excludedProofs: []
+    }
+  });
+  await assert.rejects(assertionStore.retract({
+    id: current.head.id, expectedRevisionId: current.head.revisionId,
+    revisionId: "retrait-dependance-interdit", eventId: "retrait-dependance-evenement",
+    reason: "Vérification du blocage d’un justificatif dépendant"
+  }), /Retrait bloqué.*1 justificatif.*1 conclusion/);
+  assert.equal((await assertionStore.getCurrent(current.head.id)).head.revisionId, current.head.revisionId);
+  assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", "retrait-dependance-interdit"))).exists(), false);
+  await assert.rejects(collaborationStore.createOfficial({
+    type: "proof", id: "justificatif-retrait-interdit",
+    revisionId: "justificatif-retrait-interdit-v1", eventId: "justificatif-retrait-interdit-evenement",
+    data: { ...proof.data, assertionId: "information-retrait-fictive",
+      assertionRevisionId: "information-retrait-fictive-v1", documentId: "document-retrait-fictif" },
+    actorUid: adminUid, reason: "Tentative de rattachement à une information retirée"
+  }), error => error.code === "permission-denied");
+  assert.equal((await getDoc(doc(db, "genealogyProofs", "justificatif-retrait-interdit"))).exists(), false);
 });
