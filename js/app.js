@@ -4781,7 +4781,7 @@ function journeyAssociationListMarkup() {
     const valueSummary = documentaryValueSummary(item.sourceValue, item.referenceDateInfo);
     return `<article class="collected-item collected-item--justification" data-journey-association="${esc(item.key)}">
       <div class="collected-item-content">
-       <div class="collected-item-head"><strong>${esc(factLabel)}</strong>${valueSummary ? `<span class="collected-sep" aria-hidden="true"> :</span><span class="collected-item-value">${esc(valueSummary)}</span>` : ""}</div>
+       <div class="collected-item-head"><strong>${valueSummary ? `${esc(factLabel)}&nbsp;:` : esc(factLabel)}</strong>${valueSummary ? `<span class="collected-item-value">${esc(valueSummary)}</span>` : ""}</div>
        <div class="collected-item-meta"><span class="card-meta">${esc(journeyAssociationSubjectLabel(item))}</span>
         <span class="card-meta">${icon("document")} ${esc(docLabel)}</span>
         <span class="card-meta">${documentaryQualificationMarkup(item.relation)}</span>

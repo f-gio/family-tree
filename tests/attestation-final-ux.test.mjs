@@ -348,8 +348,8 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
           count: list.querySelectorAll(":scope > [data-journey-association]").length,
           cards: [...list.querySelectorAll(":scope > [data-journey-association]")].map(card => ({
             subject: card.querySelector(".collected-item-meta > .card-meta:first-child")?.textContent.trim() || "",
-            fact: card.querySelector(".documentary-fact-label")?.textContent.trim() || "",
-            value: card.querySelector(".documentary-fact-value")?.textContent.trim() || "",
+            fact: card.querySelector(".collected-item-head > strong")?.textContent.trim() || "",
+            value: card.querySelector(".collected-item-value")?.textContent.trim() || "",
             document: card.querySelector(".collected-item-meta > .card-meta:nth-child(2)")?.textContent.trim() || "",
             qualification: card.querySelector(".documentary-qualification")?.textContent.trim() || ""
           }))
@@ -648,7 +648,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
               activeVisible: activeRect.left >= swRect.left - 1 && activeRect.right <= swRect.right + 1,
               contentInsideForm: swRect.left >= panel.getBoundingClientRect().left - 1 && swRect.right <= panel.getBoundingClientRect().right + 1
             },
-            resultsClosed: { display: getComputedStyle(results).display, border: getComputedStyle(results).borderTopWidth },
+            resultsClosed: { display: getComputedStyle(results).display, height: results.getBoundingClientRect().height, border: getComputedStyle(results).borderTopWidth },
             sourceLeft: sourceValue ? Math.round(sourceValue.getBoundingClientRect().x * 10) / 10 : null
           };
         });
@@ -739,7 +739,8 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
           await page.evaluate(() => window.__finalAttestationUX.setSourceDate({ type: "exact", value: "1931-07-28" }));
           assert.equal(await directDateForm.locator("#journeyDateValue").evaluate(input => input.closest(".person-native-date-control").querySelector(".person-native-date-visual").textContent), "28/07/1931", "réouverture/rendu du panneau restaure l’affichage numérique et l’ISO");
         }
-        assert.equal(formMetrics.resultsClosed.display, "none", `${width}px autocomplétion fermée sans conteneur résiduel`);
+        assert.equal(formMetrics.resultsClosed.display, "grid", `${width}px l’autocomplétion conserve son conteneur de disposition commun`);
+        assert.equal(formMetrics.resultsClosed.height, 0, `${width}px autocomplétion fermée sans résidu visuel`);
         assert.equal(formMetrics.resultsClosed.border, "0px", `${width}px aucune bordure résiduelle quand les suggestions sont fermées`);
         /* Relation : champ de la deuxième personne sur la même marge. */
         const relationFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.value.startsWith("relation:"))?.value || "");
