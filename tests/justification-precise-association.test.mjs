@@ -1,4 +1,6 @@
 async function openCollectionStep(page, step) {
+  const contextual = await page.locator("#personAttestationDialog .collected-step-nav").isHidden();
+  if (contextual) return; // Parcours Personne : Documents et Informations sur une page, sans Récapitulatif.
   const button = page.locator(`#personAttestationDialog [data-collection-step="${step}"]`);
   if (await button.getAttribute("aria-current") !== "step") {
     assert.equal(await button.isDisabled(), false, `étape ${step} accessible dans l’état courant`);
@@ -78,7 +80,10 @@ window.__preciseProofTest = {
     return person(personId)?.residences;
   },
   associations() {
-    return journeyAttestationDraft.associations.map(item => ({ key: item.key, existing: item.existing, pendingRevision: item.pendingRevision, sourceValue: item.sourceValue, proofId: item.proofId }));
+    return journeyAttestationDraft.associations.map(item => ({
+      key: item.key, existing: item.existing, pendingRevision: item.pendingRevision,
+      sourceValue: item.sourceValue, proofId: item.proofId, factType: item.factType
+    }));
   },
   placeValue() {
     return journeySourcePlaceControl?.getValue() || null;
@@ -89,6 +94,8 @@ window.__preciseProofTest = {
     window.__preciseProofTest.reviseCalls = [];
     window.__preciseProofTest.writes = [];
   },
+  openGlobalCollection() { openDocumentCollectionDialog(null, { research: true }); },
+  documentTitle(id) { return documents.find(item => item.id === id)?.title || ""; },
   seed() {
     people = [
       {
@@ -159,19 +166,17 @@ window.__preciseProofTest = {
 `;
 
 async function openAttestation(page) {
-  if (await page.locator("#personPageEditHost").isHidden()) {
-    await page.locator("#personPageEditBtn").click();
-    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden, undefined, { timeout: 10000 });
-  }
-  await page.locator("#birthAttestationControl [data-journey-attestation-add]").click();
+  await page.evaluate(() => window.__preciseProofTest.openGlobalCollection());
   await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
 }
 
 async function pickDocument(page, id) {
-  await page.locator(`#personAttestationDialog [data-journey-document-pick="${id}"]`).first().click();
+  const title = await page.evaluate(documentId => window.__preciseProofTest.documentTitle(documentId), id);
+  await page.fill("#journeyDocumentSearch", title);
+  await page.locator(`#personAttestationDialog [data-journey-document-pick="${id}"]`).click();
 }
 
-test("maquette : deux accès documentaires, panneau unique et relations précisées", { timeout: 180000 }, async t => {
+test("collecte globale en trois onglets : associations documentaires et relations précisées", { timeout: 180000 }, async t => {
   let browser;
   try { browser = await chromium.launch({ headless: true }); }
   catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
@@ -222,16 +227,13 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
 
     await openAttestation(page);
 
-    /* Modale : titre, sous-titre contextuel, pied Annuler / Enregistrer. */
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif");
-    assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Personne concernée : Ada Rossi/, "sous-titre nommant la personne concernée");
-    assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Naissance/, "contexte réel de l’attestation conservé");
+    /* Depuis Recherches, la collecte garde ses trois onglets complets. */
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Relever des informations");
+    assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Recherches/, "point d’entrée Recherches conservé");
     assert.equal(await page.locator("#personAttestationDialog .modal-actions [data-journey-attestation-cancel]").count(), 1, "Annuler dans le pied");
     assert.equal(await page.locator("#personAttestationDialog .modal-actions [data-journey-attestation-save]").count(), 1, "Enregistrer dans le pied");
 
-    /* Architecture validée : trois étapes Documents → Informations → Récapitulatif.
-       Les fonctions auparavant regroupées en quatre blocs restent couvertes
-       indépendamment (documents, rapprochements, commentaire et sauvegarde). */
+    /* Le parcours global reste séquencé en trois onglets. */
     assert.deepEqual(
       await page.locator("#personAttestationDialog [data-collection-step]").allTextContents(),
       ["Documents", "Informations", "Récapitulatif"],
@@ -242,11 +244,13 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
       ["collectionDocuments", "collectionInformations", "collectionSummary"],
       "chaque étape possède un panneau dédié"
     );
-    assert.equal(await page.locator("#collectionDocuments").isVisible(), true, "l’étape Documents est active à l’ouverture");
-    assert.equal(await page.locator("#collectionInformations").isVisible(), false, "les informations sont dans l’étape suivante");
+    assert.equal(await page.locator("#collectionDocuments").isVisible(), true, "la sélection documentaire reste visible");
+    assert.equal(await page.locator("#collectionInformations").isVisible(), false, "les informations restent dans l’étape suivante");
     assert.equal(await page.locator("#collectionSummary").isVisible(), false, "le récapitulatif est dans la dernière étape");
-    assert.equal((await page.locator("#collectionSummaryCommentTitle").textContent()).trim(), "Commentaire général", "le commentaire reste dans le récapitulatif");
-    assert.equal(await page.locator("#personAttestationDialog [data-journey-date]").count(), 0, "champ Date supprimé");
+    assert.equal((await page.locator("#collectionSummaryCommentTitle").textContent()).trim(), "Commentaire général",
+      "le commentaire général reste dans le récapitulatif");
+    assert.equal(await page.locator("#personAttestationDialog [data-journey-date]").count(), 0,
+      "aucune date d’attestation legacy n’est exigée");
     assert.equal(await page.locator("#personAttestationDialog [data-journey-source-check]").count(), 0, "sélection de Sources supprimée");
     assert.equal(await page.locator("#personAttestationDialog [data-journey-attestation-panel-open=\"person\"]").count(), 0,
       "aucun second CTA « Ajouter une autre personne »");
@@ -256,12 +260,12 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
       columns: getComputedStyle(node).gridTemplateColumns.split(" ").length,
       titles: [...node.querySelectorAll(".attestation-panel-title-row h5")].map(node2 => node2.textContent.trim())
     }));
-    assert.deepEqual(docPanels.titles, ["Documents de Ada Rossi", "Rechercher dans la bibliothèque"], "titre personnalisé et deux panneaux distincts");
-    assert.equal(docPanels.columns, 2, "panneaux côte à côte sur ordinateur");
+    assert.deepEqual(docPanels.titles, ["Rechercher dans la bibliothèque"], "la collecte globale part de la bibliothèque documentaire");
+    assert.equal(docPanels.columns, 1, "un seul panneau documentaire global");
     assert.equal(await page.locator("#personAttestationDialog input[type=checkbox][data-journey-document-pick]").count(), 0,
       "aucune case à cocher pour choisir un document");
-    assert.equal(await page.locator("#journeyQuickDocumentList [data-journey-document-pick]").count(), 3,
-      "documents réellement liés à la personne proposés en accès rapide");
+    assert.equal(await page.locator("#journeyQuickDocumentList [data-journey-document-pick]").count(), 0,
+      "aucune personne contextuelle n’impose un accès documentaire");
     assert.doesNotMatch(await page.locator("#personAttestationDialog .attestation-doc-panel").first().innerText(), /Accès rapide/, "pastille d’accès rapide supprimée");
     assert.doesNotMatch(await page.locator("#personAttestationDialog .attestation-doc-panel").first().innerText(), /Documents déjà liés à sa fiche généalogique/,
       "description redondante du raccourci absente");
@@ -280,23 +284,20 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     await page.fill("#journeyDocumentSearch", "");
 
     /* Sélection, identité unique sur les deux parcours, récapitulatif. */
-    assert.ok(await page.locator('#journeyQuickDocumentList [data-journey-document-pick="precise-doc-1"] .attestation-pick-check use[href="#icon-plus"]').count(), "icône + avant sélection dans la liste de la personne");
+    await page.fill("#journeyDocumentSearch", "Acte");
+    assert.ok(await page.locator('#journeyLibraryResults [data-journey-document-pick="precise-doc-1"]').isVisible(),
+      "document trouvé dans la bibliothèque globale");
+    await page.fill("#journeyDocumentSearch", "");
     await pickDocument(page, "precise-doc-1");
     assert.equal(await page.locator("#journeySelectedCount").innerText(), "1 document", "compteur du récapitulatif");
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, "récapitulatif distinct");
     assert.ok(await page.locator("#journeyDocumentSelection .attestation-document-open").isVisible(), "tuile entière consultable");
     assert.equal(await page.locator("#journeyDocumentSelection [data-journey-document-view] use[href='#icon-eye']").count(), 0, "aucune icône de consultation redondante");
     assert.equal(await page.locator("#journeyDocumentSelection [data-journey-document-sheet]").count(), 0, "aucun lien indépendant sur le titre");
-    await page.fill("#journeyDocumentSearch", "Registre");
-    assert.equal(await page.locator('#journeyLibraryResults [data-journey-document-pick="precise-doc-2"]').count(), 0,
-      "un document déjà visible dans le raccourci n'est pas dupliqué dans la bibliothèque");
     await pickDocument(page, "precise-doc-2");
     assert.equal(await page.locator("#journeySelectedCount").innerText(), "2 documents");
-    await page.fill("#journeyDocumentSearch", "Registre");
-    assert.equal(await page.locator('#journeyQuickDocumentList [data-journey-document-pick="precise-doc-2"]').getAttribute("aria-pressed"), "true",
-      "un document trouvé par les deux parcours conserve une seule identité sélectionnée");
-    assert.match(await page.locator("#journeyLibraryResults").innerText(), /déjà disponible/, "le raccourci signale le document recherché déjà lié");
-    await page.fill("#journeyDocumentSearch", "");
+    assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 2,
+      "chaque document globalement sélectionné n’apparaît qu’une fois");
     await pickDocument(page, "precise-doc-1");
     assert.equal(await page.locator("#journeySelectedCount").innerText(), "1 document", "désélection possible");
     assert.equal(nativeDialogs.length, 0, "le retrait du document de la sélection ne déclenche pas de confirmation native");
@@ -306,7 +307,8 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.match(await page.locator(".attestation-or").innerText(), /OU/, "séparateur discret dans l’étape Documents");
     await openCollectionStep(page, "informations");
     /* CTA d'ajout : désactivé sans document, actif avec un document. */
-    assert.match(await page.locator("#journeyPanelActions").innerText(), /Justifier une information existante/, "action de justification présente");
+    assert.match(await page.locator("#journeyPanelActions").innerText(), /Justifier une information existante/,
+      "action de justification présente");
     assert.equal(await page.locator('[data-collected-action="justify"]').isDisabled(), false, "ajout possible");
 
     /* Liste et panneau unique. */
@@ -323,11 +325,11 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.ok(labels.includes("Comment le document se rapporte-t-il au fait ?"), "qualification du rapprochement conservée");
     assert.match(await page.locator("#journeyInfoPanel").innerText(), /Recherchez une personne dans l'arbre/, "aide de recherche globale");
     assert.equal(await page.locator("#journeyInfoPanel [data-journey-panel-close]").count(), 1, "une seule croix annule la saisie interne");
-    assert.match(await page.locator("[data-collection-next]").innerText(), /Ajouter le justificatif/, "CTA secondaire d’ajout");
-    assert.equal(await page.locator("#journeyInfoPanel [data-journey-panel-close] + button").count(), 0, "aucun CTA secondaire concurrent dans le pied du formulaire");
 
     /* Champ 1 : personne présélectionnée, suggestions réelles, recherche globale. */
-    assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Ada Rossi", "personne actuelle présélectionnée dans le champ unique");
+    assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "", "aucune personne contextuelle n’est imposée");
+    await page.fill("#journeyAssociationSubjectSearch", "Ada");
+    await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
     const closedSubjectResults = await page.locator("#journeySubjectResults").evaluate(node => ({ display: getComputedStyle(node).display, height: node.getBoundingClientRect().height, border: getComputedStyle(node).borderTopWidth, padding: getComputedStyle(node).paddingTop, background: getComputedStyle(node).backgroundColor }));
     assert.deepEqual(closedSubjectResults, { display: "grid", height: 0, border: "0px", padding: "0px", background: "rgba(0, 0, 0, 0)" }, "aucun conteneur visuellement résiduel quand l’autocomplétion est fermée");
     await page.locator("#journeyAssociationSubjectSearch").focus();
@@ -515,19 +517,8 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     await page.fill("#journeyAttComment", "Registre communal consulté");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
-    assert.equal(await page.evaluate(() => window.__preciseProofTest.createCalls.length), 0,
-      "les associations préparées restent en attente de l’enregistrement du brouillon Personne");
-    const stagedPerson = await page.evaluate(() => window.__preciseProofTest.stagedPersonDraft());
-    const stagedAttestation = stagedPerson?.birthAttestations?.find(attestation => attestation.comment === "Registre communal consulté")
-      || Object.entries(stagedPerson || {}).flatMap(([field, entries]) => Array.isArray(entries)
-        ? entries.flatMap(entry => (entry.attestations || []).map(attestation => ({ ...attestation, __field: field })))
-        : []).find(attestation => attestation.comment === "Registre communal consulté")
-      || null;
-    assert.ok(stagedAttestation, "attestation et commentaire restent dans le brouillon Personne");
-    const pendingIds = await page.evaluate(() => window.__preciseProofTest.pendingAttestationIds());
-    assert.equal(pendingIds.length, 1, "les associations officielles sont rattachées à l’identifiant stable de l’attestation brouillon");
-    const promotion = await page.evaluate(ids => window.__preciseProofTest.flush(ids), pendingIds);
-    assert.equal(promotion.created, 7, "les associations ne sont promues qu’après la confirmation du parent");
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.createCalls.length), 7,
+      "la collecte globale persiste directement les associations préparées");
     const createCalls = await page.evaluate(() => window.__preciseProofTest.createCalls);
     assert.equal(createCalls.length, 7, "sept nouvelles associations, pas un produit cartésien");
     assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Menuisier" && call.data.sourceValue?.dateInfo?.year === 1925), "sourceValue conserve la profession documentaire et sa période structurée");
@@ -540,32 +531,39 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.equal(revisionCalls[0].data.sourceValue.year, 1891, "la nouvelle révision porte la date documentaire corrigée");
     assert.ok(createCalls.some(call => call.data.referenceDateInfo && call.data.referenceDateInfo.year === 1884),
       "date de référence persistée");
-    const writtenAttestation = stagedAttestation;
-    assert.ok(writtenAttestation, "nouvelle attestation et commentaire enregistrés sans écraser l’ancienne");
-    assert.deepEqual([...writtenAttestation.documentIds].sort(),
-      ["precise-doc-1", "precise-doc-2", "precise-doc-3"], "trois documents retenus, sans doublon");
-    assert.deepEqual(writtenAttestation.sourceIds, [], "sourceIds préservés");
-    assert.deepEqual(writtenAttestation.proofIds, [], "proofIds préservés");
 
     /* Modification : documents et associations rechargés sans duplication. */
-    await page.locator("#birthAttestationList [data-journey-attestation-edit]").last().click();
-    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+    await openAttestation(page);
+    await pickDocument(page, "precise-doc-1");
+    await pickDocument(page, "precise-doc-2");
+    await pickDocument(page, "precise-doc-3");
     await openCollectionStep(page, "informations");
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 3, "documents restaurés");
     assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 8,
       "les huit associations réellement persistées sont rechargées, jamais dupliquées");
     await openCollectionStep(page, "summary");
-    assert.match(await page.locator("#journeyAttComment").inputValue(), /Registre communal consulté/, "commentaire restauré");
+    assert.equal(await page.locator("#journeyAttComment").inputValue(), "",
+      "une nouvelle collecte globale n’hérite pas du commentaire d’une session précédente");
     await openCollectionStep(page, "informations");
 
     /* Lieu attesté : réouverture sans métadonnée obsolète, puis modification
        du texte libre enregistrée comme révision. */
     const freeRow = page.locator("#journeyAssociationList [data-journey-association]", { hasText: "Village historique libre" });
     assert.equal(await freeRow.count(), 1, "saisie libre rechargée à la réouverture");
+    const persistedFreeAssociation = await page.evaluate(() => window.__preciseProofTest.associations()
+      .find(item => item.sourceValue?.value === "Village historique libre"));
+    assert.equal(persistedFreeAssociation?.existing, true,
+      `la preuve créée est reconnue comme existante à la réouverture (${JSON.stringify(persistedFreeAssociation)})`);
     const reopenedFreeSource = await page.evaluate(() => window.__preciseProofTest.associations().find(item => item.sourceValue?.value === "Village historique libre")?.sourceValue ?? null);
     assert.ok(reopenedFreeSource && !reopenedFreeSource.placeInfo, "lieu libre rechargé sans métadonnée géographique");
     await freeRow.locator("[data-journey-association-edit]").click();
     assert.equal(await page.locator("#journeySourceValue").inputValue(), "Village historique libre", "panneau d’édition prérempli avec le lieu libre");
+    assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Bruno Bianchi",
+      "la personne concernée est préremplie à l’édition");
+    assert.equal(await page.locator("#journeyAssociationFact option:checked").innerText(), "Lieu de résidence",
+      "le fait existant est prérempli à l’édition");
+    assert.equal(await page.locator("#journeyAssociationDocument").inputValue(), "precise-doc-3",
+      "le document concerné est prérempli à l’édition");
     const editorPlace = await page.evaluate(() => window.__preciseProofTest.placeValue());
     assert.ok(editorPlace, "champ de lieu édité avec le composant d’autocomplétion partagé");
     assert.equal(editorPlace.placeInfo ?? null, null, "aucune métadonnée géographique ressuscitée à la réouverture du panneau");
@@ -574,18 +572,25 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.match(await page.locator("#journeyAssociationList").innerText(), /Hameau de la Fontaine/, "lieu libre modifié dans le brouillon");
     assert.doesNotMatch(await page.locator("#journeyAssociationList").innerText(), /Village historique libre/, "l’ancien texte libre n’est pas conservé côte à côte");
     const modifiedFreeSource = await page.evaluate(() => window.__preciseProofTest.associations().find(item => item.sourceValue?.value === "Hameau de la Fontaine")?.sourceValue ?? null);
-    assert.ok(modifiedFreeSource && !modifiedFreeSource.placeInfo, "modification conservée sans métadonnée géographique");
+    const stagedFreeAssociation = await page.evaluate(() => window.__preciseProofTest.associations()
+      .find(item => item.sourceValue?.value === "Hameau de la Fontaine"));
+    assert.ok(modifiedFreeSource && !modifiedFreeSource.placeInfo,
+      `modification conservée sans métadonnée géographique (${JSON.stringify(stagedFreeAssociation)})`);
     await openCollectionStep(page, "summary");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
-    const revisedPendingIds = await page.evaluate(() => window.__preciseProofTest.pendingAttestationIds());
-    await page.evaluate(ids => window.__preciseProofTest.flush(ids), revisedPendingIds);
-    const placeRevisions = await page.evaluate(() => window.__preciseProofTest.reviseCalls);
-    assert.equal(placeRevisions.length, 2, "révision du lieu ajoutée à la révision existante");
-    assert.equal(placeRevisions[1].data.sourceValue?.value, "Hameau de la Fontaine", "révision persistée avec le nouveau lieu libre");
-    assert.ok(!placeRevisions[1].data.sourceValue?.placeInfo, "révision du lieu sans métadonnée géographique");
-    await page.locator("#birthAttestationList [data-journey-attestation-edit]").last().click();
-    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+    const savedOperations = await page.evaluate(() => [
+      ...window.__preciseProofTest.createCalls,
+      ...window.__preciseProofTest.reviseCalls
+    ]);
+    const savedFreePlace = savedOperations.find(call => call.data.sourceValue?.value === "Hameau de la Fontaine"
+      || call.data.sourceValue === "Hameau de la Fontaine");
+    assert.ok(savedFreePlace, "la modification de l’information préparée est persistée");
+    assert.ok(!savedFreePlace.data.sourceValue?.placeInfo, "la valeur libre persiste sans métadonnée géographique");
+    await openAttestation(page);
+    await pickDocument(page, "precise-doc-1");
+    await pickDocument(page, "precise-doc-2");
+    await pickDocument(page, "precise-doc-3");
     await openCollectionStep(page, "informations");
     assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 8, "associations rechargées après révision sans duplication");
     assert.match(await page.locator("#journeyAssociationList").innerText(), /Hameau de la Fontaine/, "lieu libre modifié rechargé à la réouverture");
@@ -596,13 +601,12 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     await openCollectionStep(page, "summary");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
-    const removalPendingIds = await page.evaluate(() => window.__preciseProofTest.pendingAttestationIds());
-    const removalSummary = await page.evaluate(ids => window.__preciseProofTest.flush(ids), removalPendingIds);
     const deleteCalls = await page.evaluate(() => window.__preciseProofTest.deleteCalls);
     const removalRevisions = await page.evaluate(() => window.__preciseProofTest.reviseCalls);
     assert.equal(deleteCalls.length, 0, "le retrait ne supprime jamais définitivement la Preuve");
     assert.equal(removalRevisions.length, 0, "une Preuve partagée n’est pas archivée par le retrait d’une seule association");
-    assert.ok(removalSummary.preserved > 0, "la protection du partage est rapportée sans mutation destructive");
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.pending()), 0,
+      "le retrait reste non destructif et ne crée aucun brouillon de Personne");
 
     /* Cycle de vie §14.3 : rien tant que le parent n’est pas enregistré. */
     await page.evaluate(() => {
@@ -631,28 +635,16 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
     assert.equal(flushed.created, 1, "promotion à l’enregistrement du parent");
     assert.equal((await page.evaluate(() => window.__preciseProofTest.createCalls)).length, 1, "une seule Preuve");
 
-    /* Consultation depuis la tuile : parcours existant et brouillon restauré. */
-    await openAttestation(page);
-    await pickDocument(page, "precise-doc-3");
-    assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, "document sélectionné avant l’onglet");
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator("#journeyDocumentSelection .attestation-document-open").first().click();
-    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden, undefined, { timeout: 10000 });
-    assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), false, "le parcours de consultation existant est ouvert");
-    await page.locator("#documentMobileBackBtn").click();
-    await page.waitForFunction(() => document.getElementById("personAttestationDialog")?.open, undefined, { timeout: 10000 });
-    await openCollectionStep(page, "informations");
-    assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true, "formulaire rouvert au retour");
-    assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, "état conservé");
-
     /* Accessibilité : navigation clavier sur une ligne de sélection. */
+    await openAttestation(page);
     await openCollectionStep(page, "documents");
-    await page.locator('#journeyQuickDocumentList [data-journey-document-pick="precise-doc-1"]').focus();
-    assert.equal(await page.locator('#journeyQuickDocumentList [data-journey-document-pick="precise-doc-1"]').evaluate(el => document.activeElement === el), true,
-      "ligne focalisable au clavier");
+    await page.fill("#journeyDocumentSearch", "Acte");
+    await page.locator('#journeyLibraryResults [data-journey-document-pick="precise-doc-1"]').focus();
+    assert.equal(await page.locator('#journeyLibraryResults [data-journey-document-pick="precise-doc-1"]').evaluate(el => document.activeElement === el), true,
+      "ligne de la bibliothèque globale focalisable au clavier");
 
-    /* Responsive : deux colonnes en desktop, panneaux empilés en tablette et
-       mobile, sans débordement aux largeurs iPhone demandées. */
+    /* Responsive : panneau unique de la collecte globale, sans débordement aux
+       largeurs desktop, tablette et mobile. */
     for (const width of [1440, 1024, 768, 390, 375, 320]) {
       await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
       const responsive = await page.locator("#personAttestationDialog .attestation-doc-panels").evaluate(node => ({
@@ -660,9 +652,9 @@ test("maquette : deux accès documentaires, panneau unique et relations précis�
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         panelOrder: [...node.querySelectorAll(".attestation-doc-panel h5")].map(title => title.textContent.trim())
       }));
-      assert.equal(responsive.columns, width <= 760 ? 1 : 2, `${width}px : disposition responsive des panneaux`);
+      assert.equal(responsive.columns, 1, `${width}px : panneau unique de la bibliothèque globale`);
       assert.ok(responsive.overflow <= 1, `${width}px : aucun débordement horizontal`);
-      assert.deepEqual(responsive.panelOrder, ["Documents de Ada Rossi", "Rechercher dans la bibliothèque"], `${width}px : ordre des accès conservé`);
+      assert.deepEqual(responsive.panelOrder, ["Rechercher dans la bibliothèque"], `${width}px : bibliothèque documentaire disponible`);
     }
 
     assert.deepEqual(errors, [], `aucune erreur JavaScript : ${errors.join(" | ")}`);

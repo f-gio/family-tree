@@ -907,64 +907,30 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true, "modale ouverte depuis le justificatif de naissance");
     await page.waitForSelector("#personAttestationDialog #collectionDocuments:not([hidden])", { timeout: 10000 });
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true, "document choisi dans le justificatif");
-    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
-    assert.equal(await page.evaluate(() => window.__conn.pickKind("free-text")), true);
-    await page.evaluate(() => window.__conn.fillField("freeLabel", "Mention complémentaire fictive"));
-    await page.evaluate(() => window.__conn.fillField("literalValue", "Information conservée"));
-    await page.evaluate(() => window.__conn.fillField("pageId", "page-99"));
-    await page.evaluate(() => window.__conn.fillField("transcriptionRevisionId", "transcription-rev-fantome"));
-    await page.evaluate(() => window.__conn.addInformation());
-    await page.waitForTimeout(200);
+    await page.locator("#journeyAssociationDocument").selectOption(DOC_MARIAGE);
+    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
+    await page.locator("#journeyDateYear").fill("1901");
+    await page.locator('#journeyInfoPanel [data-journey-association-add]').click();
+    assert.equal((await page.evaluate(() => window.__conn.modal())).preparedJustifications, 1,
+      "le justificatif reste dans le brouillon de la fiche Personne");
     await page.evaluate(() => window.__conn.save());
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
-    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).docs.length, 3,
-      "la collecte préparée depuis Personne n’écrit pas avant Enregistrer final");
-    await page.locator("#savePersonBtn").click();
-    await page.waitForFunction(() => {
-      const toast = document.getElementById("toastMessage")?.textContent || "";
-      return !document.getElementById("personPageEditHost").hidden
-        && toast.includes("Enregistrement partiel");
-    }, undefined, { timeout: 25000 });
-    assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true,
-      "la collecte en échec peut être rouverte depuis le brouillon de la fiche");
-    await page.waitForSelector("#personAttestationDialog #collectionDocuments:not([hidden])", { timeout: 10000 });
-    assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true,
-      "le document de la collecte en échec est repris");
-    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
-    await page.waitForFunction(() => [...document.querySelectorAll("#personAttestationDialog [data-collected-item]")]
-      .some(card => card.innerText.includes("Échec")), undefined, { timeout: 10000 });
-    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).docs.length, 3,
-      "l’échec de référence ne produit aucune assertion partielle");
-    assert.equal((await getDocs(collection(db, "people"))).docs.find(snapshot => snapshot.id === PERSON_PRINCIPALE)?.data().birthAttestations.length, 0,
-      "l’échec ne modifie pas la liste legacy");
-    const failedCard = page.locator("#personAttestationDialog #collectionInformations [data-collected-item]").filter({ hasText: "Échec" });
-    await failedCard.locator("[data-collected-edit]").click();
-    await page.waitForTimeout(150);
-    await page.evaluate(() => window.__conn.fillField("pageId", ""));
-    await page.evaluate(() => window.__conn.fillField("transcriptionRevisionId", ""));
-    await page.evaluate(() => window.__conn.addInformation());
-    await page.waitForTimeout(150);
-    await page.evaluate(() => window.__conn.save());
-    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 10000 });
+    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).size, 3,
+      "une justification contextuelle ne crée pas d’affirmation documentaire parallèle");
+    assert.equal((await getDocs(collection(db, "genealogyProofs"))).size, 1,
+      "aucune preuve n’est persistée avant Enregistrer final");
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
-    const finalHeads = (await getDocs(collection(db, "genealogyAssertions"))).docs;
-    assert.equal(finalHeads.length, 4, "la nouvelle assertion est persistée sans écriture legacy refusée");
-    const currentRevision = await getDocs(collection(db, "genealogyAssertionRevisions"));
-    const newRevision = currentRevision.docs.find(snapshot => snapshot.data().data.literalValue === "Information conservée");
-    assert.ok(newRevision, "le contenu saisi est persisté dans sa révision");
-    const finalAssertion = finalHeads.map(snapshot => ({ id: snapshot.id, ...snapshot.data() }))
-      .find(head => head.id === newRevision.data().objectId);
-    assert.equal(finalAssertion?.documentId, DOC_MARIAGE, "l’assertion porte le document réellement sélectionné");
-    const savedPerson = (await getDocs(collection(db, "people"))).docs.find(snapshot => snapshot.id === PERSON_PRINCIPALE)?.data();
-    assert.deepEqual(savedPerson?.birthAttestations, [], "la liste legacy reste inchangée après l’enregistrement callable");
+    const savedBirthProof = (await getDocs(collection(db, "genealogyProofs"))).docs
+      .map(snapshot => snapshot.data().data)
+      .find(proof => proof.documentId === DOC_MARIAGE && proof.personIds?.includes(PERSON_PRINCIPALE));
+    assert.ok(savedBirthProof, "le justificatif de naissance conserve la provenance et le rattachement");
+    assert.deepEqual((await getDoc(doc(db, "people", PERSON_PRINCIPALE))).data().birthAttestations, [],
+      "la collecte contextuelle ne fabrique aucune attestation legacy");
 
-    /* REC-08 : le même contournement du write legacy doit fonctionner depuis
-       les autres contextes de la fiche Personne. Chaque parcours passe par
-       son bouton réel, enregistre une affirmation via la callable, puis
-       vérifie que les tableaux legacy restent intacts. */
+    /* REC-08 : les autres faits utilisent la même page contextuelle et
+       enregistrent la preuve avec le brouillon Personne. */
     const collectFromContext = async ({ label, open, documentId, expectedCount }) => {
       assert.equal(await page.evaluate(open), true, `${label} : bouton contextuel disponible`);
       await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])", { timeout: 10000 });
@@ -996,52 +962,25 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
         factOwnerId: expectedContext.ownerId
       }, `${label} : personne, sujet présélectionné et fait correspondent au contexte courant, sans fait résiduel`);
       assert.equal(subjectState.documentChips, 0, `${label} : aucun document ne fuit d’une collecte précédente`);
-      assert.deepEqual(subjectState.composerSubjects, [],
-        `${label} : une nouvelle affirmation documentaire exige un choix explicite de sujet`);
-      assert.deepEqual(subjectState.selectedSubjects, [],
-        `${label} : aucun sujet n’est attribué automatiquement à l’affirmation`);
-      assert.deepEqual(subjectState.contextSubjectRows[0], {
-        personId: PERSON_PRINCIPALE,
-        label: "Carlo Rossi",
-        selected: false,
-        position: 0
-      }, `${label} : personne contextuelle en tête de la liste principale, sans doublon ni présélection documentaire`);
-      assert.deepEqual(subjectState.suggestedSubjects, [],
-        `${label} : aucun bouton redondant « Ajouter la personne de la fiche »`);
-      assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), documentId), true,
-        `${label} : document sélectionné`);
-      await page.locator('#personAttestationDialog[open] [data-collection-step="informations"]').click();
-      await page.evaluate(() => window.__conn.startRecording());
-      await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])", { timeout: 10000 });
-      const contextualSubject = page.locator(`#collectionInformations [data-collected-subject-pick="${PERSON_PRINCIPALE}"]`);
-      assert.equal(await contextualSubject.count(), 1, `${label} : personne contextuelle dans le sélecteur principal`);
-      await contextualSubject.click();
-      assert.equal(await contextualSubject.getAttribute("aria-pressed"), "true",
-        `${label} : sélection explicite par la ligne entière`);
-      assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE],
-        `${label} : sélection conservée dans le brouillon du composeur`);
-      await page.locator("[data-collected-subject-search]").fill("Giulia");
-      await page.waitForFunction(personId => {
-        const rows = [...document.querySelectorAll("#collectionInformations [data-collected-subject-pick]")];
-        return rows.some(row => row.dataset.collectedSubjectPick === personId && row.getAttribute("aria-pressed") === "true")
-          && rows.some(row => row.innerText.includes("Giulia"));
-      }, PERSON_PRINCIPALE);
-      assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE],
-        `${label} : sélection conservée pendant une autre recherche`);
-      await page.locator("[data-collected-subject-search]").fill("");
-      await page.waitForFunction(personId => document.querySelector(
-        `#collectionInformations [data-collected-subject-pick="${personId}"][aria-pressed="true"]`
-      ), PERSON_PRINCIPALE);
-      assert.equal(await page.evaluate(() => window.__conn.pickKind("free-text")), true);
-      await page.evaluate(name => window.__conn.fillField("freeLabel", `Mention ${name}`), label);
-      await page.evaluate(name => window.__conn.fillField("literalValue", `Information ${name} conservée`), label);
-      assert.deepEqual((await page.evaluate(() => window.__conn.modal())).composerSubjects, [PERSON_PRINCIPALE],
-        `${label} : sélection conservée après le rendu des champs documentaires`);
-      await page.evaluate(() => window.__conn.addInformation());
-      await page.waitForTimeout(180);
-      assert.ok((await page.evaluate(() => window.__conn.modal())).items.some(item => item.includes("Carlo Rossi")),
-        `${label} : sujet visible sur l’élément préparé`);
-      await page.evaluate(() => window.__conn.save());
+       assert.equal(await page.locator("#journeyInfoPanel").isVisible(), true,
+         `${label} : justification présentée dans le parcours contextuel sur une page`);
+       assert.equal(await page.locator("#journeyAssociationSubjectSearch").count(), 0,
+         `${label} : la personne du contexte n’est pas à ressaisir`);
+       assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), documentId), true,
+         `${label} : document sélectionné`);
+       await page.locator("#journeyAssociationDocument").selectOption(documentId);
+       await page.locator("#journeyAssociationRelation").selectOption("supports");
+       if (["profession", "résidence"].includes(label)) {
+         await page.locator("#journeySourceValue").fill(`Information ${label} conservée`);
+       } else {
+         await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
+         await page.locator("#journeyDateYear").fill("1912");
+       }
+       const preparedBefore = (await page.evaluate(() => window.__conn.modal())).preparedJustifications;
+       await page.locator('#journeyInfoPanel [data-journey-association-add]').click();
+       assert.equal((await page.evaluate(() => window.__conn.modal())).preparedJustifications, preparedBefore + 1,
+         `${label} : un justificatif supplémentaire est ajouté au brouillon Personne`);
+       await page.evaluate(() => window.__conn.save());
       await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 25000 });
       if (await page.locator("#familyDetailsDialog").evaluate(dialog => dialog.open)) {
         await page.locator('#familyDetailsDialog [data-close="familyDetailsDialog"]').first().click();
@@ -1049,15 +988,11 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       }
       await page.locator("#savePersonBtn").click();
       await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
-      const heads = await getDocs(collection(db, "genealogyAssertions"));
-      assert.equal(heads.docs.length, expectedCount, `${label} : affirmation créée sans write legacy préalable`);
-      const revisions = await getDocs(collection(db, "genealogyAssertionRevisions"));
-      const revision = revisions.docs.find(snapshot => snapshot.data().data?.literalValue === `Information ${label} conservée`);
-      assert.ok(revision, `${label} : valeur documentaire persistée`);
-      const head = heads.docs.find(snapshot => snapshot.id === revision.data().objectId);
-      assert.equal(head?.data().documentId, documentId, `${label} : document d’origine porté par l’affirmation`);
-      assert.deepEqual(revision.data().data.subjects.filter(subject => subject.personId).map(subject => subject.personId),
-        [PERSON_PRINCIPALE], `${label} : sujet choisi réellement persisté dans Firestore Emulator`);
+       const proofs = (await getDocs(collection(db, "genealogyProofs"))).docs.map(snapshot => snapshot.data().data);
+       assert.equal(proofs.length, expectedCount, `${label} : preuve persistée avec la fiche`);
+       assert.ok(proofs.some(proof => proof.documentId === documentId
+         && proof.personIds?.includes(PERSON_PRINCIPALE) && proof.relation === "supports"),
+       `${label} : provenance, rattachement à la personne et qualification persistés`);
     };
 
     await page.locator("#personPageEditBtn").click();
@@ -1066,7 +1001,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       label: "décès",
       open: () => window.__conn.openDeathAttestation(),
       documentId: DOC_DECES,
-      expectedCount: 5
+      expectedCount: 3
     });
 
     await page.locator("#personPageEditBtn").click();
@@ -1080,7 +1015,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
         return document.getElementById("personAttestationDialog").open;
       },
       documentId: DOC_MARIAGE,
-      expectedCount: 6
+      expectedCount: 4
     });
 
     await page.locator("#personPageEditBtn").click();
@@ -1089,7 +1024,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       label: "profession",
       open: () => window.__conn.openEntryAttestation("profession", "conn-prof-1"),
       documentId: DOC_MILITAIRE,
-      expectedCount: 7
+      expectedCount: 5
     });
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
@@ -1097,7 +1032,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       label: "résidence",
       open: () => window.__conn.openEntryAttestation("residence", "conn-residence-1"),
       documentId: DOC_MILITAIRE,
-      expectedCount: 8
+      expectedCount: 6
     });
 
     const unchangedPerson = (await getDocs(collection(db, "people"))).docs
@@ -1199,27 +1134,22 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       revisedRevision, "la révision autonome courante reste inchangée");
     assert.equal(convertedPersonAfter.professions.filter(entry => entry.id === "conn-prof-to-convert").length, 1);
 
-    const assertionCountBeforeCancel = (await getDocs(collection(db, "genealogyAssertions"))).size;
+    const proofCountBeforeCancel = (await getDocs(collection(db, "genealogyProofs"))).size;
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true);
-    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    await page.waitForSelector("#personAttestationDialog[open] #journeyInfoPanel");
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true);
-    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-    await page.evaluate(() => window.__conn.startRecording());
-    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])");
-    assert.equal(await page.evaluate(() => window.__conn.pickKind("free-text")), true);
-    await page.evaluate(() => window.__conn.fillField("freeLabel", "Mention préparée puis annulée"));
-    await page.evaluate(() => window.__conn.fillField("literalValue", "Aucune assertion persistée"));
-    await page.evaluate(() => window.__conn.addInformation());
-    await page.evaluate(() => window.__conn.save());
+    assert.equal(await page.locator("#journeyDocumentSelection [data-journey-document-remove]").count(), 1,
+      "le document est préparé dans le dialogue contextuel avant annulation");
+    await page.locator("#closePersonAttestationDialogBtn").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
-    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).size, assertionCountBeforeCancel,
-      "une collecte préparée depuis Personne n’écrit pas avant Enregistrer");
+    assert.equal((await getDocs(collection(db, "genealogyProofs"))).size, proofCountBeforeCancel,
+      "une preuve préparée depuis Personne n’écrit pas avant Enregistrer");
     await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
-    assert.equal((await getDocs(collection(db, "genealogyAssertions"))).size, assertionCountBeforeCancel,
-      "Annuler abandonne la nouvelle assertion préparée sans compensation");
+    assert.equal((await getDocs(collection(db, "genealogyProofs"))).size, proofCountBeforeCancel,
+      "Annuler abandonne la preuve préparée sans compensation");
     assert.deepEqual((await getDoc(doc(db, "people", PERSON_PRINCIPALE))).data().birthAttestations, [],
       "Annuler préserve les attestations legacy de la personne");
     assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur de permission inattendue");
@@ -1295,17 +1225,20 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     await page.locator('[data-journey-save="residence"]').click();
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true);
-    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    await page.waitForTimeout(400);
+    const contextualOpenState = await page.evaluate(() => ({
+      open: document.getElementById("personAttestationDialog").open,
+      title: document.getElementById("personAttestationDialogTitle")?.textContent,
+      body: document.getElementById("personAttestationDialogBody")?.innerText.slice(0, 250),
+      toast: document.getElementById("toastMessage")?.textContent,
+      hasInfoPanel: Boolean(document.querySelector("#personAttestationDialog #journeyInfoPanel"))
+    }));
+    assert.ok(contextualOpenState.open && /Date de naissance/.test(contextualOpenState.body || ""),
+      `le contexte naissance reste identifié : ${JSON.stringify(contextualOpenState)}`);
+    assert.equal(contextualOpenState.hasInfoPanel, false,
+      "un membre sans droit de justification ne reçoit pas le composeur réservé");
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true);
-    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-    await page.evaluate(() => window.__conn.startRecording());
-    await page.waitForSelector("#personAttestationDialog #collectionInformations:not([hidden])");
-    await page.evaluate(() => window.__conn.pickKind("free-text"));
-    await page.evaluate(() => window.__conn.fillField("freeLabel", "Information de session annulée"));
-    await page.evaluate(() => window.__conn.fillField("literalValue", "Cette saisie ne doit pas être écrite"));
-    assert.equal(await page.evaluate(query => window.__conn.addSubject(query), "Lucia"), true);
-    await page.evaluate(() => window.__conn.addInformation());
-    await page.evaluate(() => window.__conn.save());
+    await page.locator("#closePersonAttestationDialogBtn").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     assert.deepEqual((await getDoc(personRef)).data().lifeEvents, initial.lifeEvents,
       "la suppression préparée n’a effectué aucune écriture Firestore");
@@ -1345,25 +1278,25 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     const attestationEditSelector = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att"]';
     await page.locator(attestationEditSelector).click();
-    assert.equal(await page.locator('#personAttestationDialog [data-collection-step="summary"]').isDisabled(), false,
-      "une attestation historique en édition permet d’ouvrir son récapitulatif même sans nouvelle collecte");
-    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
-    await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
-    await page.fill("#journeyAttComment", "Modification de justificatif abandonnée");
-    await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    assert.equal(await page.locator("#personAttestationDialog [data-journey-association-add]").count(), 0,
+      "un membre ne reçoit pas les commandes de modification des preuves réservées");
+    await page.locator("#closePersonAttestationDialogBtn").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     assert.match(await page.locator("#personPageDetailedJourney").innerText(),
       /Profession brouillon conservé pendant la sous-modale/,
       "Annuler la sous-modale préserve la modification de profession déjà préparée");
     await page.locator(attestationEditSelector).click();
-    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
-    await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
-    await page.fill("#journeyAttComment", "Modification de justificatif préparée");
-    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    await page.locator("#closePersonAttestationDialogBtn").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     const documentDraftState = await page.evaluate(() => window.__conn.documentDraftState());
-    assert.equal(documentDraftState.hasPendingChanges, false,
-      `une modification textuelle seule du justificatif n’invente pas de travail documentaire : ${JSON.stringify(documentDraftState)}`);
+    assert.deepEqual(documentDraftState.pendingAssociationIds, [],
+      "un membre sans droit de révision n’ajoute aucune preuve au brouillon");
+    assert.deepEqual(documentDraftState.draftAssociationIds, [],
+      "aucune association de justification n’est créée par la consultation seule");
+    assert.equal(documentDraftState.documentWorkPending, false,
+      `la consultation ne déclenche pas d’écriture documentaire : ${JSON.stringify(documentDraftState)}`);
     assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
       "la modification validée dans la sous-modale reste temporaire avant Enregistrer");
     const attestationDeleteSelector = '[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]';
@@ -1416,12 +1349,10 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     const multiSessionAttestation = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att-multi"]';
     await page.locator(multiSessionAttestation).click();
-    assert.equal(await page.locator('#personAttestationDialog [data-collection-step="summary"]').isDisabled(), false,
-      "une attestation historique multi-session conserve l’accès à son récapitulatif");
-    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
-    await page.waitForFunction(() => !document.getElementById("journeyAttComment").closest("[hidden]"));
-    await page.fill("#journeyAttComment", "Justificatif modifié dans la session multiple");
-    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    assert.equal(await page.locator("#personAttestationDialog [data-journey-association-add]").count(), 0,
+      "la session membre ne permet pas de réviser une preuve réservée");
+    await page.locator("#closePersonAttestationDialogBtn").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     assert.deepEqual((await getDoc(personRef)).data().lifeEvents, initial.lifeEvents,
       "la suppression reste temporaire jusqu’au bouton final");
@@ -1604,8 +1535,8 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     assert.ok(createdProfession?.id, "une nouvelle profession reçoit un identifiant définitif");
     assert.deepEqual(stableProfession.attestations, [{
       ...professionInitial[0].attestations[0],
-      comment: "Justificatif modifié dans la session multiple"
-    }], "la session modifie un justificatif sans perdre sa référence documentaire");
+      comment: "Justificatif d’une session multiple"
+    }], "la session sans droit de révision conserve le justificatif historique et sa référence documentaire");
     assert.ok(professionsSaved.every(entry => !entry.id?.startsWith("__person-session-profession-")),
       "aucune clé temporaire de l’interface n’est persistée");
     await page.reload({ waitUntil: "load" });
@@ -1623,8 +1554,8 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
       "la modification professionnelle reste persistée après rechargement");
     const savedPersonAfterReload = (await getDoc(personRef)).data();
     assert.equal(savedPersonAfterReload.professions.find(entry => entry.id === "conn-session-prof-stable")
-      .attestations[0].comment, "Justificatif modifié dans la session multiple",
-    "la modification du justificatif transversal persiste après rechargement");
+      .attestations[0].comment, "Justificatif d’une session multiple",
+    "le commentaire historique reste inchangé après rechargement faute de droit de révision");
     assert.deepEqual(savedPersonAfterReload.residences.map(entry => entry.place).sort(),
       ["Nouvelle résidence enregistrée", "Résidence du scénario transversal", "Résidence modifiée et enregistrée"].sort(),
       "création, modification et suppression de résidence persistent après rechargement");

@@ -161,8 +161,6 @@ test("REC-29 : la consultation Personne tolère les données généalogiques imm
     await page.locator("#firstName").fill("Carlo brouillon parent");
     await page.evaluate(() => window.__rec29.openExistingAttestation());
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    await page.locator("#personAttestationDialog [data-collection-step='informations']").click();
-    await page.evaluate(() => document.querySelectorAll("#personAttestationDialog details").forEach(details => { details.open = true; }));
     await page.locator("#personAttestationDialog #journeyAttComment").fill("Modification à annuler", { force: true });
     await page.locator("#closePersonAttestationDialogBtn").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);

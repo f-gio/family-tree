@@ -95,7 +95,7 @@ window.__finalAttestationUX = {
     renderJourneyDocumentSelection();
     renderJourneyPanelActions();
   },
-  openNewAttestation() { journeyOpenEditor({ type: "attestation", entryKind: "event", mode: "add", entryId: "ux-event" }); },
+  openNewAttestation() { openDocumentCollectionDialog(null, { research: true }); },
   readDate(scope) { return readJourneyDateRaw(scope); },
   finishEdit() { finishPersonPageInlineEdit({ refresh: false }); }
 };
@@ -329,13 +329,12 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       });
       await page.waitForTimeout(120);
       if (width === 375 || width === 390) await captureAttestationScreenshot(page, `attestation-${width}-documents.png`);
-      /* Les associations vivent dans l’étape Informations, masquée pendant
-         l’étape Documents du parcours à trois étapes. */
-      await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-      await page.waitForFunction(() => {
-        const section = document.querySelector('#personAttestationDialog [data-collected-section="informations"]');
-        return Boolean(section && !section.hidden);
-      });
+       /* Dans le contexte Personne, Documents et Informations sont réunis sur
+          une page ; les trois onglets restent réservés au parcours global. */
+       assert.equal(await page.locator("#personAttestationDialog .collected-step-nav").isHidden(), true,
+         "navigation intermédiaire masquée dans le parcours contextuel");
+       assert.equal(await page.locator("#collectionInformations").isVisible(), true,
+         "les associations restent visibles sans changer d’onglet");
       if (width === 375 || width === 390) await captureAttestationScreenshot(page, `attestation-${width}-informations.png`);
       const associationCapsules = await page.locator("#journeyAssociationList .documentary-qualification").evaluateAll(nodes => nodes.map(node => ({ text: node.textContent.trim(), tag: node.tagName, background: getComputedStyle(node).backgroundColor, color: getComputedStyle(node).color })));
       assert.deepEqual(associationCapsules.map(item => item.text), ["Confirme", "Contredit", "Mentionne", "Ambiguë"], `${width}px qualifications des informations concernées`);
@@ -400,11 +399,8 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
             factText: card.querySelector(".collected-item-head").innerText
           };
         });
-        await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
-        await page.waitForFunction(() => {
-          const section = document.querySelector('#personAttestationDialog [data-collected-section="documents"]');
-          return Boolean(section && !section.hidden);
-        });
+        assert.equal(await page.locator("#collectionDocuments").isVisible(), true,
+          "les documents restent accessibles sur la même page contextuelle");
         const documentMetrics = await page.locator("#personAttestationDialog").evaluate(dialog => {
           const rect = selector => { const el = dialog.querySelector(selector); const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, width: b.width, height: b.height, scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }; };
           const card = dialog.querySelector("#journeyAssociationList [data-journey-association]");
@@ -510,11 +506,9 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         assert.equal(mobile.qualificationInsideCard && mobile.actionsInsideCard, true,
           `${width}px qualification et actions restent dans la carte`);
         assert.ok(mobile.actionHeights.every(height => height >= 44), `${width}px actions de carte atteignent 44 px`);
-        assert.deepEqual(mobile.footerButtons.map(button => button.text), ["Annuler", "Précédent", "Continuer"],
-          `${width}px pied de l’étape Informations : ${JSON.stringify(mobile.footerButtons)}`);
+        assert.deepEqual(mobile.footerButtons.map(button => button.text), ["Annuler", "Enregistrer dans le brouillon Personne"],
+          `${width}px pied contextuel sans étapes intermédiaires : ${JSON.stringify(mobile.footerButtons)}`);
         assert.ok(mobile.footerButtons.every(button => button.height >= 44), `${width}px commandes visibles du pied ≥ 44 px`);
-        assert.ok(Math.abs(mobile.footerButtons[0].y - mobile.footerButtons[1].y) <= 1,
-          `${width}px Annuler et Précédent côte à côte`);
         assert.ok(mobile.footerButtons.every((button, index, buttons) =>
           buttons.slice(index + 1).every(other => button.right <= other.x || other.right <= button.x
             || button.y + button.height <= other.y || other.y + other.height <= button.y)),
@@ -597,23 +591,36 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         await page.locator('#journeyDocumentSelection [data-journey-document-remove="ux-doc-library"]').click();
         assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, `${width}px retrait de document sélectionné fonctionnel`);
         await page.fill("#journeyDocumentSearch", "");
-        await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-        await page.waitForFunction(() => !document.querySelector('#personAttestationDialog [data-collected-section="informations"]')?.hidden);
+        assert.equal(await page.locator("#collectionInformations").isVisible(), true,
+          `${width}px les informations restent visibles sur la page contextuelle`);
         await page.locator("#journeyAssociationList [data-journey-association-edit]").first().click();
         assert.match(await page.locator("#journeySourceValue").inputValue(), /Orino/, `${width}px crayon d’information ouvre l’édition préremplie`);
         await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
-        await page.locator('#personAttestationDialog [data-collected-action="justify"]').click();
+        await page.locator("#journeyAssociationList [data-journey-association-edit]").first().click();
         const panelMetrics = await page.locator("#journeyInfoPanel").evaluate(panel => {
           const fields = [...panel.querySelectorAll(".field")].map(field => field.getBoundingClientRect().height);
           const cta = document.querySelector("#personAttestationDialogActions [data-collection-next]");
           return { internalAddCount: panel.querySelectorAll("[data-journey-association-add]").length,
-            footerLabel: cta.textContent.trim(), footerHeight: cta.getBoundingClientRect().height,
+            internalLabel: panel.querySelector("[data-journey-association-add]")?.textContent.trim() || "",
+            footerLabel: cta?.textContent.trim() || "", footerHeight: cta?.getBoundingClientRect().height || 0,
             panelWidth: panel.getBoundingClientRect().width, fields };
         });
-        assert.equal(panelMetrics.internalAddCount, 0, `${width}px aucun CTA d’ajout dupliqué dans le formulaire`);
-        assert.equal(panelMetrics.footerLabel, "Ajouter le justificatif", `${width}px CTA principal contextualisé dans le pied`);
-        assert.ok(panelMetrics.footerHeight >= 44, `${width}px CTA de pied ≥ 44 px`);
+        assert.equal(panelMetrics.internalAddCount, 1, `${width}px CTA d’ajout unique dans le formulaire contextuel`);
+        assert.match(panelMetrics.internalLabel, /Mettre à jour ce justificatif/,
+          `${width}px le CTA indique la mise à jour de la ligne éditée`);
         assert.ok(panelMetrics.fields.filter(height => height > 0).every(height => height >= 44), `${width}px champs et sélecteurs natifs de 44 px minimum`);
+        /* Les détails de date et de relation appartiennent au composeur global.
+           Le parcours Personne vient d’être qualifié sur sa page contextuelle. */
+        await page.locator('#personAttestationDialog [data-journey-attestation-cancel]').click();
+        await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+        await page.evaluate(() => window.__finalAttestationUX.openNewAttestation());
+        await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+        await page.fill("#journeyDocumentSearch", "Registre");
+        await page.locator('[data-journey-document-pick="ux-doc-long"]').click();
+        await page.locator('[data-collection-step="informations"]').click();
+        await page.locator('[data-collected-action="justify"]').click();
+        await page.fill("#journeyAssociationSubjectSearch", "Carlo");
+        await page.locator('[data-journey-subject-pick="person:ux-person"]').click();
         /* §10.3 — champs numérotés alignés sur la marge du panneau (référence
            « Lieu attesté »), dimensions et polices calculées identiques. */
         const residenceFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.includes("Lieu de résidence"))?.value || "");
@@ -776,11 +783,13 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         await page.evaluate(() => window.__finalAttestationUX.openNewAttestation());
         await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
         await expandCollectedSections(page);
-        assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif", "mode Ajouter identifié dans la modale");
-        await page.evaluate(() => window.__finalAttestationUX.prepareNewAttestationDocument());
-        await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-        await page.locator('#personAttestationDialog [data-collected-action="justify"]').click();
-        const addResidenceFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.includes("Lieu de résidence"))?.value || "");
+         assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Relever des informations", "la collecte complète est ouverte depuis Recherches");
+         await page.evaluate(() => window.__finalAttestationUX.prepareNewAttestationDocument());
+         await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+         await page.locator('#personAttestationDialog [data-collected-action="justify"]').click();
+         await page.fill("#journeyAssociationSubjectSearch", "Carlo");
+         await page.locator('[data-journey-subject-pick="person:ux-person"]').click();
+         const addResidenceFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.includes("Lieu de résidence"))?.value || "");
         assert.ok(addResidenceFact, "mode Ajouter : fait résidentiel disponible");
         await page.locator("#journeyAssociationFact").selectOption(addResidenceFact);
         await page.evaluate(() => window.__finalAttestationUX.setSourceDate({ type: "exact", value: "1931-07-28" }));
@@ -794,7 +803,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
             width: switcher.clientWidth, scrollWidth: switcher.scrollWidth, dateAttribute: input.getAttribute("type"), controlWidth: control.width, controlHeight: control.height, leftDelta: control.left - reference.left, rightDelta: control.right - reference.right,
             visual: input.closest(".person-native-date-control").querySelector(".person-native-date-visual").textContent };
         });
-        assert.equal(addModeMetrics.title, "Ajouter un justificatif", "mode Ajouter conserve son contexte pendant le rendu du formulaire");
+        assert.equal(addModeMetrics.title, "Relever des informations", "le titre Recherches conserve son contexte pendant le rendu du formulaire");
         assert.equal(addModeMetrics.rows, 1, "mode Ajouter : date sur une seule ligne défilante");
         assert.ok(addModeMetrics.scrollWidth > addModeMetrics.width, "mode Ajouter : options accessibles par glissement horizontal");
         assert.equal(addModeMetrics.dateAttribute, "date", "mode Ajouter conserve input[type=date]");

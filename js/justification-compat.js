@@ -620,6 +620,7 @@ export function createJustificationAssociation(input = {}) {
     relation: input.relation,
     referenceDateInfo,
     sourceValue,
+    interpretation: typeof input.interpretation === "string" ? input.interpretation.trim() : "",
     factLabel: typeof input.factLabel === "string" && input.factLabel.trim() ? input.factLabel.trim() : factType
   };
 }
