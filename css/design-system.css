@@ -1860,8 +1860,11 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
 
 /* ---- Sélection par lignes (aucune case à cocher) ---- */
 .person-attestation-dialog .attestation-pick-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr);
+  grid-template-rows: auto;
   align-items: center;
+  align-content: center;
   align-self: stretch;
   flex: 0 0 auto;
   gap: var(--space-3);
@@ -1869,8 +1872,9 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
   width: 100%;
   min-width: 0;
   min-height: var(--control-touch);
-  height: auto;
+  height: max-content;
   max-height: none;
+  overflow: visible;
   padding: var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius-md);
@@ -1899,7 +1903,24 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
   min-height: 1.25rem;
   color: var(--brand);
 }
-.person-attestation-dialog .attestation-pick-row .attestation-association-copy { min-width: 0; }
+.person-attestation-dialog .attestation-pick-row .attestation-association-copy {
+  align-self: stretch;
+  align-content: center;
+  min-width: 0;
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  line-height: 1.35;
+}
+.person-attestation-dialog .attestation-pick-row .attestation-document-title,
+.person-attestation-dialog .attestation-pick-row .attestation-document-type {
+  min-width: 0;
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 /* ---- Lignes de documents sélectionnés ---- */
 .person-attestation-dialog .attestation-doc-thumb {
@@ -2471,7 +2492,7 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
   .person-attestation-dialog .attestation-pick-row {
     display: grid;
     grid-template-columns: 1.25rem minmax(0, 1fr);
-    grid-template-rows: min-content;
+    grid-template-rows: auto;
     align-items: center;
     align-content: center;
     height: max-content;

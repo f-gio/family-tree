@@ -3431,6 +3431,88 @@ function refreshAssertionSurfaces() {
   renderGenealogyWorkspace();
 }
 
+function openAssertionRevisionInCollection({ button, head, headData, data, staged }) {
+  if (!personPageInlineEditing || !personPageEditSession) return;
+  const personId = personPageEditSession.personId;
+  const primaryPersonId = data.subjectPersonIds?.includes(personId) ? personId : data.subjectPersonIds?.[0] || personId;
+  const contextPerson = person(primaryPersonId);
+  if (!contextPerson || !documents.some(item => item.id === data.documentId)) {
+    return toast("La personne ou le document de cette information n’est plus disponible.", "error");
+  }
+  personDraftCollectionSessionBaseline = {
+    states: new Map([...activeDocumentCollectionStates].map(([id, state]) => [id, clonePersonSessionValue(state)])),
+    associations: new Map([...journeyDraftAssociations].map(([id, state]) => [id, clonePersonSessionValue(state)])),
+    draft: clonePersonSessionValue(journeyAttestationDraft),
+    context: clonePersonSessionValue(activeCollectionContext),
+    composer: clonePersonSessionValue(collectedComposer),
+    pendingDocumentIds: new Set(personPageEditSession.pendingDocuments.keys())
+  };
+  journeyEditor = {
+    type: "attestation", entryKind: "document", mode: "edit", entryId: data.documentId,
+    documentMode: false, personDraftMode: true, assertionRevisionMode: true,
+    assertionId: head.id, assertionHead: structuredClone(headData),
+    assertionOriginalData: structuredClone(data),
+    assertionExpectedRevisionId: staged?.expectedRevisionId || headData.revisionId,
+    assertionTrigger: button
+  };
+  journeyEditorBaseline = null;
+  journeyAttestationDraftToken = "";
+  resetJourneyAttestationDraft({ documentIds: [data.documentId] });
+  journeyAttestationDraft.step = "informations";
+  journeyApplySectionOpenContext({ documentMode: false, hasFactContext: false });
+  const formRoot = document.createElement("div");
+  formRoot.innerHTML = journeyAttestationFormMarkup(contextPerson, null, null);
+  const form = formRoot.firstElementChild;
+  form?.querySelector(".life-journey-form-actions")?.remove();
+  $("personAttestationDialogTitle").textContent = "Modifier l’information";
+  $("personAttestationDialogContext").textContent =
+    `Personne concernée : ${journeyPersonPrincipalName(contextPerson)} · ${genealogyDocumentLabel(data.documentId)}`;
+  $("personAttestationDialogBody").replaceChildren(form);
+  journeyAttestationDialogReturnFocus = button;
+  journeyAttestationDialogReturnSelector = "";
+  journeyAttestationDialogScrollSnapshot = personPageScrollSnapshot();
+  $("personAttestationDialog").showModal();
+  activeCollectionContext = { personId: contextPerson.id, documentId: null, documentMode: false };
+  collectedComposer = null;
+  journeyAttestationDraft.documentIds = [data.documentId];
+  journeyAttestationDraft.composerDocumentId = data.documentId;
+  journeyAttestationDraft.collectionAction = "record";
+  $("personAttestationDialogBody").querySelector('[data-collection-action-panel="record"]')?.removeAttribute("hidden");
+  const reference = data.references?.[0] || {};
+  collectedComposer = {
+    ...defaultCollectedComposer(),
+    kind: data.kind || "",
+    freeLabel: data.infoLabel || "",
+    literalValue: data.literalValue || "",
+    normalizedValue: data.normalizedValue || "",
+    translation: data.translation || "",
+    interpretation: data.interpretation || "",
+    comments: data.comments || "",
+    subjects: (data.subjects || []).map(subject => ({
+      personId: subject.personId || "",
+      personLabel: subject.personId ? journeyPersonLabel(person(subject.personId)) : "",
+      role: subject.role || "subject",
+      identification: subject.identification || (subject.personId ? "identified" : "unidentified"),
+      label: subject.label || "",
+      identificationUncertainty: subject.identificationUncertainty || "certain"
+    })),
+    dates: Object.fromEntries([
+      "eventDateInfo", "referenceDateInfo", "actDateInfo", "collectionDateInfo", "attestedPeriod"
+    ].filter(key => data[key]).map(key => [key, structuredClone(data[key])])),
+    pageId: reference.pageId || "",
+    passageId: reference.passageId || "",
+    transcriptionRevisionId: reference.transcriptionRevisionId || "",
+    originDocumentId: data.documentId,
+    precisionsOpen: true,
+    editingItemId: ""
+  };
+  renderCollectedSection({ rebuildComposer: true });
+  renderJourneyDocumentSelection();
+  refreshCollectionNavigation();
+  $("personAttestationDialogTitle").focus({ preventScroll: true });
+  personDraftCollectionSessionBaseline.initialSignature = personDraftCollectionModalSignature();
+}
+
 document.addEventListener("click", event => {
   const button = event.target.closest("[data-assertion-edit]");
   if (!button || !isAdminUser()) return;
@@ -3447,6 +3529,7 @@ document.addEventListener("click", event => {
   if (staged?.action === "retract") return toast("Le retrait de cette information est déjà préparé.", "info");
   const data = structuredClone(staged?.data || (snapshot?.kind ? snapshot : snapshot?.data));
   if (!data) return toast("La révision est indisponible. Rechargez les données.", "error");
+  if (inPerson) return openAssertionRevisionInCollection({ button, head, headData, data, staged });
   const dialog = document.createElement("dialog");
   dialog.className = "person-dialog modal-xl modal-mobile-sheet modal-mobile-sheet--long assertion-editor";
   dialog.setAttribute("aria-label", "Modifier l’information documentaire");
@@ -3669,6 +3752,7 @@ function refreshCollectionNavigation() {
   const draft = journeyAttestationDraft;
   const contextual = journeyEditor?.contextualMode === true || journeyEditor?.personDraftMode === true;
   const personDraftMode = journeyEditor?.personDraftMode === true;
+  const assertionRevisionMode = journeyEditor?.assertionRevisionMode === true;
   const step = draft.step || "documents";
   dialog.querySelectorAll("[data-collected-section]").forEach(section => {
     section.hidden = section.dataset.collectedSection !== step;
@@ -3696,7 +3780,7 @@ function refreshCollectionNavigation() {
       ? button.dataset.collectionStep === "documents"
         || (button.dataset.collectionStep === "informations" && draft.documentIds.length > 0)
         || (button.dataset.collectionStep === "summary"
-          && (personDraftMode ? draft.documentIds.length > 0 : draft.associations.length > 0))
+          && (assertionRevisionMode || (personDraftMode ? draft.documentIds.length > 0 : draft.associations.length > 0)))
       : button.dataset.collectionStep === "documents"
       || (button.dataset.collectionStep === "informations" && draft.documentIds.length > 0)
       || (button.dataset.collectionStep === "summary"
@@ -3711,6 +3795,17 @@ function refreshCollectionNavigation() {
   const next = dialog.querySelector("[data-collection-next]");
   const save = dialog.querySelector("[data-journey-attestation-save]");
   if (!next || !previous || !save) return;
+  if (assertionRevisionMode) {
+    previous.hidden = step === "documents";
+    next.hidden = step === "summary";
+    save.hidden = step !== "summary";
+    next.textContent = "Continuer";
+    next.disabled = step === "documents" && draft.documentIds.length === 0;
+    save.disabled = !collectedComposer?.kind;
+    save.textContent = "Préparer la révision";
+    renderCollectionSummary();
+    return;
+  }
   if (contextual && !personDraftMode) {
     previous.hidden = step === "documents";
     next.hidden = step === "summary";
@@ -3734,11 +3829,14 @@ function refreshCollectionNavigation() {
       : draft.collectionAction === "record"
         ? (collectedComposer?.editingItemId ? "Mettre à jour" : "Ajouter l’information")
         : "Continuer";
-    next.disabled = draft.collectionAction ? !collectionComposerValid() : (!collectedPreparedCount() || dirty);
+    const pendingPersonDocument = personDraftMode && Boolean(personPageEditSession?.pendingDocuments?.size);
+    next.disabled = draft.collectionAction ? !collectionComposerValid()
+      : (!collectedPreparedCount() && !pendingPersonDocument || dirty);
     if (draft.collectionAction && !dirty) next.disabled = true;
   }
   save.disabled = (collectedPreparedCount() === 0 && !canReviewExistingAttestation()
-    && !(personDraftMode && journeyAttestationDraft.associations.some(association => !association.existing || association.pendingRevision)))
+    && !(personDraftMode && (journeyAttestationDraft.associations.some(association => !association.existing || association.pendingRevision)
+      || personPageEditSession?.pendingDocuments?.size)))
     || collectionComposerDirty();
   save.textContent = personDraftMode ? "Enregistrer dans le brouillon Personne" : "Enregistrer";
   renderCollectionSummary();
@@ -6022,11 +6120,15 @@ function openDocumentCollectionDialog(documentId, { research = false, personId =
       associations: new Map([...journeyDraftAssociations].map(([id, state]) => [id, clonePersonSessionValue(state)])),
       draft: clonePersonSessionValue(journeyAttestationDraft),
       context: clonePersonSessionValue(activeCollectionContext),
-      composer: clonePersonSessionValue(collectedComposer)
+      composer: clonePersonSessionValue(collectedComposer),
+      pendingDocumentIds: new Set(personPageEditSession.pendingDocuments.keys())
     };
   }
   const returnFocus = document.activeElement;
-  journeyEditor = { type: "attestation", entryKind: "document", mode: "add", entryId: documentId, documentMode: true, personDraftMode: personDraft };
+  journeyEditor = {
+    type: "attestation", entryKind: "document", mode: "add", entryId: documentId,
+    documentMode: !personDraft, personDraftMode: personDraft
+  };
   journeyEditorBaseline = null;
   journeyAttestationDraftToken = "";
   resetJourneyAttestationDraft({
@@ -6039,10 +6141,11 @@ function openDocumentCollectionDialog(documentId, { research = false, personId =
   journeyAttestationDraft.documentIds = record ? [documentId] : [];
   journeyAttestationDraft.composerDocumentId = record ? documentId : "";
   const formRoot = document.createElement("div");
-  formRoot.innerHTML = journeyAttestationFormMarkup(null, null, null, { documentMode: true });
+  formRoot.innerHTML = journeyAttestationFormMarkup(
+    personDraft ? contextPerson : null, null, null, { documentMode: !personDraft }
+  );
   const form = formRoot.firstElementChild;
   form?.querySelector(".life-journey-form-actions")?.remove();
-  if (personDraft) form?.querySelector("[data-journey-document-create]")?.setAttribute("hidden", "");
   $("personAttestationDialogTitle").textContent = purpose === "proof" ? "Ajouter un justificatif" : "Relever des informations";
   $("personAttestationDialogContext").textContent = record ? documentDisplayLabel(record)
     : contextPerson ? `Recherches — ${journeyPersonLabel(contextPerson)}`
@@ -6541,6 +6644,7 @@ function personPageCollectionDraftSignature(state) {
 
 function personPageEditHasPendingDocumentChanges() {
   if (!personPageEditSession) return false;
+  if (personPageEditSession.pendingDocuments?.size) return true;
   if (personPageEditSession.pendingAssociationIds.size) return true;
   if (journeyDraftAssociations.size !== personPageEditSession.associationBaseline.size) return true;
   for (const [id, value] of journeyDraftAssociations) {
@@ -6570,6 +6674,10 @@ function capturePersonPageDocumentDraftBaseline() {
 
 function discardPersonPageEditDocumentDrafts() {
   if (!personPageEditSession) return;
+  for (const id of personPageEditSession.pendingDocuments?.keys() || []) {
+    documents = documents.filter(item => item.id !== id);
+  }
+  personPageEditSession.pendingDocuments?.clear();
   journeyClearPendingEntryAttestations();
   for (const kind of Object.keys(pendingRelationAttestations)) journeyClearPendingRelationAttestations(kind);
   for (const id of activeDocumentCollectionStates.keys()) {
@@ -6760,6 +6868,7 @@ function enterPersonPageInlineEdit() {
     factDrafts: new Map(),
     assertionDrafts: new Map(),
     pendingAssociationIds: new Set(),
+    pendingDocuments: new Map(),
     documentWorkPending: false,
     persistedPartially: false,
     collectionBaseline: new Map([...activeDocumentCollectionStates].map(([id, state]) => [id, clonePersonSessionValue(state)])),
@@ -7334,7 +7443,8 @@ function handlePersonPageContentClick(event) {
   const collectionStep = event.target.closest("[data-collection-step]");
   if (collectionStep) {
     const wanted = collectionStep.dataset.collectionStep;
-    if (collectionStep.disabled || (wanted === "summary"
+    if (collectionStep.disabled || (wanted === "summary" && !journeyEditor?.assertionRevisionMode
+      && !(journeyEditor?.personDraftMode && personPageEditSession?.pendingDocuments?.size)
       && (collectionComposerDirty() || (!collectedPreparedCount() && !canReviewExistingAttestation())))) return;
     journeyAttestationDraft.step = wanted;
     refreshCollectionNavigation();
@@ -7365,6 +7475,9 @@ function handlePersonPageContentClick(event) {
       }
       if (draft.documentIds.every(documentId => draft.associations.some(value => value.documentId === documentId))) draft.step = "summary";
     }
+    else if (journeyEditor?.assertionRevisionMode && draft.step === "informations") draft.step = "summary";
+    else if (journeyEditor?.personDraftMode && personPageEditSession?.pendingDocuments?.size
+      && draft.step === "informations" && !collectionComposerDirty()) draft.step = "summary";
     else if (draft.step === "informations" && draft.collectionAction === "record") return addCollectedFromComposer();
     else if (draft.step === "informations" && draft.collectionAction === "justify" && draft.panel === "info") return addJourneyAssociation();
     else if (draft.step === "informations" && collectedPreparedCount() && !collectionComposerDirty()) draft.step = "summary";
@@ -18707,6 +18820,36 @@ async function saveDocument(event) {
   const existing = documents.find(item => item.id === id);
   const file = $("documentFile").files[0];
   const externalUrl = $("documentUrl").value.trim();
+  if (journeyAttestationAwaitingNewDocument && journeyEditor?.personDraftMode) {
+    const session = personPageEditSession;
+    if (!session || !personPageInlineEditing || id) {
+      return toast("Le brouillon Personne n’est plus disponible. Le document n’a pas été enregistré.", "error");
+    }
+    if (!file && !externalUrl) return toast("Choisissez un fichier ou indiquez un lien", "error");
+    if (file?.size > MAX_FILE_BYTES) return toast("Le fichier dépasse 20 Mo", "error");
+    if (file && file.type !== "application/pdf" && !file.type.startsWith("image/")) return toast("Choisissez un PDF ou une image", "error");
+    const documentId = doc(refs.documents).id;
+    const data = {
+      title: $("documentTitle").value.trim(),
+      type: $("documentType").value,
+      date: $("documentDate").value,
+      notes: $("documentNotes").value.trim(),
+      externalUrl,
+      personIds: documentPeoplePicker.getSelected(),
+      ...(file ? {
+        fileName: file.name, fileSize: file.size, storedSize: file.size,
+        mimeType: file.type || "application/octet-stream", compressed: false
+      } : {})
+    };
+    applyLocationField(data, "documentPlace", null, false);
+    session.pendingDocuments.set(documentId, { data, file });
+    documents.push({ id: documentId, ...data, updatedAt: new Date().toISOString() });
+    journeyAttestationAwaitingNewDocument = false;
+    close("documentDialog");
+    toggleJourneyDocumentSelection(documentId, true);
+    toast("Document ajouté au brouillon Personne. Il sera enregistré avec la fiche.");
+    return;
+  }
   const removeExistingFile = !!(existing && documentFileMarkedForRemoval && !file && canSafelyRemoveStoredDocumentFile(existing));
   const hasExistingFile = Boolean(existing && (existing.chunkVersion || existing.fileData || existing.fileUrl || existing.storagePath));
   if (hasExistingFile && (file || documentFileMarkedForRemoval)) {
@@ -19813,6 +19956,34 @@ function applyCommittedPersonPageSessionLists(id, changes, familyChanges) {
   void familyChanges;
 }
 
+async function persistPersonPageDraftDocuments(session) {
+  for (const [id, pending] of [...(session.pendingDocuments || [])]) {
+    let chunkVersion = "";
+    let chunkCount = 0;
+    try {
+      const payload = { ...pending.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
+      if (pending.file) {
+        chunkVersion = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+        chunkCount = await writeFileChunks(id, chunkVersion, pending.file);
+        Object.assign(payload, {
+          storageMode: "firestore-chunks", chunkVersion, chunkCount,
+          fileName: pending.file.name, fileSize: pending.file.size,
+          storedSize: pending.file.size, mimeType: pending.file.type || "application/octet-stream",
+          compressed: false
+        });
+      }
+      await setDoc(doc(db, "documents", id), payload);
+      session.pendingDocuments.delete(id);
+      session.persistedPartially = true;
+      documents = documents.map(item => item.id === id ? { ...item, ...pending.data, ...payload, id } : item);
+    } catch (error) {
+      if (chunkVersion) await deleteFileChunks({ id, chunkVersion, chunkCount });
+      session.documentWorkPending = true;
+      throw new Error(`Le document ${id} n’a pas été enregistré. Il reste dans le brouillon Personne. ${describeCollectionFailure(error, "Réessayez l’enregistrement.")}`);
+    }
+  }
+}
+
 async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan) {
   const session = personPageEditSession;
   if (!session || session.personId !== id) throw new Error("La session de modification a changé. Rechargez la fiche.");
@@ -19836,6 +20007,8 @@ async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateIn
     applyCommittedPersonPageSessionLists(id, changes, familyChanges);
     session.pendingEventId = "";
   }
+
+  await persistPersonPageDraftDocuments(session);
 
   for (const [factId, operation] of [...session.factDrafts]) {
     if (operation.action === "revise") {
@@ -20252,6 +20425,11 @@ function restorePersonDraftCollectionModalBaseline() {
   const baseline = personDraftCollectionSessionBaseline;
   if (!baseline) return;
   const ownerUid = auth.currentUser?.uid || null;
+  for (const id of personPageEditSession?.pendingDocuments?.keys() || []) {
+    if (baseline.pendingDocumentIds?.has(id)) continue;
+    personPageEditSession.pendingDocuments.delete(id);
+    documents = documents.filter(item => item.id !== id);
+  }
   for (const [documentId, state] of activeDocumentCollectionStates) {
     const previous = baseline.states.get(documentId);
     if (state?.collectionId && state.collectionId !== previous?.collectionId) {
@@ -21058,6 +21236,71 @@ function reportCollectedOutcome(summary, proofSummary = null) {
 
 async function journeySaveAttestationApply() {
   if (!journeyEditor || journeyEditor.type !== "attestation") return;
+  if (journeyEditor.assertionRevisionMode) {
+    const editor = journeyEditor;
+    const session = personPageEditSession;
+    if (!personPageInlineEditing || !session || session.personId !== activePersonPageItem?.id) {
+      toast("Ouvrez la fiche Personne en modification pour préparer cette révision.", "error");
+      return;
+    }
+    if (!collectedComposer || !collectedComposer.kind) {
+      toast("Choisissez le type de l’information avant de préparer sa révision.", "error");
+      return;
+    }
+    const entry = collectedComposerEntry();
+    const original = editor.assertionOriginalData;
+    const updated = {
+      ...structuredClone(original),
+      kind: collectedComposer.kind,
+      infoLabel: collectedComposer.kind === "free-text"
+        ? (collectedComposer.freeLabel?.trim() || original.infoLabel || null)
+        : original.infoLabel,
+      literalValue: entry.literalValue,
+      normalizedValue: entry.normalizedValue,
+      translation: entry.translation,
+      interpretation: entry.interpretation,
+      comments: entry.comments,
+      subjects: entry.subjects.map(subject => ({
+        ...subject,
+        label: subject.label || "",
+        identificationUncertainty: subject.identificationUncertainty || "certain"
+      })),
+      subjectPersonIds: [...new Set(entry.subjects.map(subject => subject.personId).filter(Boolean))].sort()
+    };
+    for (const key of ["eventDateInfo", "referenceDateInfo", "actDateInfo", "collectionDateInfo", "attestedPeriod"]) {
+      if (Object.hasOwn(entry.dates, key)) updated[key] = entry.dates[key];
+    }
+    const references = structuredClone(original.references || []);
+    const reference = references[0] || { documentId: original.documentId, citation: "", referenceUncertainty: "certain" };
+    if (collectedComposer.pageId || collectedComposer.passageId || collectedComposer.transcriptionRevisionId
+      || references.length) {
+      references[0] = {
+        ...reference,
+        pageId: collectedComposer.pageId?.trim() || null,
+        passageId: collectedComposer.passageId?.trim() || null,
+        transcriptionRevisionId: collectedComposer.transcriptionRevisionId?.trim() || null
+      };
+      updated.references = references;
+    }
+    if (stablePersonSessionValue(original) !== stablePersonSessionValue(updated)) {
+      session.assertionDrafts.set(editor.assertionId, {
+        action: "revise",
+        id: editor.assertionId,
+        expectedRevisionId: editor.assertionExpectedRevisionId,
+        revisionId: doc(refs.genealogyAssertionRevisions).id,
+        eventId: doc(refs.genealogyEvents).id,
+        data: updated,
+        reason: "Correction de l’information documentaire"
+      });
+    }
+    journeyEditor = null;
+    journeyEditorBaseline = null;
+    personDraftCollectionSessionBaseline = null;
+    closeJourneyAttestationDialog();
+    refreshAssertionSurfaces();
+    toast("Modification préparée. Enregistrez la fiche pour appliquer la nouvelle révision.", "info");
+    return;
+  }
   if (journeyEditor.contextualMode
     && !journeyAttestationDraft.associations.some(association => !journeyAttestationDraft.removedExisting.some(removed => removed.key === association.key))) {
     toast("Ajoutez au moins un justificatif à l’information concernée.", "error");
@@ -21126,7 +21369,8 @@ async function journeySaveAttestationApply() {
     const hasPendingAssociation = journeyAttestationDraft.associations.some(association =>
       !association.existing || association.pendingRevision)
       || journeyAttestationDraft.removedExisting.length > 0;
-    if (!hasPendingInformation && !hasPendingAssociation) {
+    const hasPendingDocument = Boolean(personPageEditSession.pendingDocuments?.size);
+    if (!hasPendingInformation && !hasPendingAssociation && !hasPendingDocument) {
       toast("Ajoutez une information ou un justificatif à la collecte avant de la valider.", "error");
       return;
     }
@@ -21139,7 +21383,9 @@ async function journeySaveAttestationApply() {
     personDraftCollectionSessionBaseline = null;
     closeJourneyAttestationDialog();
     refreshPersonPageCollectionDraftDisplay();
-    toast("Collecte ajoutée au brouillon Personne. Enregistrez la fiche pour appliquer les changements.");
+    toast(hasPendingDocument && !hasPendingInformation && !hasPendingAssociation
+      ? "Document ajouté au brouillon Personne. Enregistrez la fiche pour le créer."
+      : "Collecte ajoutée au brouillon Personne. Enregistrez la fiche pour appliquer les changements.");
     return;
   }
   if (journeyEditor.documentMode) {
