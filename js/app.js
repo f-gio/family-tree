@@ -354,6 +354,7 @@ let personPageInlineInitialDraft = null;
 let personPageEditSession = null;
 let personPageInlineHome = null;
 let personPageInlineDesktopSections = null;
+let personPageResearchButtonBaseline = null;
 let personPageDocumentaryBlockPlaceholder = null;
 let activeGenealogyItem = null;
 let activeSourcePageItem = null;
@@ -2743,10 +2744,7 @@ function personPageResearchMarkup(item) {
     return `<article class="person-detail-research-card" tabindex="0" role="button" aria-label="Consulter la conclusion : ${esc(title)}" data-view-conclusion="${esc(record.id)}"><strong>${esc(title)}</strong><span class="person-detail-research-meta">Conclusion · ${esc(status)}</span>${retainedLabel ? `<span class="card-meta">Valeur retenue : ${esc(retainedLabel)}</span>` : ""}</article>`;
   });
   const cards = [...proofCards, ...conclusionCards];
-  const collectAction = isAdminUser() || currentUserProfile?.status === "approved"
-    ? `<button class="btn" type="button" data-person-research-collect="${esc(item.id)}">${icon("plus")}Relever des informations</button>`
-    : "";
-  return `<section id="personPageResearch" aria-labelledby="personPageResearchTitle"><h3 id="personPageResearchTitle">Recherches</h3>${collectAction}${cards.length
+  return `<section id="personPageResearch" aria-labelledby="personPageResearchTitle"><h3 id="personPageResearchTitle">Recherches</h3>${cards.length
     ? `<div class="person-detail-research-list">${cards.join("")}</div>`
     : emptyState({ iconName: "document", title: "Aucune preuve ou conclusion associée", description: "Les recherches concernant cette personne apparaîtront ici." })}${personDocumentaryBlockMarkup(item)}</section>`;
 }
@@ -2793,7 +2791,13 @@ function personDocumentaryBlockMarkup(item) {
         ? revisionRecord : (revisionRecord.data || {});
       return !linkedProofs.some(proof => proofCoversAssertion(genealogyRecordData(proof), revisionData));
     });
-  if (!assertions.length) return "";
+  const pendingItems = personPageInlineEditing
+    ? collectedAllItems().filter(value => value.selected
+      && value.status !== "registered"
+      && ((value.assertion?.subjectPersonIds || []).includes(item.id)
+        || (value.entry?.subjects || []).some(subject => subject.personId === item.id)))
+    : [];
+  if (!assertions.length && !pendingItems.length) return "";
   const rows = assertions.map(head => {
     const headData = genealogyRecordData(head);
     const revisionRecord = revisionIndex.get(headData.revisionId) || {};
@@ -2817,10 +2821,23 @@ function personDocumentaryBlockMarkup(item) {
       footer: assertionRetractionControl(head, "person")
     });
   });
+  const pendingMarkup = pendingItems.length ? `<section class="person-detail-documentary-drafts" aria-labelledby="personDocumentaryDraftsTitle">
+    <h5 id="personDocumentaryDraftsTitle">Informations ajoutées au brouillon</h5>
+    <p class="card-meta">Ces éléments seront enregistrés avec la fiche Personne.</p>
+    ${collectedItemsListMarkup({
+      items: pendingItems,
+      factOptions: [],
+      relationLabels: PROOF_RELATION_LABELS,
+      documentLabels: collectedDocumentLabels(),
+      canReconcile: false,
+      personLabels: collectedPersonLabels()
+    })}
+  </section>` : "";
   return `<div class="person-detail-documentary-block" data-person-documentary-block>
     <h4>Informations documentaires</h4>
     <p class="card-meta">Connaissances relevées dans les documents, y compris celles qui ne correspondent à aucun champ généalogique.</p>
-    <div class="collected-info-list">${rows.join("")}</div>
+    ${assertions.length ? `<div class="collected-info-list">${rows.join("")}</div>` : ""}
+    ${pendingMarkup}
   </div>`;
 }
 
@@ -3145,6 +3162,8 @@ function journeyEntryFormMarkup(kind, entry) {
 function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry = false, pendingRelation = false } = {}) {
   const documentMode = !item && !pendingEntry && !pendingRelation && journeyEditor?.documentMode === true;
   const contextualMode = journeyEditor?.contextualMode === true;
+  const personDraftMode = journeyEditor?.personDraftMode === true;
+  const commentaryMode = contextualMode || personDraftMode;
   if (!documentMode) ensureJourneyAttestationDraft(item, attestation);
   else journeyAttestationDraft.documentIds = journeyAttestationDraft.documentIds.length ? journeyAttestationDraft.documentIds : [];
    return `<div class="life-journey-form attestation-form${contextualMode ? " attestation-form--contextual" : ""}" data-journey-form>
@@ -3228,8 +3247,8 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
        </section>
       </section>
       <section class="collected-step" id="collectionSummary" data-collected-section="summary" hidden>
-           ${contextualMode ? `<header class="collected-step-heading"><h4>Commentaire par document</h4></header>
-            <div class="contextual-document-comments">${journeyAttestationDraft.documentIds.map(documentId => {
+            ${commentaryMode ? `<header class="collected-step-heading"><h4>Commentaire par document</h4></header>
+             <div class="contextual-document-comments">${journeyAttestationDraft.documentIds.map(documentId => {
               const record = documents.find(candidate => candidate.id === documentId);
               const association = journeyAttestationDraft.associations.find(candidate => candidate.documentId === documentId);
               const value = journeyAttestationDraft.contextualComments[documentId]
@@ -3314,6 +3333,7 @@ const journeyAttestationDraft = {
    est reporté sur l'information, jamais contourné. */
 const ASSERTION_CONTEXT_PERSON_LIMIT = 5;
 const activeDocumentCollectionStates = new Map();
+let personDraftCollectionSessionBaseline = null;
 let collectedComposer = null;
 let activeCollectionContext = null;
 /* G03 : panneau de rapprochement direct ouvert dans la fiche Document. */
@@ -3647,7 +3667,8 @@ function refreshCollectionNavigation() {
   const dialog = $("personAttestationDialog");
   if (!dialog) return;
   const draft = journeyAttestationDraft;
-  const contextual = journeyEditor?.contextualMode === true;
+  const contextual = journeyEditor?.contextualMode === true || journeyEditor?.personDraftMode === true;
+  const personDraftMode = journeyEditor?.personDraftMode === true;
   const step = draft.step || "documents";
   dialog.querySelectorAll("[data-collected-section]").forEach(section => {
     section.hidden = section.dataset.collectedSection !== step;
@@ -3674,7 +3695,8 @@ function refreshCollectionNavigation() {
     const accessible = contextual
       ? button.dataset.collectionStep === "documents"
         || (button.dataset.collectionStep === "informations" && draft.documentIds.length > 0)
-        || (button.dataset.collectionStep === "summary" && draft.associations.length > 0)
+        || (button.dataset.collectionStep === "summary"
+          && (personDraftMode ? draft.documentIds.length > 0 : draft.associations.length > 0))
       : button.dataset.collectionStep === "documents"
       || (button.dataset.collectionStep === "informations" && draft.documentIds.length > 0)
       || (button.dataset.collectionStep === "summary"
@@ -3689,7 +3711,7 @@ function refreshCollectionNavigation() {
   const next = dialog.querySelector("[data-collection-next]");
   const save = dialog.querySelector("[data-journey-attestation-save]");
   if (!next || !previous || !save) return;
-  if (contextual) {
+  if (contextual && !personDraftMode) {
     previous.hidden = step === "documents";
     next.hidden = step === "summary";
     save.hidden = step !== "summary";
@@ -3715,8 +3737,10 @@ function refreshCollectionNavigation() {
     next.disabled = draft.collectionAction ? !collectionComposerValid() : (!collectedPreparedCount() || dirty);
     if (draft.collectionAction && !dirty) next.disabled = true;
   }
-  save.disabled = (collectedPreparedCount() === 0 && !canReviewExistingAttestation()) || collectionComposerDirty();
-  save.textContent = "Enregistrer";
+  save.disabled = (collectedPreparedCount() === 0 && !canReviewExistingAttestation()
+    && !(personDraftMode && journeyAttestationDraft.associations.some(association => !association.existing || association.pendingRevision)))
+    || collectionComposerDirty();
+  save.textContent = personDraftMode ? "Enregistrer dans le brouillon Personne" : "Enregistrer";
   renderCollectionSummary();
 }
 
@@ -3993,7 +4017,7 @@ function defaultCollectedComposer() {
     readingUncertainty: "certain",
     identificationUncertainty: "certain",
     interpretationUncertainty: "certain",
-    originDocumentId: [...activeDocumentCollectionStates.keys()][0] || context.documentId || "",
+    originDocumentId: journeyAttestationDraft.composerDocumentId || context.documentId || [...activeDocumentCollectionStates.keys()][0] || "",
     precisionsOpen: false,
     suggestionsOpen: false,
     editingDocId: "",
@@ -4104,13 +4128,13 @@ function renderCollectedSection({ rebuildComposer = false } = {}) {
   refreshCollectionNavigation();
 }
 
-function initializeCollectedSession({ item = null, documentId = null } = {}) {
+function initializeCollectedSession({ item = null, documentId = null, preserveExisting = false } = {}) {
   activeCollectionContext = {
     personId: item?.id || null,
     documentId: documentId || null,
     documentMode: !item && Boolean(documentId)
   };
-  activeDocumentCollectionStates.clear();
+  if (!preserveExisting) activeDocumentCollectionStates.clear();
   collectedComposer = null;
   if (documentId) ensureCollectionState(documentId);
   for (const selected of journeyAttestationDraft.documentIds) ensureCollectionState(selected);
@@ -5428,10 +5452,15 @@ function syncJourneyComposerAfterDocumentChange() {
   const draft = journeyAttestationDraft;
   if (!draft.documentIds.includes(draft.composerDocumentId)) draft.composerDocumentId = "";
   if (draft.documentIds.length === 1) draft.composerDocumentId = draft.documentIds[0];
-  if (journeyEditor?.contextualMode) {
+  if (journeyEditor?.personDraftMode) {
+    draft.composerDocumentId = draft.documentIds.at(-1) || "";
+  } else if (journeyEditor?.contextualMode) {
     draft.composerDocumentId = draft.documentIds.find(documentId =>
       !journeyContextHasAssociation(documentId))
       || draft.documentIds.at(-1) || "";
+  }
+  if (collectedComposer && draft.composerDocumentId) {
+    collectedComposer.originDocumentId = draft.composerDocumentId;
   }
   renderJourneyDocumentSelection();
   renderJourneyLibraryResults();
@@ -5977,15 +6006,27 @@ function openJourneyAttestationDialog(returnFocus = null, scrollSnapshot = null)
 /* Point d'entrée « Relever des informations » de la fiche Document : la MÊME
    modale et le MÊME moteur que depuis la fiche Personne ; seuls le titre et
    les informations préremplies diffèrent. */
-function openDocumentCollectionDialog(documentId, { research = false, personId = "", purpose = "information" } = {}) {
+function openDocumentCollectionDialog(documentId, { research = false, personId = "", purpose = "information", personDraft = false } = {}) {
   const record = documents.find(entry => entry.id === documentId);
   const contextPerson = personId ? person(personId) : null;
   if (!record && !research) return toast("Ce document n’est plus disponible.", "error");
   if (!(isAdminUser() || currentUserProfile?.status === "approved")) {
     return toast("La collecte documentaire attend un compte approuvé.", "error");
   }
+  if (personDraft && (!personPageInlineEditing || !personPageEditSession || personPageEditSession.personId !== personId)) {
+    return toast("Ouvrez la fiche Personne en modification pour préparer cette collecte.", "error");
+  }
+  if (personDraft) {
+    personDraftCollectionSessionBaseline = {
+      states: new Map([...activeDocumentCollectionStates].map(([id, state]) => [id, clonePersonSessionValue(state)])),
+      associations: new Map([...journeyDraftAssociations].map(([id, state]) => [id, clonePersonSessionValue(state)])),
+      draft: clonePersonSessionValue(journeyAttestationDraft),
+      context: clonePersonSessionValue(activeCollectionContext),
+      composer: clonePersonSessionValue(collectedComposer)
+    };
+  }
   const returnFocus = document.activeElement;
-  journeyEditor = { type: "attestation", entryKind: "document", mode: "add", entryId: documentId, documentMode: true };
+  journeyEditor = { type: "attestation", entryKind: "document", mode: "add", entryId: documentId, documentMode: true, personDraftMode: personDraft };
   journeyEditorBaseline = null;
   journeyAttestationDraftToken = "";
   resetJourneyAttestationDraft({
@@ -6001,6 +6042,7 @@ function openDocumentCollectionDialog(documentId, { research = false, personId =
   formRoot.innerHTML = journeyAttestationFormMarkup(null, null, null, { documentMode: true });
   const form = formRoot.firstElementChild;
   form?.querySelector(".life-journey-form-actions")?.remove();
+  if (personDraft) form?.querySelector("[data-journey-document-create]")?.setAttribute("hidden", "");
   $("personAttestationDialogTitle").textContent = purpose === "proof" ? "Ajouter un justificatif" : "Relever des informations";
   $("personAttestationDialogContext").textContent = record ? documentDisplayLabel(record)
     : contextPerson ? `Recherches — ${journeyPersonLabel(contextPerson)}`
@@ -6012,7 +6054,7 @@ function openDocumentCollectionDialog(documentId, { research = false, personId =
   $("personAttestationDialogBody").replaceChildren(form);
   journeyAttestationDialogReturnFocus = returnFocus;
   journeyAttestationDialogReturnSelector = contextPerson
-    ? `[data-person-research-collect="${CSS.escape(contextPerson.id)}"]`
+    ? personDraft ? "#genealogyProposeProofForPersonBtn" : `[data-person-research-collect="${CSS.escape(contextPerson.id)}"]`
     : `[data-collect-from-document]`;
   journeyAttestationDialogScrollSnapshot = null;
   $("personAttestationDialog").showModal();
@@ -6021,9 +6063,10 @@ function openDocumentCollectionDialog(documentId, { research = false, personId =
   /* Le formulaire document-mode ne porte aucun champ du Parcours : figer la
      baseline pour qu'Échap ferme sans demande de confirmation fallacieuse. */
   journeyEditorBaseline = journeyFormSnapshot();
-  initializeCollectedSession({ item: contextPerson, documentId });
+  initializeCollectedSession({ item: contextPerson, documentId, preserveExisting: personDraft });
   renderJourneyDocumentSelection();
   refreshCollectionNavigation();
+  if (personDraft) personDraftCollectionSessionBaseline.initialSignature = personDraftCollectionModalSignature();
 }
 
 /* ── G03 : rapprochement direct depuis la fiche Document ─────────────────── */
@@ -6577,6 +6620,28 @@ function personPageInlineSectionHeader(title, action) {
   return header;
 }
 
+function setPersonPageResearchCollectionButtonEditing(editing) {
+  const button = $("genealogyProposeProofForPersonBtn");
+  const label = $("proofEntryPointLabel");
+  if (!button || !label) return;
+  if (editing) {
+    if (!personPageResearchButtonBaseline) {
+      personPageResearchButtonBaseline = {
+        label: label.textContent,
+        ariaLabel: button.getAttribute("aria-label")
+      };
+    }
+    label.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span>`;
+    button.setAttribute("aria-label", "Ajouter une collecte documentaire");
+    return;
+  }
+  if (!personPageResearchButtonBaseline) return;
+  label.textContent = personPageResearchButtonBaseline.label;
+  if (personPageResearchButtonBaseline.ariaLabel === null) button.removeAttribute("aria-label");
+  else button.setAttribute("aria-label", personPageResearchButtonBaseline.ariaLabel);
+  personPageResearchButtonBaseline = null;
+}
+
 function ensurePersonPageInlineHomeAnchors() {
   if (personPageInlineHome) return personPageInlineHome;
   const tabs = document.querySelector("#personDialog > .person-section-nav");
@@ -6653,6 +6718,7 @@ function finishPersonPageInlineEdit({ refresh = true, discardDrafts = true } = {
   $("personPageEditHost").replaceChildren();
   $("personPageContent").hidden = false;
   $("personPageEditBtn").hidden = false;
+  setPersonPageResearchCollectionButtonEditing(false);
   personPageInlineEditing = false;
   personPageInlineInitialDraft = null;
   personPageEditSession = null;
@@ -6701,6 +6767,7 @@ function enterPersonPageInlineEdit() {
   };
   activePersonPageItem = personPageEditSession.draftPerson;
   personPageInlineEditing = true;
+  setPersonPageResearchCollectionButtonEditing(true);
   personPageInlineInitialDraft = currentPersonPageDraftSignature();
   personPageEditSession.identityBaselineSignature = personPageInlineInitialDraft;
   renderJourneySection();
@@ -6731,8 +6798,8 @@ function enterPersonPageInlineEdit() {
     const proofEntryPointAriaLabel = proposeProofButton.getAttribute("aria-label");
     linkDocumentButton.innerHTML = `${icon("plus")}<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter un document</span>`;
     linkDocumentButton.setAttribute("aria-label", "Ajouter un document");
-    proofEntryPointLabel.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">${esc(proofEntryPointText)}</span>`;
-    proposeProofButton.setAttribute("aria-label", "Ajouter une preuve");
+    proofEntryPointLabel.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span>`;
+    proposeProofButton.setAttribute("aria-label", "Ajouter une collecte documentaire");
     const documentsCard = document.createElement("section");
     documentsCard.className = "person-page-inline-card person-page-inline-documents-card";
     documentsCard.append(personPageInlineSectionHeader("Documents associés", linkDocumentButton), documentsUnavailable, documentsSection);
@@ -19653,6 +19720,22 @@ function personPageEditCollectionDocumentIds() {
     !== stablePersonSessionValue(personPageEditSession.collectionBaseline.get(id)));
 }
 
+function refreshPersonPageCollectionDraftDisplay() {
+  if (!personPageInlineEditing || !activePersonPageItem) return;
+  const markup = personDocumentaryBlockMarkup(activePersonPageItem);
+  const current = document.querySelector("[data-person-documentary-block]");
+  if (current) {
+    if (markup) current.outerHTML = markup;
+    else current.remove();
+    return;
+  }
+  if (!markup) return;
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  const host = document.querySelector(".person-page-inline-research-card") || $("personPageEditHost");
+  host?.append(template.content.firstElementChild);
+}
+
 function applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan) {
   const current = person(id) || personPageEditSession?.basePerson || {};
   const updated = { ...current };
@@ -20152,6 +20235,45 @@ function journeyConfirmDiscard() {
   return window.confirm("Abandonner les modifications en cours ?");
 }
 
+function personDraftCollectionModalSignature() {
+  return stablePersonSessionValue({
+    states: [...activeDocumentCollectionStates],
+    associations: [...journeyDraftAssociations],
+    documentIds: journeyAttestationDraft.documentIds,
+    collectionAssociations: journeyAttestationDraft.associations,
+    removedExisting: journeyAttestationDraft.removedExisting,
+    generalComment: journeyAttestationDraft.generalComment,
+    contextualComments: journeyAttestationDraft.contextualComments,
+    composer: collectedComposer
+  });
+}
+
+function restorePersonDraftCollectionModalBaseline() {
+  const baseline = personDraftCollectionSessionBaseline;
+  if (!baseline) return;
+  const ownerUid = auth.currentUser?.uid || null;
+  for (const [documentId, state] of activeDocumentCollectionStates) {
+    const previous = baseline.states.get(documentId);
+    if (state?.collectionId && state.collectionId !== previous?.collectionId) {
+      try { removeCollectionDraft(window.localStorage, documentId, state.collectionId, ownerUid); }
+      catch { /* Le brouillon reste local ; la session Personne n'est pas écrasée. */ }
+    }
+  }
+  activeDocumentCollectionStates.clear();
+  for (const [documentId, state] of baseline.states) {
+    activeDocumentCollectionStates.set(documentId, clonePersonSessionValue(state));
+    persistCollectionDraft(documentId);
+  }
+  journeyDraftAssociations.clear();
+  for (const [id, state] of baseline.associations) journeyDraftAssociations.set(id, clonePersonSessionValue(state));
+  for (const key of Object.keys(journeyAttestationDraft)) delete journeyAttestationDraft[key];
+  Object.assign(journeyAttestationDraft, clonePersonSessionValue(baseline.draft));
+  activeCollectionContext = clonePersonSessionValue(baseline.context);
+  collectedComposer = clonePersonSessionValue(baseline.composer);
+  personDraftCollectionSessionBaseline = null;
+  refreshPersonPageCollectionDraftDisplay();
+}
+
 function discardJourneyCollectionDrafts() {
   const ownerUid = auth.currentUser?.uid || null;
   for (const [documentId, state] of activeDocumentCollectionStates) {
@@ -20366,6 +20488,16 @@ function journeyOpenEditor(next) {
 
 function journeyCancelEditor() {
   if (!journeyEditor) return;
+  if (journeyEditor.personDraftMode) {
+    const changed = personDraftCollectionSessionBaseline?.initialSignature
+      !== personDraftCollectionModalSignature();
+    if (changed && !window.confirm("Abandonner la collecte en cours ? Le brouillon Personne déjà préparé sera conservé.")) return;
+    restorePersonDraftCollectionModalBaseline();
+    journeyEditor = null;
+    journeyEditorBaseline = null;
+    closeJourneyAttestationDialog();
+    return;
+  }
   if (journeyEditor.documentMode) {
     if (!journeyConfirmDiscard()) return;
     if (!discardJourneyCollectionDrafts()) return;
@@ -20968,6 +21100,46 @@ async function journeySaveAttestationApply() {
     toast(pending
       ? `${pending} justificatif${pending > 1 ? "s" : ""} ajouté${pending > 1 ? "s" : ""} au brouillon Personne. Enregistrez la fiche pour appliquer les changements.`
       : "Aucune modification de justificatif à enregistrer.");
+    return;
+  }
+  if (journeyEditor.personDraftMode) {
+    if (!personPageInlineEditing || !personPageEditSession) {
+      toast("Ouvrez la fiche Personne en modification pour préparer cette collecte.", "error");
+      return;
+    }
+    if (collectedComposerHasUncommittedChanges()) {
+      toast("Ajoutez ou annulez l’information en cours avant de valider la collecte.", "error");
+      return;
+    }
+    const comments = { ...journeyAttestationDraft.contextualComments };
+    const generalComment = String(journeyAttestationDraft.generalComment || "").trim();
+    for (const association of journeyAttestationDraft.associations) {
+      const comment = [String(comments[association.documentId] || "").trim(), generalComment].filter(Boolean).join("\n");
+      if (!comment) continue;
+      const previous = String(association.interpretation || association.proofData?.interpretation || "").trim();
+      const next = [previous, comment].filter(Boolean).join("\n");
+      if (next === previous) continue;
+      association.interpretation = next;
+      if (association.existing) association.pendingRevision = true;
+    }
+    const hasPendingInformation = collectedAllItems().some(item => item.selected && item.status !== "registered");
+    const hasPendingAssociation = journeyAttestationDraft.associations.some(association =>
+      !association.existing || association.pendingRevision)
+      || journeyAttestationDraft.removedExisting.length > 0;
+    if (!hasPendingInformation && !hasPendingAssociation) {
+      toast("Ajoutez une information ou un justificatif à la collecte avant de la valider.", "error");
+      return;
+    }
+    if (hasPendingAssociation) {
+      const draftId = createGenealogyId(refs.people);
+      journeyStashDraftAssociations(draftId);
+    }
+    journeyEditor = null;
+    journeyEditorBaseline = null;
+    personDraftCollectionSessionBaseline = null;
+    closeJourneyAttestationDialog();
+    refreshPersonPageCollectionDraftDisplay();
+    toast("Collecte ajoutée au brouillon Personne. Enregistrez la fiche pour appliquer les changements.");
     return;
   }
   if (journeyEditor.documentMode) {
@@ -23054,6 +23226,13 @@ $("genealogySourceDocumentMore").addEventListener("click", () => {
 $("genealogyProposeBtn").onclick = () => openGenealogyContribution();
 $("genealogyOfficialBtn").onclick = () => openGenealogyContribution({ official: true });
 $("genealogyProposeProofForPersonBtn").onclick = () => {
+  if (personPageInlineEditing && personPageEditSession) {
+    return openDocumentCollectionDialog(null, {
+      research: true,
+      personId: personPageEditSession.personId,
+      personDraft: true
+    });
+  }
   const personId = $("personId").value;
   if (!personId) return;
   if (isAdminUser()) {

@@ -132,7 +132,8 @@ for (const file of files) {
     source = inside(JSZIP_PACKAGE, join(JSZIP_PACKAGE, jsZipPath === "jszip.min.js" ? join("dist", jsZipPath) : "LICENSE.markdown"), "Source JSZip");
   } else if (file.startsWith(ZIPJS_PREFIX)) {
     const zipJsPath = file.slice(ZIPJS_PREFIX.length);
-    source = inside(ZIPJS_PACKAGE, join(ZIPJS_PACKAGE, zipJsPath), "Source zip.js");
+    const packagePath = zipJsPath === "zip.min.js" ? join("dist", zipJsPath) : zipJsPath;
+    source = inside(ZIPJS_PACKAGE, join(ZIPJS_PACKAGE, packagePath), "Source zip.js");
   } else source = inside(ROOT, join(ROOT, file), "Source frontend");
   const target = inside(OUTPUT, join(OUTPUT, file), "Destination production");
   await mkdir(dirname(target), { recursive: true });

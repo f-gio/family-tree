@@ -8300,6 +8300,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   .person-page-edit-host #genealogyProposeProofForPersonBtn .person-document-add-label-desktop { display: none; }
   .person-page-edit-host #linkDocumentBtn .person-document-add-label-mobile,
   .person-page-edit-host #genealogyProposeProofForPersonBtn .person-document-add-label-mobile { display: inline; }
+  .person-page-edit-host #genealogyProposeProofForPersonBtn { min-height: 44px; }
   .person-page-edit-host #personDocumentsPanel { display: flex !important; flex-direction: column; gap: var(--space-4); width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-sizing: border-box; }
   .person-page-edit-host #personDocumentsSection,
   .person-page-edit-host #personGenealogyEvidenceSection { display: grid; align-content: start; gap: var(--space-3); width: 100%; min-width: 0; margin: 0; padding: var(--space-3); border: var(--border-subtle); border-radius: var(--radius-lg); background: var(--color-surface); box-sizing: border-box; }

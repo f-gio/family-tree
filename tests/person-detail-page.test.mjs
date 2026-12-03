@@ -478,52 +478,14 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.match(await page.locator("#personPageContent").innerText(), /Acte de naissance d’Ada/);
     assert.match(await page.locator("#personPageContent").innerText(), /Établie/);
     assert.equal(await page.locator("#personPageContent pre").count(), 0, "aucun JSON technique dans la page Personne");
-    await page.locator("#personPageResearch [data-person-research-collect]").click();
-    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Relever des informations",
-      "la section Recherches Personne ouvre la collecte complète");
-    assert.equal((await page.evaluate(() => window.__personPageTest.collectionContext())).personId, "person-page-a",
-      "le contexte de collecte conserve la Personne de la fiche");
-    if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-1280-person-recherches-documents-complet.png");
-    await page.locator("#journeyDocumentSearch").fill("Acte de naissance d’Ada");
-    await page.locator('[data-journey-document-pick="person-page-document"]').click();
-    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-    await page.locator('[data-collected-action="record"]').click();
-    assert.equal(await page.locator('[data-collected-subject-pick="person-page-a"]').getAttribute("aria-pressed"), "true",
-      "la Personne est présélectionnée comme sujet de l’information documentaire");
-    await page.locator("[data-collected-kind-select]").selectOption("free-text");
-    await page.locator("[data-collected-field='freeLabel']").fill("Mention de naissance");
-    await page.locator("[data-collected-field='literalValue']").fill("Naissance relevée dans le registre fictif");
-    if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-1280-person-recherches-informations-complet.png");
-    await page.locator("[data-collection-next]").click();
-    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
-    if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-1280-person-recherches-recapitulatif-complet.png");
-    assert.equal(await page.locator("#collectionSummary [data-collected-item]").count(), 1,
-      "le récapitulatif Personne contient le brouillon complet, sans écriture officielle");
-    await page.locator('[data-journey-attestation-cancel]').click();
-    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator("#personPageResearch [data-person-research-collect]").click();
-    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-390-person-recherches-documents-complet.png");
-    await page.locator("#journeyDocumentSearch").fill("Acte de naissance d’Ada");
-    await page.locator('[data-journey-document-pick="person-page-document"]').click();
-    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-    await page.locator('[data-collected-action="record"]').click();
-    assert.equal(await page.locator('[data-collected-subject-pick="person-page-a"]').getAttribute("aria-pressed"), "true",
-      "la Personne est présélectionnée dans la collecte mobile");
-    await page.locator("[data-collected-kind-select]").selectOption("free-text");
-    await page.locator("[data-collected-field='freeLabel']").fill("Mention de naissance mobile");
-    await page.locator("[data-collected-field='literalValue']").fill("Valeur fictive pour capture mobile");
-    if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-390-person-recherches-informations-complet.png");
-    await page.locator("[data-collection-next]").click();
-    await page.locator("[data-collection-next]").click();
-    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
-    if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-390-person-recherches-recapitulatif-complet.png");
-    assert.equal(await page.locator("#collectionSummary [data-collected-item]").count(), 1,
-      "le parcours complet Personne conserve une information dans son récapitulatif mobile");
-    await page.locator('[data-journey-attestation-cancel]').click();
-    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#personPageResearch [data-person-research-collect]").count(), 0,
+      "T01 — aucune action d’ajout en consultation");
+    assert.ok(await page.locator("#personPageResearch [data-view-proof]").count() > 0,
+      "T02 — les justificatifs existants restent consultables");
+    await page.locator("#personPageResearch [data-view-proof]").first().click();
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+    await page.locator("#proofPageBackBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
     await page.setViewportSize({ width: 1280, height: 900 });
     const earlyFamilyCounters = await page.evaluate(() => {
       const groups = [...document.querySelectorAll("#personPageFamily .relation-group")];
@@ -572,7 +534,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.deepEqual(desktopJourneyPresentation.iconNames, ["#icon-home", "#icon-procedures", "#icon-calendar"]);
 
     await page.locator('[data-person-page-section="family"]').click();
-    await page.locator('[data-open-person-page="person-page-b"]').click();
+    await page.locator('[data-open-person-page="person-page-b"]').first().click();
     await page.waitForFunction(() => document.getElementById("personPageTitle").textContent.includes("Carlo"));
     assert.equal(await page.locator("#personPageBackBtn").getAttribute("aria-label"), "Retour à la personne");
     assert.equal(await page.locator("#personPageEssentials .person-detail-status").count(), 0, "aucun badge Décédé sans date ni lieu de décès");
@@ -717,7 +679,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(inlineDesktop.documentCardStyles[0].radius, inlineDesktop.documentCardStyles[1].radius, "cartes Documents/Recherches avec arrondis identiques");
     assert.ok(inlineDesktop.documentCardRects[1].top - inlineDesktop.documentCardRects[0].bottom >= 12, "espace vertical entre les cartes Documents et Recherches");
     assert.deepEqual(inlineDesktop.documentActions, ["Ajouter", "Ajouter"], "CTA desktop concis et contextualisés par leur section");
-    assert.deepEqual(inlineDesktop.documentActionAria, ["Ajouter un document", "Ajouter une preuve"], "noms accessibles explicites conservés pour les CTA desktop");
+    assert.deepEqual(inlineDesktop.documentActionAria, ["Ajouter un document", "Ajouter une collecte documentaire"], "noms accessibles explicites conservés pour les CTA desktop");
     assert.deepEqual(inlineDesktop.documentActionHeaders, [true, true], "actions d'ajout en haut de chaque carte");
     assert.equal(inlineDesktop.relationHeaderAction, true, "Ajouter un lien familial aligné sur le titre Famille");
     assert.equal(inlineDesktop.relationActionPrimary, false, "Ajouter un lien familial reste une action secondaire");
@@ -2367,7 +2329,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       assert.equal(editionState.documentLabel, "Ajouter", `${width}px : libellé desktop Documents concis`);
       assert.equal(editionState.proofLabel, "Ajouter", `${width}px : libellé desktop Preuves concis`);
       assert.equal(editionState.documentAria, "Ajouter un document", `${width}px : nom accessible Documents conservé`);
-      assert.equal(editionState.proofAria, "Ajouter une preuve", `${width}px : nom accessible Preuves explicite`);
+      assert.equal(editionState.proofAria, "Ajouter une collecte documentaire", `${width}px : nom accessible Recherches explicite`);
       assert.ok(editionState.horizontalOverflow <= 1, `${width}px : libellé desktop sans débordement (${editionState.horizontalOverflow}px)`);
       assert.ok(editionState.familyVisualGap >= 3 && editionState.familyVisualGap <= 5.5, `${width}px : espacement Famille Modification aligné sur la Consultation (${editionState.familyVisualGap}px)`);
       await page.locator('#personPageEditHost [data-close="personDialog"]').click();
@@ -2457,10 +2419,10 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       assert.equal(inlineResponsive.docsCardStyle.radius, inlineResponsive.evidenceCardStyle.radius, `${width}px : arrondis cohérents entre les cartes`);
       assert.notEqual(inlineResponsive.docsCardStyle.radius, "0px", `${width}px : cartes indépendantes avec coins arrondis`);
       assert.equal(inlineResponsive.addDocumentLabel, "Ajouter un document", `${width}px : libellé mobile raccourci sans bouton dupliqué`);
-      assert.equal(inlineResponsive.addProofLabel, "Ajouter une preuve", `${width}px : libellé mobile complet des Preuves`);
-      assert.equal(inlineResponsive.addProofAccessibleName, "Ajouter une preuve", `${width}px : nom accessible explicite du CTA Preuve`);
-      assert.ok(inlineResponsive.listToProof >= 16, `${width}px : au moins 16px entre les preuves et « Ajouter une preuve » (${inlineResponsive.listToProof}px)`);
-      assert.ok(inlineResponsive.proofToCardBottom >= 16, `${width}px : au moins 16px sous « Ajouter une preuve » avant la fin de la carte (${inlineResponsive.proofToCardBottom}px)`);
+      assert.equal(inlineResponsive.addProofLabel, "Ajouter une collecte", `${width}px : libellé mobile de la collecte`);
+      assert.equal(inlineResponsive.addProofAccessibleName, "Ajouter une collecte documentaire", `${width}px : nom accessible explicite de la collecte`);
+      assert.ok(inlineResponsive.listToProof >= 16, `${width}px : au moins 16px entre les preuves et le bouton Ajouter`);
+      assert.ok(inlineResponsive.proofToCardBottom >= 16, `${width}px : au moins 16px sous le bouton Ajouter avant la fin de la carte`);
       assert.ok(inlineResponsive.familyVisualGap >= 3 && inlineResponsive.familyVisualGap <= 5.5, `${width}px : écart visuel nom/relation aligné sur la Consultation (${inlineResponsive.familyVisualGap}px)`);
       assert.equal(inlineResponsive.relationButtonStyle.background, "rgb(255, 253, 248)", `${width}px : ajout lien familial en bouton secondaire`);
       assert.equal(inlineResponsive.relationButtonStyle.border, "rgb(214, 204, 187)", `${width}px : bordure secondaire conservée`);

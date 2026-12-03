@@ -11,9 +11,20 @@ Ce document prépare une livraison éventuelle, mais n’autorise aucune opérat
 
 ## 2. Sauvegarde et retour arrière (M4)
 
-- Avant toute publication, réaliser et vérifier une sauvegarde recette selon la procédure déjà approuvée; enregistrer son empreinte et vérifier qu’elle est lisible. Ne jamais utiliser les données de production comme test.
+- **DEC-140, validée le 3 décembre 2026 — politique en vigueur :** une sauvegarde complète des données recette n’est pas systématiquement requise avant chaque livraison. Cette décision remplace explicitement la règle antérieure de cette procédure (« avant toute publication, réaliser et vérifier une sauvegarde recette »), qui reste conservée ici comme historique mais ne s’applique plus aux lots à faible risque.
+- Pour une correction UX/UI, de navigation, de modale ou fonctionnelle sans risque significatif pour les données : vérifier l’état Git et le périmètre du diff, documenter le risque, réussir les tests et le build de production, identifier l’artefact Hosting précédent et confirmer le retour arrière applicatif, vérifier la compatibilité des données et services existants, puis vérifier la version effectivement publiée. Aucune nouvelle sauvegarde complète n’est exigée.
+- Pour une migration, suppression, modification massive ou toute intervention présentant un risque significatif pour les données : une sauvegarde adaptée, vérifiée et exploitable reste obligatoire avant publication. Pour les Rules, Functions et mécanismes sensibles de persistance, évaluer explicitement le risque et suivre leurs procédures dédiées. Les autorisations préalables restent obligatoires.
+- Le retour arrière Hosting consiste à rétablir l’artefact précédent compatible. Ne pas supprimer ni restaurer par-dessus des documents métier; toute donnée partiellement écrite requiert diagnostic et décision humaine. Ne jamais utiliser les données de production comme test.
 - Conserver l’artefact Hosting précédent et les versions précédentes de chaque Function/Rules ainsi que les diagnostics de santé.
 - Retour arrière compatible M4 : rétablir d’abord l’artefact Hosting antérieur compatible, puis seulement les versions Functions/Rules compatibles si nécessaire. Ne pas supprimer ni restaurer par-dessus des documents métier; toute donnée partiellement écrite requiert diagnostic et décision humaine.
+
+### Évaluation de risque — Mission 001 (3 décembre 2026)
+
+- Lot classé **faible risque données** : correction d’accès UX dans la fiche Personne et préparation différée d’une collecte dans le brouillon de modification existant.
+- Aucun changement de modèle, champ Firestore, collection, Rules, Function, mécanisme de sauvegarde/restauration ou migration. Le diff applicatif n’effectue aucune écriture au déploiement.
+- Les données préparées restent dans l’état de brouillon de l’application; l’annulation de la modale restaure l’état antérieur et l’annulation de la fiche ne valide ni collecte ni association. L’enregistrement réutilise les chemins de persistance existants après la sauvegarde du parent. Les échecs partiels restent signalés par les mécanismes existants; aucun remplacement global de données n’est introduit.
+- Les tests navigateur synthétiques interceptent les points d’écriture et vérifient zéro écriture avant validation, une seule validation de collecte, l’absence de création d’un document orphelin et la conservation des données antérieures. Les tests ne prouvent pas une transaction distribuée atomique; le comportement reste additif et compatible avec les fiches historiques.
+- Conclusion : aucun risque significatif identifié de perte, corruption ou duplication justifiant une nouvelle sauvegarde complète pour ce lot. Cette conclusion ne vaut pas autorisation de publier : les contrôles, l’identification de la version Hosting précédente et les autorisations de livraison restent requis.
 
 ## 3. Périmètre et ordre de publication
 

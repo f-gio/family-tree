@@ -31,7 +31,7 @@ Règles d'usage : le code de sortie est propagé (aucun échec masqué) ; les fa
 
 | Zone | Fichiers source principaux (voir carte) | Tests | Commandes recommandées |
 |---|---|---|---|
-| Personnes | `app.js` (modale), `person-print-sheet.js`, `person-*`, `family-*` | `person-*`, `family-*`, `identity-ui`, `multiple-tree-transfer-ui`, `transfer-diagnostic`, `bounded-dates` | `npm run test:unit -- --filter person` + `--filter family` + `--filter identity` puis `npm run test:browser -- --filter person` |
+| Personnes | `app.js` (modale et brouillon de collecte), `person-print-sheet.js`, `person-*`, `family-*` | `person-*`, `person-research-collection` (navigateur), `family-*`, `identity-ui`, `multiple-tree-transfer-ui`, `transfer-diagnostic`, `bounded-dates` | `npm run test:unit -- --filter person` + `--filter family` + `--filter identity` ; navigateur ciblé : `node --test tests/person-research-collection.test.mjs tests/person-detail-page.test.mjs` |
 | Annuaire | `directory-advanced.js`, `directory-utils.js` (gelé) | `directory-filters` (runtime), `qa-70-cases`, `genealogy-model` (legacy), `directory-*`, `search-clear-click`, `compact-place-format` | `npm run test:unit -- --filter directory` ; puis `npm run test:browser -- --filter directory` ; legacy : `node --test tests/qa-70-cases.test.mjs tests/genealogy-model.test.mjs` |
 | Arbre | `tree-*` (2 layouts), `tree-model` | `tree-*` (9 unitaires), `admin-treequality-sheets-lot3c` | `npm run test:unit -- --filter tree` + `npm run test:browser -- --filter tree` |
 | Parcours / frise | `life-journey.js`, `life-timeline.js` | `life-journey`, `life-timeline`, `person-detail-page` (icônes) | `npm run test:unit -- --filter life` + `npm run test:browser -- --filter life` |

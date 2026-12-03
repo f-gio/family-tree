@@ -300,7 +300,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
           justify: bcs.justifyContent, label1: addDoc.innerText.trim(), label2: addProof.innerText.trim() };
       });
       assert.equal(ctas.label1, "Ajouter un document", `${width}px libellé document conservé`);
-      assert.equal(ctas.label2, "Ajouter une preuve", `${width}px libellé preuve conservé`);
+      assert.equal(ctas.label2, "Ajouter une collecte", `${width}px libellé collecte conservé`);
       assert.equal(ctas.addDoc.w, ctas.addProof.w, `${width}px CTA d'ajout de largeurs identiques (${ctas.addDoc.w}/${ctas.addProof.w})`);
       const sectionInner = ctas.sectionClient - Number.parseFloat(ctas.sectionPad[0]) - Number.parseFloat(ctas.sectionPad[1]);
       assert.ok(Math.abs(ctas.addDoc.w - sectionInner) <= 2, `${width}px CTA d'ajout pleine largeur intérieure (${ctas.addDoc.w}/${sectionInner}, pad=${ctas.sectionPad}, justifySelf=${ctas.justifySelf}, width=${ctas.btnWidth})`);
