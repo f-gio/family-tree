@@ -398,6 +398,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
 
     /* État de vie à une date avec date de référence. */
     await page.locator('[data-collected-action="justify"]').click();
+    await page.selectOption("#journeyAssociationDocument", "precise-doc-1");
     await page.locator("#journeyAssociationFact").selectOption({ label: "Vivant à cette date" });
     assert.equal(await page.locator("[data-journey-relation-block]").evaluate(node => node.hidden), true, "bloc relation masqué");
     assert.equal(await page.locator("[data-journey-reference-date]").evaluate(node => node.hidden), false, "date de référence affichée");
@@ -427,6 +428,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     /* Une personne sans entrée professionnelle conserve la même catégorie et
        reçoit une cible documentaire sans faux événement généalogique. */
     await page.locator('[data-collected-action="justify"]').click();
+    await page.selectOption("#journeyAssociationDocument", "precise-doc-1");
     await page.fill("#journeyAssociationSubjectSearch", "Bruno");
     await page.locator('[data-journey-subject-pick="person:precise-b"]').click();
     const unknownProfession = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.trim() === "Profession/activité")?.value || "");
@@ -439,6 +441,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.match(await page.locator("#journeyAssociationList").innerText(), /Profession \/ activité\s*:[\s\S]*Menuisier en 1925/, "valeur documentaire et période formulées naturellement");
     assert.equal(await page.evaluate(() => window.__preciseProofTest.professions("precise-b")), undefined, "aucun événement professionnel généalogique fabriqué");
     await page.locator('[data-collected-action="justify"]').click();
+    await page.selectOption("#journeyAssociationDocument", "precise-doc-2");
     const residenceFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.includes("Lieu de résidence"))?.value || "");
     await page.locator("#journeyAssociationFact").selectOption(residenceFact);
     assert.equal(await page.locator("#journeyInfoPanel [data-journey-source-place]").count(), 1, "le champ de lieu documentaire utilise le composant d’autocomplétion partagé");
@@ -452,6 +455,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
 
     /* Saisie libre d'un lieu non référencé. */
     await page.locator('[data-collected-action="justify"]').click();
+    await page.selectOption("#journeyAssociationDocument", "precise-doc-3");
     await page.locator("#journeyAssociationFact").selectOption(residenceFact);
     await page.selectOption("#journeyAssociationDocument", "precise-doc-3");
     await page.fill("#journeySourceValue", "Village historique libre");

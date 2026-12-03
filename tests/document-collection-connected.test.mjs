@@ -351,7 +351,20 @@ window.__conn = {
           ownerId: target.owner?.id || ""
         } : null
       },
-      preparedJustifications: dialog.querySelectorAll("#journeyAssociationList [data-journey-association]").length
+      preparedJustifications: journeyAttestationDraft.associations.length
+    };
+  },
+  contextualDraft() {
+    return {
+      step: journeyAttestationDraft.step,
+      action: journeyAttestationDraft.collectionAction,
+      panel: journeyAttestationDraft.panel,
+      composerDocumentId: journeyAttestationDraft.composerDocumentId,
+      composerFactId: journeyAttestationDraft.composerFactId,
+      removedExisting: journeyAttestationDraft.removedExisting.map(item => ({ ...item })),
+      associations: journeyAttestationDraft.associations.map(item => ({
+        documentId: item.documentId, sourceValue: item.sourceValue, interpretation: item.interpretation
+      }))
     };
   },
   section(name) {
@@ -812,6 +825,22 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     });
     assert.notEqual(removed, -1, "l’information en échec est ouverte pour correction");
     await page.waitForTimeout(300);
+    const reopenedInformation = await page.evaluate(() => ({
+      kind: document.getElementById("collectedComposerKind")?.value || "",
+      documentId: document.getElementById("collectedComposerDocument")?.value || "",
+      freeLabel: document.querySelector('[data-collected-field="freeLabel"]')?.value || "",
+      literalValue: document.querySelector('[data-collected-field="literalValue"]')?.value || "",
+      pageId: document.querySelector('[data-collected-field="pageId"]')?.value || "",
+      transcriptionRevisionId: document.querySelector('[data-collected-field="transcriptionRevisionId"]')?.value || ""
+    }));
+    assert.deepEqual(reopenedInformation, {
+      kind: "free-text",
+      documentId: DOC_DECES,
+      freeLabel: "Témoignage de service",
+      literalValue: "Servi dans la garde",
+      pageId: "page-99",
+      transcriptionRevisionId: "transcription-rev-fantome"
+    }, "Modifier une information rouvre directement le formulaire prérempli, sans créer de seconde entrée");
     await page.evaluate(() => window.__conn.fillField("transcriptionRevisionId", ""));
     await page.evaluate(() => window.__conn.fillField("pageId", ""));
     await page.evaluate(() => window.__conn.addInformation());
@@ -907,11 +936,13 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true, "modale ouverte depuis le justificatif de naissance");
     await page.waitForSelector("#personAttestationDialog #collectionDocuments:not([hidden])", { timeout: 10000 });
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true, "document choisi dans le justificatif");
-    await page.locator("#journeyAssociationDocument").selectOption(DOC_MARIAGE);
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     await page.locator("#journeyAssociationRelation").selectOption("supports");
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
     await page.locator("#journeyDateYear").fill("1901");
-    await page.locator('#journeyInfoPanel [data-journey-association-add]').click();
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
     assert.equal((await page.evaluate(() => window.__conn.modal())).preparedJustifications, 1,
       "le justificatif reste dans le brouillon de la fiche Personne");
     await page.evaluate(() => window.__conn.save());
@@ -962,22 +993,24 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
         factOwnerId: expectedContext.ownerId
       }, `${label} : personne, sujet présélectionné et fait correspondent au contexte courant, sans fait résiduel`);
       assert.equal(subjectState.documentChips, 0, `${label} : aucun document ne fuit d’une collecte précédente`);
-       assert.equal(await page.locator("#journeyInfoPanel").isVisible(), true,
-         `${label} : justification présentée dans le parcours contextuel sur une page`);
-       assert.equal(await page.locator("#journeyAssociationSubjectSearch").count(), 0,
-         `${label} : la personne du contexte n’est pas à ressaisir`);
        assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), documentId), true,
          `${label} : document sélectionné`);
-       await page.locator("#journeyAssociationDocument").selectOption(documentId);
-       await page.locator("#journeyAssociationRelation").selectOption("supports");
+       await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+       assert.equal(await page.locator("#journeyInfoPanel").isVisible(), true,
+         `${label} : justification présentée dans l’étape Informations du parcours contextuel`);
+       assert.equal(await page.locator("#journeyAssociationSubjectSearch").count(), 0,
+         `${label} : la personne du contexte n’est pas à ressaisir`);
+        await page.locator("#journeyAssociationRelation").selectOption("supports");
        if (["profession", "résidence"].includes(label)) {
          await page.locator("#journeySourceValue").fill(`Information ${label} conservée`);
        } else {
          await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
          await page.locator("#journeyDateYear").fill("1912");
        }
-       const preparedBefore = (await page.evaluate(() => window.__conn.modal())).preparedJustifications;
-       await page.locator('#journeyInfoPanel [data-journey-association-add]').click();
+        const preparedBefore = (await page.evaluate(() => window.__conn.modal())).preparedJustifications;
+        await page.locator("#personAttestationDialog [data-collection-next]").click();
+        await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+        await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
        assert.equal((await page.evaluate(() => window.__conn.modal())).preparedJustifications, preparedBefore + 1,
          `${label} : un justificatif supplémentaire est ajouté au brouillon Personne`);
        await page.evaluate(() => window.__conn.save());
@@ -1034,6 +1067,157 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       documentId: DOC_MILITAIRE,
       expectedCount: 6
     });
+
+    /* V58-03 : la modale contextuelle doit préparer une association par
+       document sélectionné et afficher le formulaire du document suivant. */
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__conn.openEntryAttestation("residence", "conn-residence-1")), true);
+    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true);
+    await page.waitForTimeout(200);
+    assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_DECES), true);
+    await page.waitForFunction(() => window.__conn.modal().documentChips === 2);
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    const firstContextDocument = (await page.evaluate(() => window.__conn.contextualDraft())).composerDocumentId;
+    await page.locator("#journeySourceValue").fill(firstContextDocument === DOC_MARIAGE
+      ? "Valeur contextuelle de l’acte de mariage"
+      : "Valeur contextuelle de l’acte de décès");
+    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    const contextualAssociationCount = (await page.evaluate(() => window.__conn.modal())).preparedJustifications;
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.waitForFunction(count => window.__conn.modal().preparedJustifications === count + 1,
+      contextualAssociationCount);
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.waitForFunction(() =>
+      document.querySelector('#personAttestationDialog [data-collection-step="informations"]')?.getAttribute("aria-current") === "step");
+    const secondContextDocument = (await page.evaluate(() => window.__conn.contextualDraft())).composerDocumentId;
+    assert.notEqual(secondContextDocument, firstContextDocument, "le second formulaire porte le document restant");
+    const secondContextForm = await page.evaluate(() => ({
+      step: document.querySelector('#personAttestationDialog [data-collection-step="informations"]')?.getAttribute("aria-current"),
+      documentId: document.getElementById("journeyAssociationDocument")?.value || "",
+      sourceVisible: Boolean(document.getElementById("journeySourceValue")?.getClientRects().length),
+      list: document.getElementById("journeyAssociationList")?.innerText || "",
+      modal: window.__conn.modal()
+    }));
+    assert.equal(secondContextForm.documentId, DOC_DECES,
+      `le formulaire contextuel avance au second document : ${JSON.stringify(secondContextForm)}`);
+    assert.equal(secondContextForm.sourceVisible, true,
+      `le champ métier reste disponible pour la seconde association : ${JSON.stringify(secondContextForm)}`);
+    await page.locator("#journeySourceValue").fill(secondContextDocument === DOC_MARIAGE
+      ? "Valeur contextuelle de l’acte de mariage"
+      : "Valeur contextuelle de l’acte de décès");
+    await page.locator("#journeyAssociationRelation").selectOption("mentions");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.waitForFunction(() =>
+      document.querySelector('#personAttestationDialog [data-collection-step="summary"]')?.getAttribute("aria-current") === "step");
+    await page.locator(`[data-contextual-document-comment="${DOC_MARIAGE}"]`).fill("Commentaire propre à l’acte de mariage.");
+    await page.locator(`[data-contextual-document-comment="${DOC_DECES}"]`).fill("Commentaire propre à l’acte de décès.");
+    const stagedContextualMulti = await page.evaluate(() => ({
+      modal: window.__conn.modal(),
+      draft: window.__conn.contextualDraft(),
+      error: document.querySelector("#journeyInfoPanel [data-journey-error]")?.innerText || ""
+    }));
+    assert.equal(stagedContextualMulti.modal.preparedJustifications, contextualAssociationCount + 2,
+      `deux associations contextuelles distinctes sont prêtes, une par document : ${JSON.stringify(stagedContextualMulti)}`);
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+
+    const contextualMultiProofs = (await getDocs(collection(db, "genealogyProofs"))).docs
+      .map(snapshot => ({ id: snapshot.id, data: snapshot.data().data }))
+      .filter(proof => proof.data.personIds?.includes(PERSON_PRINCIPALE)
+        && ["Valeur contextuelle de l’acte de mariage", "Valeur contextuelle de l’acte de décès"]
+          .includes(proof.data.sourceValue?.value));
+    assert.equal(contextualMultiProofs.length, 2,
+      `deux preuves contextuelles persistées (${JSON.stringify(contextualMultiProofs)})`);
+    const contextualProofByDocument = new Map(contextualMultiProofs.map(proof => [proof.data.documentId, proof]));
+    assert.equal(contextualProofByDocument.get(DOC_MARIAGE)?.data.interpretation,
+      "Commentaire propre à l’acte de mariage.");
+    assert.equal(contextualProofByDocument.get(DOC_DECES)?.data.interpretation,
+      "Commentaire propre à l’acte de décès.");
+    assert.equal(contextualProofByDocument.get(firstContextDocument)?.data.relation, "supports");
+    assert.equal(contextualProofByDocument.get(secondContextDocument)?.data.relation, "mentions");
+
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true,
+      "les justificatifs contextuels sont rechargés depuis Firestore");
+    const contextualProofsAfterReload = (await getDocs(collection(db, "genealogyProofs"))).docs
+      .map(snapshot => snapshot.data().data)
+      .filter(proof => ["Valeur contextuelle de l’acte de mariage", "Valeur contextuelle de l’acte de décès"]
+        .includes(proof.sourceValue?.value));
+    assert.equal(contextualProofsAfterReload.length, 2, "les deux justificatifs sont toujours présents après rechargement");
+    assert.deepEqual(
+      Object.fromEntries(contextualProofsAfterReload.map(proof => [proof.documentId, [proof.sourceValue.value, proof.interpretation]])),
+      {
+        [DOC_MARIAGE]: ["Valeur contextuelle de l’acte de mariage", "Commentaire propre à l’acte de mariage."],
+        [DOC_DECES]: ["Valeur contextuelle de l’acte de décès", "Commentaire propre à l’acte de décès."]
+      },
+      "valeur, commentaire et provenance propres à chaque document sont relus après rechargement"
+    );
+
+    /* V58-07 : retirer depuis la sélection contextuelle archive l’association,
+       sans effacer le Document, l’information documentaire ni le fait officiel. */
+    const proofToRetire = contextualProofByDocument.get(DOC_MARIAGE);
+    assert.ok(proofToRetire, "preuve contextuelle destinée au retrait retrouvée");
+    const documentBeforeRetirement = await getDoc(doc(db, "documents", DOC_MARIAGE));
+    const personBeforeRetirement = await getDoc(doc(db, "people", PERSON_PRINCIPALE));
+    const legacyFactBeforeRetirement = personBeforeRetirement.data().residences
+      .find(entry => entry.id === "conn-residence-1");
+    assert.equal(documentBeforeRetirement.exists(), true, "document source présent avant retrait");
+    assert.ok(legacyFactBeforeRetirement, "fait officiel historique présent avant retrait");
+    const assertionsBeforeRetirement = (await getDocs(collection(db, "genealogyAssertions"))).docs
+      .map(snapshot => ({ id: snapshot.id, data: snapshot.data() }))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    assert.ok(assertionsBeforeRetirement.length > 0, "informations documentaires persistées avant retrait");
+
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true, "données Personne relues après rechargement");
+    assert.equal(await page.evaluate(id => window.__conn.openDocument(id), DOC_MARIAGE), true,
+      "le retrait est effectué depuis l’entrée Document");
+    assert.equal(await page.evaluate(() => window.__conn.waitForDocumentPage()), true);
+    await page.locator("#viewerDocumentDetails [data-collect-from-document]").click();
+    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('[data-collected-action="justify"]').click();
+    const proofRow = page.locator("#journeyAssociationList [data-journey-association]", {
+      hasText: "Valeur contextuelle de l’acte de mariage"
+    });
+    assert.equal(await proofRow.count(), 1, "le justificatif à retirer est présent dans la collecte du Document");
+    await proofRow.locator("[data-journey-association-remove]").click();
+    assert.equal(await proofRow.count(), 0, "l’association est retirée du brouillon de collecte");
+    assert.equal((await getDoc(doc(db, "genealogyProofs", proofToRetire.id))).data().data.technicalStatus, "active",
+      "la Preuve officielle reste active avant Enregistrer");
+    await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+
+    const proofAfterRetirement = await getDoc(doc(db, "genealogyProofs", proofToRetire.id));
+    assert.equal(proofAfterRetirement.exists(), true, "le retrait conserve le document-tête versionné de la Preuve");
+    assert.equal(proofAfterRetirement.data().data.technicalStatus, "historical",
+      "le retrait persiste comme passage à l’état historique, sans suppression physique");
+    assert.equal(proofAfterRetirement.data().data.statusHistory.at(-1)?.reason,
+      "Association retirée depuis la modale Attestation", "la justification du retrait reste dans l’historique");
+    assert.deepEqual((await getDoc(doc(db, "documents", DOC_MARIAGE))).data(),
+      documentBeforeRetirement.data(), "le Document source et ses métadonnées restent inchangés");
+    const personAfterRetirement = await getDoc(doc(db, "people", PERSON_PRINCIPALE));
+    assert.deepEqual(personAfterRetirement.data().residences
+      .find(entry => entry.id === "conn-residence-1"), legacyFactBeforeRetirement,
+    "le fait officiel hérité reste inchangé");
+    const assertionsAfterRetirement = (await getDocs(collection(db, "genealogyAssertions"))).docs
+      .map(snapshot => ({ id: snapshot.id, data: snapshot.data() }))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    assert.deepEqual(assertionsAfterRetirement, assertionsBeforeRetirement,
+      "aucune information documentaire/assertion n’est supprimée ou modifiée par le retrait du justificatif");
 
     const unchangedPerson = (await getDocs(collection(db, "people"))).docs
       .find(snapshot => snapshot.id === PERSON_PRINCIPALE)?.data();
@@ -1138,7 +1322,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true);
-    await page.waitForSelector("#personAttestationDialog[open] #journeyInfoPanel");
+    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true);
     assert.equal(await page.locator("#journeyDocumentSelection [data-journey-document-remove]").count(), 1,
       "le document est préparé dans le dialogue contextuel avant annulation");
@@ -1152,6 +1336,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       "Annuler abandonne la preuve préparée sans compensation");
     assert.deepEqual((await getDoc(doc(db, "people", PERSON_PRINCIPALE))).data().birthAttestations, [],
       "Annuler préserve les attestations legacy de la personne");
+
     assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur de permission inattendue");
 
   } finally {
@@ -1233,8 +1418,9 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
       toast: document.getElementById("toastMessage")?.textContent,
       hasInfoPanel: Boolean(document.querySelector("#personAttestationDialog #journeyInfoPanel"))
     }));
-    assert.ok(contextualOpenState.open && /Date de naissance/.test(contextualOpenState.body || ""),
-      `le contexte naissance reste identifié : ${JSON.stringify(contextualOpenState)}`);
+    const birthContext = await page.evaluate(() => window.__conn.modal().context);
+    assert.ok(contextualOpenState.open && birthContext?.entryKind === "birth",
+      `le contexte naissance reste identifié : ${JSON.stringify({ contextualOpenState, birthContext })}`);
     assert.equal(contextualOpenState.hasInfoPanel, false,
       "un membre sans droit de justification ne reçoit pas le composeur réservé");
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true);

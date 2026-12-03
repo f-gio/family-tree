@@ -161,7 +161,18 @@ test("REC-29 : la consultation Personne tolère les données généalogiques imm
     await page.locator("#firstName").fill("Carlo brouillon parent");
     await page.evaluate(() => window.__rec29.openExistingAttestation());
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    await page.locator("#personAttestationDialog #journeyAttComment").fill("Modification à annuler", { force: true });
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
+      "le point d’entrée Modifier ouvre la modale contextuelle plutôt que l’ancien formulaire Ajouter une preuve");
+    assert.match(await page.locator("#contextualJustificationTitle").locator("..").innerText(), /Carlo Bartolomeo Giovannoni[\s\S]*Naissance/i,
+      "la personne et le fait Naissance de l’attestation existante sont préremplis");
+    assert.equal(await page.locator('#journeyDocumentSelection [data-journey-document-remove="rec29-document"]').count(), 1,
+      "le document historique de l’attestation est prérempli dans l’étape Documents");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    assert.equal(await page.locator("#journeyAssociationFact option:checked").count(), 0,
+      "le fait historique est porté par le contexte, sans second sélecteur redondant");
+    assert.match(await page.locator("#contextualJustificationTitle").locator("..").innerText(), /Carlo Bartolomeo Giovannoni[\s\S]*Naissance/i,
+      "le contexte du fait reste visible dans l’étape Informations");
+    await page.locator("#personAttestationDialog #journeyAssociationInterpretation").fill("Modification à annuler", { force: true });
     await page.locator("#closePersonAttestationDialogBtn").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     const afterCancel = await page.evaluate(() => window.__rec29.parentAfterCancel());
