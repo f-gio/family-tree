@@ -111,6 +111,12 @@ window.__finalAttestationUX = {
       proofIds: genealogyRecords.genealogyProofs.map(item => item.id || item.data?.id || item.record?.id).sort()
     };
   },
+  editContext() {
+    return {
+      subject: journeyAttestationDraft.composerSubject,
+      proofId: journeyAttestationDraft.editingAssociationSnapshot?.proofId || ""
+    };
+  },
   finishEdit() { finishPersonPageInlineEdit({ refresh: false }); }
 };
 window.__authNullAt = 0;
@@ -282,10 +288,19 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       assert.equal(editCardMetrics.noHorizontalOverlap, true, `${width}px texte et crayon sans chevauchement horizontal : ${JSON.stringify(editCardMetrics)}`);
       assert.ok(editCardMetrics.gapInfoDoc >= 6 && editCardMetrics.gapInfoDoc <= 10 && editCardMetrics.gapDocQual >= 6 && editCardMetrics.gapDocQual <= 10, `${width}px espacements réguliers en modification (${editCardMetrics.gapInfoDoc}/${editCardMetrics.gapDocQual}px)`);
       await editableCard.click();
-      await page.waitForFunction(() => document.getElementById("genealogyContributionDialog").open);
-      await page.locator('#genealogyContributionDialog [data-close="genealogyContributionDialog"]').click().catch(() => {});
-      if (await page.locator("#genealogyContributionDialog").evaluate(dialog => dialog.open)) await page.keyboard.press("Escape");
-      await page.waitForFunction(() => !document.getElementById("genealogyContributionDialog").open);
+      await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+      assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
+         `${width}px le vrai crayon de Recherches ouvre directement la modale commune de modification`);
+      assert.equal(await page.locator("#genealogyContributionDialog").evaluate(dialog => dialog.open), false,
+         `${width}px l’ancien formulaire officiel n’est pas utilisé dans Recherches`);
+      assert.equal((await page.evaluate(() => window.__finalAttestationUX.editContext())).subject, "person:ux-person",
+         `${width}px le sujet du justificatif existant est conservé`);
+      assert.equal((await page.evaluate(() => window.__finalAttestationUX.editContext())).proofId, "ux-proof-0",
+         `${width}px la révision cible le justificatif existant`);
+      assert.equal((await page.locator("#contextualDocumentLabel").innerText()).includes("Registre paroissial ancien"), true,
+         `${width}px le document d’origine est conservé`);
+      await page.locator("[data-journey-attestation-cancel]").click();
+      await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
       // CTA d'ajout harmonisés en modification mobile
       const ctas = await page.evaluate(() => {
         const rect = el => { const b = el.getBoundingClientRect(); return { w: Math.round(b.width), h: Math.round(b.height), x: Math.round(b.x) }; };
@@ -712,7 +727,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
           await page.evaluate(() => window.__finalAttestationUX.setSourceDate({ type: "exact", value: "1931-07-28" }));
           assert.equal(await directDateForm.locator("#journeyDateValue").evaluate(input => input.closest(".person-native-date-control").querySelector(".person-native-date-visual").textContent), "28/07/1931", "réouverture/rendu du panneau restaure l’affichage numérique et l’ISO");
         }
-        assert.equal(formMetrics.resultsClosed.display, "grid", `${width}px l’autocomplétion conserve son conteneur de disposition commun`);
+        assert.equal(formMetrics.resultsClosed.display, "none", `${width}px les suggestions sont masquées après sélection`);
         assert.equal(formMetrics.resultsClosed.height, 0, `${width}px autocomplétion fermée sans résidu visuel`);
         assert.equal(formMetrics.resultsClosed.border, "0px", `${width}px aucune bordure résiduelle quand les suggestions sont fermées`);
         /* Relation : champ de la deuxième personne sur la même marge. */

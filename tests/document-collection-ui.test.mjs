@@ -534,10 +534,11 @@ window.__collectionUiTest = {
   pickPerson(query) {
     const input = document.querySelector("[data-collected-subject-search]");
     if (!input) return false;
+    input.focus();
     input.value = query;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector("[data-collected-subject-pick]")?.click();
-    return Boolean(document.querySelector("[data-collected-subject-pick].is-selected"));
+    return Boolean(collectedComposer?.subjects?.some(subject => subject.personId && person(subject.personId)));
   },
   addItem({ label, value, normalized }) {
     const setField = (name, val) => {
@@ -1075,9 +1076,10 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
          .find(item => item.action === "justify")?.shortLabel, "Justifier");
        await page.setViewportSize({ width: 1280, height: 900 });
        await page.evaluate(() => window.__collectionUiTest.settle());
-       await page.evaluate(() => window.__collectionUiTest.startRecording());
-       await page.evaluate(() => window.__collectionUiTest.addSuggestionPeople());
-       assert.equal(await page.locator("[data-collected-subject-pick]").count(), 5,
+        await page.evaluate(() => window.__collectionUiTest.startRecording());
+        await page.evaluate(() => window.__collectionUiTest.addSuggestionPeople());
+        await page.locator("[data-collected-subject-search]").focus();
+        assert.equal(await page.locator("[data-collected-subject-pick]").count(), 5,
          "les suggestions de personnes sont plafonnées à cinq malgré dix personnes disponibles");
        await captureCollectionPage(page, "action-relever-1280.png");
        await captureCollectionAt(page, 320, 568, "M04-relever-320x568.png");
@@ -1144,7 +1146,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           "le sujet sélectionné reste dans le brouillon pendant que Relever est affiché");
         await page.evaluate(() => window.__collectionUiTest.startJustifying());
         assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Carlo",
-          "la saisie de recherche de la justification survit au changement d’action");
+          "la recherche en cours de la justification survit au changement d’action");
         const restoredJustification = await page.evaluate(() => window.__collectionUiTest.justificationContext());
         assert.equal(restoredJustification.selectedSubjectLabel, "Carlo Rossi",
           "la personne concernée reste sélectionnée après le retour à Justifier");
@@ -1163,6 +1165,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.evaluate(() => window.__collectionUiTest.startRecording());
       await page.evaluate(() => window.__collectionUiTest.pickFreeKind());
       await page.evaluate(() => window.__collectionUiTest.settle());
+      await page.locator("[data-collected-subject-search]").focus();
       assert.equal(await page.evaluate(() => window.__collectionUiTest.pickPerson("Carlo")), true,
         "la recherche de personnes sélectionne une personne de l’arbre");
       assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.modal().selectedSubjects), ["Carlo Rossi"],
@@ -1178,9 +1181,9 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.ok(recordingPeople.some(row => row.label === "Maria Bianchi" && !row.selected && row.icon === "#icon-plus"),
         `Relever propose un + pour la personne non sélectionnée : ${JSON.stringify(recordingPeople)}`);
       await captureCollectionAt(page, 1440, 1000, "R02-relever-selecteur-personnes-1440x1000.png",
-        "[data-collected-subject-results] [data-collected-subject-pick].is-selected");
+        "[data-collected-subject-selected] [data-collected-subject-pick].is-selected");
       await captureCollectionAt(page, 375, 812, "R02-relever-mobile-375x812.png",
-        "[data-collected-subject-results] [data-collected-subject-pick].is-selected");
+        "[data-collected-subject-selected] [data-collected-subject-pick].is-selected");
       await page.locator("[data-collected-field='freeLabel']").fill("Forme du visage");
       await page.locator("[data-collected-field='literalValue']").fill("Ovale");
       await captureCollectionPage(page, "cta-ajouter-information-1280.png");

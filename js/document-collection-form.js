@@ -248,8 +248,9 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
        <legend>${escapeHtml(subjectPrompt)} <span class="card-meta">(facultatif)</span></legend>
        <div class="collected-subject-actions">
         <label class="sr-only" for="collectedSubjectSearch">Rechercher une personne</label>
-       <input class="field" id="collectedSubjectSearch" type="search" data-collected-subject-search placeholder="Rechercher une personne..." autocomplete="off" value="${escapeHtml(composer.subjectQuery || "")}">
-         <div class="attestation-association-list" data-collected-subject-results></div>
+        <input class="field" id="collectedSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="collectedSubjectResults" aria-expanded="${composer.subjectSearchOpen === true}" data-collected-subject-search placeholder="Recherchez une personne dans l'arbre" autocomplete="off" value="${escapeHtml(composer.subjectQuery || "")}">
+          <div class="attestation-association-list" data-collected-subject-selected aria-label="Personnes sélectionnées"></div>
+          <div class="attestation-association-list" id="collectedSubjectResults" role="listbox" data-collected-subject-results></div>
         <button class="btn small tertiary" type="button" data-collected-subject-add-unknown>Mentionner une personne absente de l’arbre</button>
         ${composer.unknownOpen ? `<label>Nom ou description figurant dans le document<input class="field" data-collected-field="unknownLabel" value="${escapeHtml(composer.unknownLabel || "")}" maxlength="500"></label><button class="btn small" type="button" data-collected-unknown-confirm>Conserver cette mention</button>` : ""}
       </div>

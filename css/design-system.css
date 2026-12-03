@@ -8689,8 +8689,8 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .person-attestation-dialog .attestation-table th:last-child,
 .person-attestation-dialog .attestation-table td[data-col="action"] { width: 6.5rem; text-align: right; vertical-align: middle; }
 .person-attestation-dialog .attestation-qualification-field { max-width: 32rem; }
-.person-attestation-dialog .attestation-search-results { position: absolute; z-index: 30; top: calc(100% + var(--space-1)); left: 0; right: 0; max-height: min(18rem, 42vh); overflow-y: auto; padding: var(--space-1); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-medium); }
-.person-attestation-dialog .attestation-search-results:empty { display: none; height: 0; min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none; }
+.person-attestation-dialog .attestation-search-results { position: absolute; z-index: 30; top: calc(100% + var(--space-1)); left: 0; right: 0; max-height: min(22rem, 48vh); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-1); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface-raised); box-shadow: var(--shadow-medium); }
+.person-attestation-dialog .attestation-search-results:empty { display: grid; height: 0; min-height: 0; margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none; }
 .person-attestation-dialog [data-attestation-field="subject"],
 .person-attestation-dialog .attestation-context-field:has([data-journey-second-search]) { position: relative; }
 .person-attestation-dialog .attestation-field-body { position: relative; }
@@ -8700,7 +8700,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .genealogy-proof-guided-fields .proof-source-temporal-fields .genealogy-date { min-width: 0; }
 @media (max-width: 760px) {
   .person-attestation-dialog .attestation-qualification-field { max-width: none; }
-  .person-attestation-dialog .attestation-search-results { max-height: min(14rem, 32vh); }
+  .person-attestation-dialog .attestation-search-results { max-height: min(14rem, 32vh, calc(100dvh - 12rem)); }
 }
 
 .restore-confirm-row {
@@ -8734,13 +8734,36 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .collected-composer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
 .collected-field--kind, .collected-field--label { grid-column: span 1; }
 .collected-field--value, .collected-field--document { grid-column: 1 / -1; }
+.collected-field--kind,
+.collected-field--value { display: grid; align-content: start; gap: var(--space-2); }
 .collected-subjects { margin: var(--space-3) 0; padding: var(--space-3); border: var(--border-default); border-radius: var(--radius-md); }
 .collected-subject-list { display: grid; gap: var(--space-2); }
 .collected-subject-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .collected-subject-row .field { flex: 1 1 10rem; min-height: var(--control-touch); }
 .collected-subject-remove { min-width: 2.75rem; min-height: 2.75rem; }
-.collected-subject-actions { display: grid; gap: var(--space-2); margin-top: var(--space-2); }
+.collected-subject-actions { position: relative; display: grid; gap: var(--space-2); margin-top: var(--space-2); }
 .collected-subject-results { border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-2); background: var(--color-surface); }
+#personAttestationDialog .collection-person-picker [role="listbox"]:empty { display: none; }
+#personAttestationDialog .collected-subject-actions [role="listbox"] {
+  position: absolute;
+  z-index: 30;
+  top: calc(var(--control-touch) + var(--space-1));
+  left: 0;
+  right: 0;
+  max-height: min(22rem, 48vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  border: var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-medium);
+}
+@media (max-width: 760px) {
+  #personAttestationDialog .collected-subject-actions [role="listbox"] {
+    max-height: min(14rem, 32vh, calc(100dvh - 12rem));
+  }
+}
 .collected-date-editor { display: flex; gap: var(--space-2); }
 .collected-date-editor .field:first-child { flex: 0 0 auto; width: 9rem; }
 .collected-precisions { margin: var(--space-3) 0; border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-3); }

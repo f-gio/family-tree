@@ -12,6 +12,7 @@ window.__mission001 = {
   collectionWrites: [],
   proofWrites: [],
   assertionWrites: [],
+  proofRevisionWrites: [],
   documentWrites: [],
   documentChunkWrites: [],
   registerCollection(state) {
@@ -21,6 +22,15 @@ window.__mission001 = {
     return { state: saved, applied: saved.items.filter(item => item.selected).map(() => ({ status: "registered" })) };
   },
   reviseOfficial(payload) {
+    if (payload.type === "proof" && payload.reason === "Valeur documentaire modifiée depuis la modale Attestation") {
+      this.proofRevisionWrites.push(structuredClone(payload));
+      const proof = genealogyRecords.genealogyProofs.find(item => item.id === payload.id);
+      if (proof && payload.data) {
+        proof.data = { ...proof.data, ...structuredClone(payload.data) };
+        proof.revisionId = payload.revisionId;
+      }
+      return { ok: true };
+    }
     this.proofWrites.push(structuredClone(payload));
     const current = genealogyRecords.genealogyProofs.find(item => item.id === payload.id);
     if (current && payload.data) current.data = { ...current.data, ...payload.data };
@@ -113,6 +123,7 @@ window.__mission001 = {
       editor: journeyEditor && { personDraftMode: journeyEditor.personDraftMode, documentMode: journeyEditor.documentMode }
       ,step: journeyAttestationDraft.step
       ,stepDocIds: [...journeyAttestationDraft.documentIds]
+      ,subject: journeyAttestationDraft.composerSubject
     };
   },
   documentCount() { return documents.length; }
@@ -184,7 +195,12 @@ async function addInformation(page, id, label, value) {
   await selectDocument(page, id, label);
   await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
   await page.locator('[data-collected-action="record"]').click();
-  assert.equal(await page.locator('[data-collected-subject-pick="mission-person"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator('[data-collected-subject-pick="mission-person"]').count(), 0,
+    "aucune suggestion n’est affichée avant interaction");
+  await page.locator("[data-collected-subject-search]").focus();
+  assert.equal(await page.locator('[data-collected-subject-pick="mission-person"]').count(), 1,
+    "les suggestions s’ouvrent au focus");
+  await page.locator('[data-collected-subject-pick="mission-person"]').click();
   await page.locator("[data-collected-kind-select]").selectOption("free-text");
   await page.locator("[data-collected-field='freeLabel']").fill(label);
   await page.locator("[data-collected-field='literalValue']").fill(value);
@@ -283,6 +299,23 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.locator('[data-journey-attestation-cancel]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     await page.setViewportSize({ width: 1280, height: 900 });
+    await page.locator('[data-edit-genealogy-proof="mission-proof-a"]').click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
+      "R03 : le véritable crayon Recherches ouvre directement la modale commune de modification");
+    assert.equal(await page.locator("#genealogyContributionDialog").evaluate(dialog => dialog.open), false,
+      "R03 : le formulaire officiel historique n’est pas ouvert depuis le crayon Personne");
+    assert.equal((await page.evaluate(() => window.__mission001.context())).subject, "person:mission-person",
+      "R03 : la personne existante est présélectionnée");
+    assert.match(await page.locator("#contextualDocumentLabel").innerText(), /Acte de naissance synthétique/,
+      "R03 : le document existant est prérempli");
+    await page.locator("[data-journey-association-interpretation]").fill("Précision révisée conservée");
+    assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
+      "R03 : modifier le justificatif ne crée pas immédiatement une révision officielle");
+    await page.locator("[data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
+      "R03 : annuler la modale abandonne la révision sans écriture");
     const assertionEdit = page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]');
     await assertionEdit.click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
@@ -571,9 +604,10 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => window.__mission001.collectionWrites.length > 0);
     assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 1, "T11 : collecte persistée une seule fois");
-    assert.equal(await page.evaluate(() => window.__mission001.proofWrites.length), 1,
+    assert.equal(await page.evaluate(() => window.__mission001.proofWrites.length + window.__mission001.proofRevisionWrites.length), 1,
       `T11 : relation mise à jour après validation de la fiche, état=${JSON.stringify(await page.evaluate(() => window.__mission001.context()))}`);
-    assert.equal(await page.evaluate(() => window.__mission001.proofWrites[0].data.interpretation.includes("Commentaire final synthétique")), true,
+    assert.equal(await page.evaluate(() => [...window.__mission001.proofWrites, ...window.__mission001.proofRevisionWrites]
+      .some(operation => operation.data.interpretation.includes("Commentaire final synthétique"))), true,
       "T11 : commentaire et relation sont persistés ensemble");
     assert.equal(await page.evaluate(() => window.__mission001.collectionWrites[0].documentId), "mission-doc-a",
       "T07 : le document d’origine est relié à la collecte enregistrée");

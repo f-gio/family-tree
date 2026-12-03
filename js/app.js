@@ -3513,6 +3513,37 @@ function openAssertionRevisionInCollection({ button, head, headData, data, stage
   personDraftCollectionSessionBaseline.initialSignature = personDraftCollectionModalSignature();
 }
 
+function openPersonProofRevisionInCollection(button, proofId) {
+  const proof = genealogyRecords.genealogyProofs.find(item => item.id === proofId);
+  const data = proof && genealogyRecordData(proof);
+  const personId = personPageEditSession?.personId;
+  if (!proof || !data || !personId || !personPageInlineEditing) return;
+  if (!data.documentId || !documents.some(item => item.id === data.documentId)) {
+    return toast("Le document de ce justificatif n’est plus disponible.", "error");
+  }
+  const match = journeyExistingAssociations([data.documentId]).find(item => item.proofId === proofId);
+  if (!match) return toast("Le formulaire de modification de ce justificatif est indisponible.", "error");
+  openDocumentCollectionDialog(data.documentId, {
+    personId, purpose: "proof", personDraft: true
+  });
+  journeyEditor.mode = "edit";
+  journeyEditor.entryId = data.documentId;
+  journeyEditor.contextualMode = true;
+  journeyEditor.contextualSubjectKey = journeySubjectKey(match.subjectKind, match.subjectId);
+  journeyEditor.contextualFactId = match.factId;
+  journeyAttestationDialogReturnFocus = button;
+  journeyAttestationDraft.step = "informations";
+  journeyAttestationDraft.collectionAction = "justify";
+  journeyAttestationDraft.panel = "info";
+  journeyAttestationDraft.associations = journeyExistingAssociations([data.documentId]);
+  editJourneyAssociation(match.key);
+  $("personAttestationDialogTitle").textContent = "Modifier un justificatif";
+  refreshCollectionNavigation();
+  if (personDraftCollectionSessionBaseline) {
+    personDraftCollectionSessionBaseline.initialSignature = personDraftCollectionModalSignature();
+  }
+}
+
 document.addEventListener("click", event => {
   const button = event.target.closest("[data-assertion-edit]");
   if (!button || !isAdminUser()) return;
@@ -4098,15 +4129,9 @@ function defaultCollectedComposer() {
     interpretation: "",
     suggestedSubjectId: context.personId || "",
     suggestedSubjectLabel: context.personId ? journeyPersonLabel(person(context.personId)) : "",
-    subjects: context.personId ? [{
-      personId: context.personId,
-      personLabel: journeyPersonLabel(person(context.personId)),
-      role: "subject",
-      identification: "identified",
-      label: "",
-      identificationUncertainty: "certain"
-    }] : [],
+    subjects: [],
     subjectQuery: "",
+    subjectSearchOpen: false,
     dates: {},
     pageId: "",
     passageId: "",
@@ -4479,6 +4504,7 @@ async function persistCollectedInformations(onlyDocumentIds = null) {
    navigable, aucune création implicite de fiche. */
 function renderCollectedSubjectResults() {
   const host = document.querySelector("[data-collected-subject-results]");
+  const selectedHost = document.querySelector("[data-collected-subject-selected]");
   if (!host || !collectedComposer) return;
   const query = (collectedComposer.subjectQuery || "").trim();
   const needle = journeyNormalizeText(query);
@@ -4498,7 +4524,7 @@ function renderCollectedSubjectResults() {
   const selected = (collectedComposer.subjects || []).filter(subject => subject.personId).map(subject => person(subject.personId)).filter(Boolean);
   for (const record of selected) if (!matches.some(value => value.id === record.id)) matches.unshift(record);
   const limited = matches.slice(0, Math.max(JOURNEY_SUBJECT_RESULT_LIMIT, selected.length));
-  const peopleRows = limited.map(record => {
+  const peopleRows = limited.filter(record => !selected.some(value => value.id === record.id)).map(record => {
     const isSelected = selected.some(value => value.id === record.id);
     const meta = journeyPersonMeta(record);
     return journeyPersonPickRowMarkup({
@@ -4509,7 +4535,15 @@ function renderCollectedSubjectResults() {
   const unknownRows = (collectedComposer.subjects || []).filter(subject => !subject.personId).map((subject, index) =>
     `<div class="attestation-pick-row is-selected"><span class="attestation-pick-check" aria-hidden="true">${icon("check")}</span><span class="attestation-association-copy"><strong>${esc(subject.label)}</strong><small>Hors arbre</small></span><button class="btn icon-btn" type="button" data-collected-unknown-remove="${index}" aria-label="Retirer ${esc(subject.label)}" title="Retirer">${icon("close")}</button></div>`
   ).join("");
-  host.innerHTML = `${peopleRows || (query ? `<p class="card-meta">Aucune personne connue ne correspond.</p>` : "")}${unknownRows}`;
+  const selectedRows = limited.filter(record => selected.some(value => value.id === record.id)).map(record =>
+    journeyPersonPickRowMarkup({
+      key: record.id, label: journeyPersonLabel(record), selected: true,
+      detail: journeyPersonMeta(record), attribute: "data-collected-subject-pick"
+    })).join("");
+  if (selectedHost) selectedHost.innerHTML = `${selectedRows}${unknownRows}`;
+  host.innerHTML = collectedComposer.subjectSearchOpen
+    ? `${peopleRows || (query ? `<p class="card-meta">Aucune personne connue ne correspond.</p>` : "")}`
+    : "";
 }
 
 function setCollectedRelationOptions(documentId, itemId, { relation, scope } = {}) {
@@ -5121,7 +5155,7 @@ function journeyInfoPanelMarkup(item) {
         <div class="attestation-field-body collection-person-picker">
           <label class="attestation-field-label" for="journeyAssociationSubjectSearch">Qui est concerné ?</label>
           <p class="attestation-section-desc">Recherchez une personne dans l'arbre.</p>
-          <input class="field" id="journeyAssociationSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="journeySubjectResults" aria-expanded="${draft.subjectSearchOpen}" data-journey-subject-search placeholder="Rechercher une personne…" value="${esc(draft.subjectSearchOpen ? draft.subjectQuery : journeySubjectLabel(draft.composerSubject))}" autocomplete="off">
+          <input class="field" id="journeyAssociationSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="journeySubjectResults" aria-expanded="${draft.subjectSearchOpen}" data-journey-subject-search placeholder="Recherchez une personne dans l'arbre" value="${esc(draft.subjectSearchOpen ? draft.subjectQuery : draft.composerSubject ? journeySubjectLabel(draft.composerSubject) : "")}" autocomplete="off">
           <div class="attestation-association-list attestation-search-results" id="journeySubjectResults" role="listbox">${journeySubjectResultsMarkup(item)}</div>
         </div>
       </div>`}
@@ -7417,6 +7451,8 @@ function handlePersonPageContentClick(event) {
         identification: "identified", label: "", identificationUncertainty: "certain"
       }];
     }
+    collectedComposer.subjectSearchOpen = false;
+    collectedComposer.subjectQuery = "";
     return renderCollectedSection({ rebuildComposer: true });
   }
   const documentsMore = event.target.closest("[data-journey-documents-more]");
@@ -7653,6 +7689,7 @@ $("personAttestationDialog").addEventListener("input", event => {
   const collectedSearch = event.target.closest("[data-collected-subject-search]");
   if (collectedSearch) {
     if (!collectedComposer) collectedComposer = defaultCollectedComposer();
+    collectedComposer.subjectSearchOpen = true;
     collectedComposer.subjectQuery = collectedSearch.value;
     renderCollectedSubjectResults();
     refreshCollectionNavigation();
@@ -7696,6 +7733,13 @@ $("personAttestationDialog").addEventListener("input", event => {
   if (sourceValueInput || sourcePlaceInput) refreshCollectionNavigation();
 });
 $("personAttestationDialog").addEventListener("focusin", event => {
+  const collectedSearch = event.target.closest("[data-collected-subject-search]");
+  if (collectedSearch && collectedComposer && !collectedComposer.subjectSearchOpen) {
+    collectedComposer.subjectSearchOpen = true;
+    collectedComposer.subjectQuery = "";
+    collectedSearch.value = "";
+    renderCollectedSubjectResults();
+  }
   const subjectSearch = event.target.closest("[data-journey-subject-search]");
   if (!subjectSearch || journeyAttestationDraft.subjectSearchOpen) return;
   journeyAttestationDraft.subjectSearchOpen = true;
@@ -21947,7 +21991,9 @@ document.addEventListener("click", event => {
       ? editEvidenceCard.dataset.editGenealogyConclusion
       : editEvidenceCard.dataset.editGenealogyProof;
     const evidenceItem = genealogyWorkspaceItems().find(value => value.kind === evidenceKind && value.record.id === evidenceId);
-    if (evidenceItem) openGenealogyContribution({ official: true, reviseItem: evidenceItem });
+    if (evidenceKind === "proof" && personPageInlineEditing && personPageEditSession) {
+      openPersonProofRevisionInCollection(editEvidenceCard, evidenceId);
+    } else if (evidenceItem) openGenealogyContribution({ official: true, reviseItem: evidenceItem });
     return;
   }
   const viewProofCard = event.target.closest("[data-view-proof]");
