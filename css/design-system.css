@@ -2040,7 +2040,10 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
 }
 .person-attestation-dialog [data-journey-attestation-panel-open]:disabled { opacity: 0.55; cursor: not-allowed; }
 .person-attestation-dialog .attestation-panel-reason { margin: 0; color: var(--color-text-muted); font-size: var(--text-xs); }
-.person-attestation-dialog .attestation-panel .attestation-association-list { max-height: 13rem; overflow-y: auto; }
+.person-attestation-dialog .attestation-panel .attestation-association-list { max-height: 22rem; overflow-y: auto; }
+@media (max-width: 760px) {
+  .person-attestation-dialog .attestation-panel .attestation-association-list { max-height: min(18rem, 42vh); }
+}
 .person-attestation-dialog .attestation-reference-date { margin: 0; }
 .person-attestation-dialog .attestation-context-field {
   display: grid;
@@ -2129,7 +2132,7 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
     width: min(1400px, 90vw);
     height: fit-content;
     min-height: 0;
-    max-height: min(90dvh, var(--modal-max-height));
+    max-height: min(97dvh, var(--modal-max-height));
     background: var(--color-surface);
     border: var(--border-subtle);
     border-radius: var(--radius-xl);

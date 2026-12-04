@@ -960,6 +960,15 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     });
     assert.ok(longDocumentRow.width > 0 && longDocumentRow.height >= 44 && longDocumentRow.overflow <= 0,
       `le titre long et ses métadonnées restent dans la ligne documentaire : ${JSON.stringify(longDocumentRow)}`);
+    await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').click();
+    assert.equal(await page.locator("#journeyLibraryResults [data-journey-document-pick]").count(), 0,
+      "D33 : sélectionner un résultat ferme immédiatement la liste");
+    assert.equal(await page.locator("#journeyDocumentSearch").inputValue(), "Registre municipal",
+      "D35 : le texte de recherche reste intact après sélection");
+    await page.locator("#journeyDocumentSearch").fill("Registre");
+    assert.ok(await page.locator("#journeyLibraryResults [data-journey-document-pick]").count() > 0,
+      "D35 : une nouvelle recherche rouvre les résultats sans perdre le document sélectionné");
+    await page.locator("#journeyDocumentSelection [data-journey-document-remove='collect-doc-long-fixture']").click();
 
     await t.test("la modale commune s’ouvre depuis le document avec suggestions repliées et type libre", async () => {
       const result = await page.evaluate(() => window.__collectionUiTest.modal());

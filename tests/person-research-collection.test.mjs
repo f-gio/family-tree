@@ -74,8 +74,8 @@ window.__mission001 = {
         subjects: [{ personId: "mission-person", role: "subject", identification: "identified", label: "", identificationUncertainty: "certain" }],
         subjectPersonIds: ["mission-person"],
         references: [
-          { documentId: "mission-doc-a", pageId: "12", passageId: null, photographId: null, zone: null,
-            transcriptionRevisionId: null, citation: "Cote synthétique", referenceUncertainty: "certain" },
+          { documentId: "mission-doc-a", pageId: "12", passageId: "mission-passage-a", photographId: null, zone: null,
+            transcriptionRevisionId: "mission-transcription-revision-a", citation: "Cote synthétique", referenceUncertainty: "certain" },
           { documentId: "mission-doc-a", pageId: "13", passageId: null, photographId: null, zone: null,
             transcriptionRevisionId: null, citation: "Seconde référence synthétique", referenceUncertainty: "certain" }
         ],
@@ -120,7 +120,12 @@ window.__mission001 = {
       stashed: [...journeyDraftAssociations.values()].map(state => state.associations.map(item => ({
         existing: item.existing, proofId: item.proofId, pendingRevision: item.pendingRevision, interpretation: item.interpretation
       }))),
-      editor: journeyEditor && { personDraftMode: journeyEditor.personDraftMode, documentMode: journeyEditor.documentMode }
+      editor: journeyEditor && {
+        personDraftMode: journeyEditor.personDraftMode,
+        documentMode: journeyEditor.documentMode,
+        contextualMode: journeyEditor.contextualMode,
+        contextualFactId: journeyEditor.contextualFactId
+      }
       ,step: journeyAttestationDraft.step
       ,stepDocIds: [...journeyAttestationDraft.documentIds]
       ,subject: journeyAttestationDraft.composerSubject
@@ -259,6 +264,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
 
     assert.equal(await page.locator("#personPageResearch [data-person-research-collect]").count(), 0, "T01 : pas d’ajout en consultation");
     assert.equal(await page.locator("#personPageResearch [data-view-proof]").count(), 1, "T02 : justificatif existant consultable");
+    assert.equal(await page.locator("#personPageResearch button[data-edit-genealogy-proof]").count(), 0,
+      "D20 : aucune action de modification ambiguë en mode Consultation");
     await page.locator("#personPageResearch [data-view-proof]").click();
     await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
     await page.locator("#proofPageBackBtn").click();
@@ -270,6 +277,11 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif",
       "B03 : le parcours de référence Ajouter un justificatif est ouvert");
+    const contextualCaseA = await page.evaluate(() => window.__mission001.context());
+    assert.equal(contextualCaseA.editor.contextualMode, true, "D08 : le parcours est bien le cas A contextuel");
+    assert.equal(contextualCaseA.subject, "person:mission-person", "D08 : la personne du fait reste présélectionnée");
+    assert.equal(contextualCaseA.editor.contextualFactId, "fact~person~mission-person~birth.date",
+      "D08 : le fait de naissance reste précisément ciblé");
     await page.addStyleTag({ content: `
       #personAttestationDialog .attestation-pick-row {
         height: var(--control-touch) !important;
@@ -299,7 +311,11 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.locator('[data-journey-attestation-cancel]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.locator('[data-edit-genealogy-proof="mission-proof-a"]').click();
+    const proofEditButton = page.locator('#personPageEditHost button[data-edit-genealogy-proof="mission-proof-a"]');
+    assert.equal(await proofEditButton.count(), 1, "R03 : le crayon est un véritable bouton distinct de la tuile");
+    await proofEditButton.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(captureDir, "D-R03-justificatif-crayon-avant-clic.png"), animations: "disabled" });
+    await proofEditButton.click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
       "R03 : le véritable crayon Recherches ouvre directement la modale commune de modification");
@@ -309,6 +325,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "R03 : la personne existante est présélectionnée");
     assert.match(await page.locator("#contextualDocumentLabel").innerText(), /Acte de naissance synthétique/,
       "R03 : le document existant est prérempli");
+    await page.screenshot({ path: join(captureDir, "D-R03-veritable-crayon-desktop.png"), animations: "disabled" });
     await page.locator("[data-journey-association-interpretation]").fill("Précision révisée conservée");
     assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
       "R03 : modifier le justificatif ne crée pas immédiatement une révision officielle");
@@ -316,12 +333,34 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
       "R03 : annuler la modale abandonne la révision sans écriture");
+    await page.locator("#genealogyProposeProofForPersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    await selectDocument(page, "mission-doc-a", "Acte de naissance synthétique");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('[data-collected-action="justify"]').click();
+    assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "",
+      "D01 : Justifier depuis Recherches ouvre un champ personne vide");
+    assert.equal((await page.evaluate(() => window.__mission001.context())).subject, "",
+      "D02 : aucune personne n’est présélectionnée dans le modèle");
+    await page.locator("#journeyAssociationSubjectSearch").click();
+    const firstSuggestion = page.locator("#journeySubjectResults [data-journey-subject-pick]").first();
+    await page.screenshot({ path: join(captureDir, "D-R01-suggestions-desktop.png"), animations: "disabled" });
+    assert.match(await firstSuggestion.innerText(), /Ada Rossi/, "D04 : la personne actuelle est proposée en premier");
+    assert.equal(await firstSuggestion.getAttribute("aria-selected"), "false",
+      "D02/D03 : la suggestion est visible mais non sélectionnée");
+    await page.locator("[data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     const assertionEdit = page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]');
+    assert.equal(await page.locator('#personPageEditHost button[data-assertion-edit="mission-assertion-a"]').count(), 1,
+      "D11 : l’édition de l’information est déclenchée par son véritable bouton crayon");
+    await assertionEdit.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(captureDir, "D-R03-information-crayon-avant-clic.png"), animations: "disabled" });
     await assertionEdit.click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier l’information",
       "B09 : le crayon ouvre la modale commune, pas l’ancien éditeur");
     assert.equal(await page.locator("dialog.assertion-editor").count(), 0, "B09 : l’ancienne modale n’est pas ouverte");
+    await page.screenshot({ path: join(captureDir, "D-R03-information-modale-apres-clic.png"), animations: "disabled" });
     assert.equal(await page.locator("#journeyDocumentSelection [data-journey-document-remove]").count(), 1,
       "B10/B11 : le document existant est sélectionné dans la modale commune");
     assert.equal(await page.locator('[data-collected-field="literalValue"]').inputValue(), "Valeur d’origine",
@@ -353,6 +392,9 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.equal(revisionDraft.data.comments, "Commentaire révisé", "B12 : commentaire modifié dans le brouillon");
     assert.equal(revisionDraft.data.references[0].citation, "Cote synthétique", "B13 : provenance préservée");
     assert.equal(revisionDraft.data.references[0].pageId, "12", "B13 : référence de page préservée");
+    assert.equal(revisionDraft.data.references[0].passageId, "mission-passage-a", "D15 : référence de passage conservée");
+    assert.equal(revisionDraft.data.references[0].transcriptionRevisionId, "mission-transcription-revision-a",
+      "D15 : révision de transcription liée au passage conservée");
     assert.equal(revisionDraft.data.references[1].citation, "Seconde référence synthétique", "B13 : références secondaires préservées");
     assert.equal(revisionDraft.data.sourceId, "mission-source-a", "B13 : source officielle préservée");
     assert.equal(revisionDraft.data.translation, "Traduction d’origine", "B13 : champ non édité préservé");

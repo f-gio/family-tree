@@ -2704,28 +2704,19 @@ function personPageProofResearchTileMarkup(record, { action = "chevron" } = {}) 
   /* F-C05 : la tuile porte le lien explicite à l'information documentaire
      qu'elle représente (assertionId), sans dupliquer de carte. */
   const linkedInfo = data.assertionId ? `<span class="card-meta">Information documentaire liée</span>` : "";
-  /* Trois modes exclusifs : consultation (chevron + ouverture Preuve), fiche
-     (bouton crayon + ouverture Preuve, verrouillé par les tests existants) et
-     modification (la tuile entière déclenche la révision, crayon indicateur). */
+  /* Le crayon est toujours un vrai bouton. En modification de fiche, la tuile
+     ne détourne pas le clic vers une révision. */
   const tileEdit = action === "revise-tile" && isAdminUser();
   const reviseButton = action === "revise-button" && isAdminUser();
-  const cardAttr = tileEdit
-    ? `data-edit-genealogy-proof="${esc(record.id)}"`
-    : `data-view-proof="${esc(record.id)}"`;
-  const ariaLabel = tileEdit
-    ? `Réviser ${esc(category)}${value.value ? ` : ${esc(value.value)}` : ""}`
-    : `Consulter la preuve : ${esc(category)}${value.value ? `, ${esc(value.value)}` : ""}`;
-  const indicator = tileEdit
-    ? `<span class="person-detail-research-action person-detail-research-edit" aria-hidden="true">${icon("edit")}</span>`
-    : reviseButton
-      ? `<button class="btn icon-btn person-detail-research-action person-detail-research-edit" type="button" data-edit-genealogy-proof="${esc(record.id)}" aria-label="Réviser ${esc(category)}${value.value ? ` : ${esc(value.value)}` : ""}" title="Réviser la preuve">${icon("edit")}</button>`
-      : `<span class="person-detail-research-action person-detail-research-chevron" aria-hidden="true">›</span>`;
+  const cardAttr = tileEdit ? "" : `data-view-proof="${esc(record.id)}"`;
+   const ariaLabel = `Consulter la preuve : ${esc(category)}${value.value ? `, ${esc(value.value)}` : ""}`;
+  const indicator = tileEdit || reviseButton
+     ? `<button class="btn icon-btn person-detail-research-action person-detail-research-edit" type="button" data-edit-genealogy-proof="${esc(record.id)}" aria-label="Réviser ${esc(category)}${value.value ? ` : ${esc(value.value)}` : ""}" title="Réviser la preuve">${icon("edit")}</button>`
+     : `<span class="person-detail-research-action person-detail-research-chevron" aria-hidden="true">›</span>`;
   const cardClass = action === "revise-tile"
     ? "person-doc-card person-detail-research-card person-detail-research-card--proof person-detail-research-card--editing"
-    : action === "revise-button"
-      ? "person-doc-card person-detail-research-card person-detail-research-card--proof"
-      : "person-detail-research-card person-detail-research-card--proof";
-  return `<article class="${cardClass}" tabindex="0" role="button" aria-label="${ariaLabel}" ${cardAttr}><span class="person-detail-research-information">${documentaryValueMarkup(category, data.sourceValue, data.referenceDateInfo)}</span>${document}${linkedInfo}<span class="person-detail-research-qualification">${documentaryQualificationMarkup(data.relation)}</span>${indicator}</article>`;
+     : "person-detail-research-card person-detail-research-card--proof";
+  return `<article class="${cardClass}"${tileEdit ? "" : ` tabindex="0" role="button" aria-label="${ariaLabel}"`} ${cardAttr}><span class="person-detail-research-information">${documentaryValueMarkup(category, data.sourceValue, data.referenceDateInfo)}</span>${document}${linkedInfo}<span class="person-detail-research-qualification">${documentaryQualificationMarkup(data.relation)}</span>${indicator}</article>`;
 }
 
 function personPageResearchMarkup(item) {
@@ -3295,6 +3286,7 @@ const journeyAttestationDraft = {
   removedExisting: [],
   documentsOpen: false,
   documentQuery: "",
+  documentSearchOpen: false,
   documentPage: 1,
    /* Panneau de justification directe dans la section « Informations et
       justificatifs » ; l'action active ne masque jamais l'état de l'autre. */
@@ -4603,6 +4595,7 @@ function resetJourneyAttestationDraft(source = {}) {
   draft.removedExisting = (source.removedExisting || []).map(item => ({ ...item }));
   draft.documentsOpen = Boolean(source.documentsOpen);
   draft.documentQuery = typeof source.documentQuery === "string" ? source.documentQuery : "";
+  draft.documentSearchOpen = source.documentSearchOpen === true;
   draft.documentPage = Number(source.documentPage) > 0 ? Number(source.documentPage) : 1;
   draft.panel = source.panel === "info" || source.panel === "person" ? source.panel : "";
   draft.collectionAction = source.collectionAction === "record" || source.collectionAction === "justify" ? source.collectionAction : "";
@@ -4880,7 +4873,7 @@ function journeyLibraryMatches(query) {
 
 function journeyLibraryResultsMarkup() {
   const query = journeyAttestationDraft.documentQuery.trim();
-  if (!query) return "";
+  if (!query || !journeyAttestationDraft.documentSearchOpen) return "";
   const allMatches = journeyLibraryMatches(query);
   const personId = journeyEditor?.documentMode ? "" : journeyProofCurrentItem()?.id || "";
   /* Un document lié apparaît dans l'accès rapide ; ne pas le répéter dans la
@@ -5453,6 +5446,13 @@ function selectCollectionAction(action) {
     return;
   }
   if (action === "justify" && (!isAdminUser() || !journeyAnyJustificationTargetAvailable())) return;
+  if (action === "justify" && !draft.collectionAction && !draft.editingAssociationKey
+    && !journeyEditor?.contextualMode) {
+    draft.composerSubject = "";
+    draft.composerSubjectLabel = "";
+    draft.subjectQuery = "";
+    draft.subjectSearchOpen = false;
+  }
   draft.collectionAction = action;
   draft.step = "informations";
   if (action === "justify") {
@@ -5961,6 +5961,7 @@ function consultJourneyAttestationDocument(documentId) {
     step: journeyAttestationDraft.step,
     generalComment: journeyAttestationDraft.generalComment,
     documentQuery: journeyAttestationDraft.documentQuery,
+    documentSearchOpen: journeyAttestationDraft.documentSearchOpen,
     documentPage: journeyAttestationDraft.documentPage,
     collectionAction: journeyAttestationDraft.collectionAction,
     justificationDirty: journeyAttestationDraft.justificationDirty,
@@ -7466,6 +7467,7 @@ function handlePersonPageContentClick(event) {
   const documentPick = event.target.closest("[data-journey-document-pick]");
   if (documentPick) {
     const documentId = documentPick.dataset.journeyDocumentPick;
+    if (documentPick.closest("#journeyLibraryResults")) journeyAttestationDraft.documentSearchOpen = false;
     toggleJourneyDocumentSelection(documentId, documentPick.getAttribute("aria-pressed") !== "true");
     return;
   }
@@ -7705,6 +7707,7 @@ $("personAttestationDialog").addEventListener("input", event => {
   if (documentSearch) {
     journeyAttestationDraft.documentQuery = documentSearch.value;
     journeyAttestationDraft.documentPage = 1;
+    journeyAttestationDraft.documentSearchOpen = true;
     renderJourneyLibraryResults();
     return;
   }
@@ -7733,6 +7736,11 @@ $("personAttestationDialog").addEventListener("input", event => {
   if (sourceValueInput || sourcePlaceInput) refreshCollectionNavigation();
 });
 $("personAttestationDialog").addEventListener("focusin", event => {
+  const documentSearch = event.target.closest("[data-journey-document-search]");
+  if (documentSearch && !journeyAttestationDraft.documentSearchOpen) {
+    journeyAttestationDraft.documentSearchOpen = true;
+    renderJourneyLibraryResults();
+  }
   const collectedSearch = event.target.closest("[data-collected-subject-search]");
   if (collectedSearch && collectedComposer && !collectedComposer.subjectSearchOpen) {
     collectedComposer.subjectSearchOpen = true;
@@ -20297,6 +20305,7 @@ function journeyFormValues() {
       removedExisting: draft.removedExisting.map(item => ({ ...item })),
       documentsOpen: draft.documentsOpen,
       documentQuery: draft.documentQuery,
+      documentSearchOpen: draft.documentSearchOpen,
       documentPage: draft.documentPage,
       panel: draft.panel,
       subjectQuery: draft.subjectQuery,
@@ -21155,6 +21164,7 @@ function journeyStashDraftAssociations(attestationId) {
     removedExisting: draft.removedExisting.map(item => ({ ...item })),
     documentsOpen: false,
     documentQuery: "",
+    documentSearchOpen: false,
     documentPage: 1,
     subjectQuery: "",
     composerSubject: draft.composerSubject,

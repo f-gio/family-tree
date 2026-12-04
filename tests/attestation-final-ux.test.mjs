@@ -287,7 +287,9 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
       assert.ok(editCardMetrics.actionCentered, `${width}px crayon centré verticalement dans la tuile de modification`);
       assert.equal(editCardMetrics.noHorizontalOverlap, true, `${width}px texte et crayon sans chevauchement horizontal : ${JSON.stringify(editCardMetrics)}`);
       assert.ok(editCardMetrics.gapInfoDoc >= 6 && editCardMetrics.gapInfoDoc <= 10 && editCardMetrics.gapDocQual >= 6 && editCardMetrics.gapDocQual <= 10, `${width}px espacements réguliers en modification (${editCardMetrics.gapInfoDoc}/${editCardMetrics.gapDocQual}px)`);
-      await editableCard.click();
+       const actualPencil = editableCard.locator('button[data-edit-genealogy-proof]');
+       assert.equal(await actualPencil.count(), 1, `${width}px un véritable bouton crayon, distinct de la tuile`);
+       await actualPencil.click();
       await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
       assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
          `${width}px le vrai crayon de Recherches ouvre directement la modale commune de modification`);
@@ -514,9 +516,11 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         assert.equal(libraryMetrics.typeFontSize, "12px", `${width}px type bibliothèque calculé à 12px`);
         assert.equal(libraryMetrics.selected, "false", `${width}px tuile bibliothèque non sélectionnée avant appui`);
         assert.ok(libraryMetrics.rowHeight > 44, `${width}px titre très long de la bibliothèque augmente la hauteur réelle (${libraryMetrics.rowHeight}px)`);
-        await libraryRow.click();
-        assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 2, `${width}px sélection bibliothèque fonctionnelle`);
-        const selectedLibraryPick = await page.locator('#journeyLibraryResults [data-journey-document-pick="ux-doc-library"]').evaluate(row => ({ selected: row.getAttribute("aria-pressed"), classSelected: row.classList.contains("is-selected"), icon: row.querySelector(".attestation-pick-check use")?.getAttribute("href"), background: getComputedStyle(row).backgroundColor }));
+         await libraryRow.click();
+         assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 2, `${width}px sélection bibliothèque fonctionnelle`);
+         assert.equal(await page.locator("#journeyLibraryResults [data-journey-document-pick]").count(), 0, `${width}px les résultats se replient après sélection`);
+         await page.locator("#journeyDocumentSearch").fill("Archives paroissiales");
+         const selectedLibraryPick = await page.locator('#journeyLibraryResults [data-journey-document-pick="ux-doc-library"]').evaluate(row => ({ selected: row.getAttribute("aria-pressed"), classSelected: row.classList.contains("is-selected"), icon: row.querySelector(".attestation-pick-check use")?.getAttribute("href"), background: getComputedStyle(row).backgroundColor }));
         assert.deepEqual(selectedLibraryPick, { selected: "true", classSelected: true, icon: "#icon-check", background: "rgb(232, 239, 233)" }, `${width}px coche et fond vert pâle du design system après sélection`);
         assert.doesNotMatch(await page.locator("#journeyDocumentSelection").innerText(), /FICHIER_TECHNIQUE_DO_NOT_RENDER|FICHIER_TECHNIQUE_LIBRARY/, `${width}px noms de fichiers techniques masqués`);
         const selectedLibraryMetrics = await page.locator('#journeyDocumentSelection .attestation-document-chip').filter({ has: page.locator('[data-journey-document-remove="ux-doc-library"]') }).evaluate(chip => {
@@ -535,9 +539,18 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
         assert.ok(selectedLibraryMetrics.height > 44 && selectedLibraryMetrics.titleFits && selectedLibraryMetrics.typeFits, `${width}px titre très long sélectionné et métadonnée contenus sans troncature : ${JSON.stringify(selectedLibraryMetrics)}`);
         assert.equal(selectedLibraryMetrics.titleSize, "14px", `${width}px titre sélectionné à 14px`);
         assert.equal(selectedLibraryMetrics.titleWeight, "500", `${width}px titre sélectionné à graisse moyenne`);
-        assert.equal(selectedLibraryMetrics.typeSize, "12px", `${width}px métadonnée sélectionnée à 12px`);
-        assert.equal(selectedLibraryMetrics.scrollWidth, selectedLibraryMetrics.clientWidth, `${width}px tuile sélectionnée sans débordement horizontal`);
-        await page.locator('#journeyDocumentSelection [data-journey-document-remove="ux-doc-library"]').click();
+         assert.equal(selectedLibraryMetrics.typeSize, "12px", `${width}px métadonnée sélectionnée à 12px`);
+         assert.equal(selectedLibraryMetrics.scrollWidth, selectedLibraryMetrics.clientWidth, `${width}px tuile sélectionnée sans débordement horizontal`);
+         await page.locator('#journeyLibraryResults [data-journey-document-pick="ux-doc-library"]').click();
+         assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1,
+           `${width}px une seconde activation ne duplique pas le document déjà sélectionné`);
+         await page.fill("#journeyDocumentSearch", "Archives paroissiales");
+         await page.locator('#journeyLibraryResults [data-journey-document-pick="ux-doc-library"]').click();
+         assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 2,
+           `${width}px réajouter le document après retrait ne crée qu’une seule nouvelle capsule`);
+         assert.equal(await page.locator('#journeyDocumentSelection [data-journey-document-remove="ux-doc-library"]').count(), 1,
+           `${width}px D36 : un seul rattachement du même document`);
+         await page.locator('#journeyDocumentSelection [data-journey-document-remove="ux-doc-library"]').click();
         assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 1, `${width}px retrait de document sélectionné fonctionnel`);
         await page.fill("#journeyDocumentSearch", "");
          await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();

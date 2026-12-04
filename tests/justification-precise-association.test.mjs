@@ -73,6 +73,9 @@ window.__preciseProofTest = {
   stagedPersonDraft() {
     return personPageEditSession ? structuredClone(personPageEditSession.draftPerson) : null;
   },
+  subjectState() {
+    return { selected: journeyAttestationDraft.composerSubject, query: journeyAttestationDraft.subjectQuery };
+  },
   pendingAttestationIds() {
     return personPageEditSession ? [...personPageEditSession.pendingAssociationIds] : [];
   },
@@ -108,7 +111,17 @@ window.__preciseProofTest = {
       },
       { id: "precise-b", firstName: "Bruno", lastName: "Bianchi", gender: "M", inTree: true },
       { id: "precise-c", firstName: "Carlo", lastName: "Benati", gender: "M", inTree: true },
-      { id: "precise-d", firstName: "Zaira", lastName: "Zorini", gender: "F", inTree: true, branch: "Ramo Zorini" }
+      { id: "precise-d", firstName: "Zaira", lastName: "Zorini", gender: "F", inTree: true, branch: "Ramo Zorini" },
+      { id: "precise-e", firstName: "Elena", lastName: "Rossi", gender: "F", inTree: true },
+      { id: "precise-f", firstName: "Fabio", lastName: "Rossi", gender: "M", inTree: true },
+      { id: "precise-g", firstName: "Giulia", lastName: "Bianchi", gender: "F", inTree: true },
+      { id: "precise-h", firstName: "Luca", lastName: "Benati", gender: "M", inTree: true },
+      { id: "precise-i", firstName: "Marta", lastName: "Zorini", gender: "F", inTree: true },
+      { id: "precise-j", firstName: "Nino", lastName: "Rossi", gender: "M", inTree: true },
+      { id: "precise-k", firstName: "Paolo", lastName: "Rossi", gender: "M", inTree: true },
+      { id: "precise-l", firstName: "Rosa", lastName: "Rossi", gender: "F", inTree: true },
+      { id: "precise-m", firstName: "Sara", lastName: "Rossi", gender: "F", inTree: true },
+      { id: "precise-n", firstName: "Tito", lastName: "Rossi", gender: "M", inTree: true }
     ];
     families = [{
       id: "precise-family",
@@ -328,10 +341,86 @@ test("collecte globale en trois onglets : associations documentaires et relation
 
     /* Champ 1 : personne présélectionnée, suggestions réelles, recherche globale. */
     assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "", "aucune personne contextuelle n’est imposée");
+    assert.deepEqual(await page.evaluate(() => window.__preciseProofTest.subjectState()),
+      { selected: "", query: "" }, "D01/D02 : ni sélection interne ni recherche préremplie à l’ouverture");
+    await page.locator("#journeyAssociationSubjectSearch").click();
+    const initiallyVisible = await page.locator("#journeySubjectResults [data-journey-subject-pick]").evaluateAll(rows => {
+      const list = document.getElementById("journeySubjectResults").getBoundingClientRect();
+      return rows.filter(row => {
+        const rect = row.getBoundingClientRect();
+        return rect.top >= list.top && rect.bottom <= list.bottom;
+      }).length;
+    });
+    assert.ok(await page.locator("#journeySubjectResults [data-journey-subject-pick]").count() >= 5,
+      "D06 : le jeu synthétique fournit au moins cinq personnes à mesurer");
+    assert.ok(initiallyVisible >= 5,
+      `D03/D06 : suggestions visibles au clic, lignes entières dans la liste (${initiallyVisible})`);
+    for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [375, 812], [320, 740]]) {
+      await page.setViewportSize({ width, height });
+      const suggestionListStyle = await page.locator("#journeySubjectResults").evaluate(node => {
+        const bounds = node.getBoundingClientRect();
+        const body = node.closest(".person-attestation-modal-body").getBoundingClientRect();
+        const footer = document.querySelector("#personAttestationDialog .modal-actions").getBoundingClientRect();
+        const visibleTop = Math.max(bounds.top, body.top, 0);
+        const visibleBottom = Math.min(bounds.bottom, body.bottom, footer.top, window.innerHeight);
+        const rows = [...node.querySelectorAll("[data-journey-subject-pick]")];
+        return {
+          maxHeight: getComputedStyle(node).maxHeight,
+          overflowY: getComputedStyle(node).overflowY,
+          height: bounds.height,
+          scrollHeight: node.scrollHeight,
+          visibleRowsInList: rows.filter(row => {
+            const rect = row.getBoundingClientRect();
+            return rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+          }).length,
+          visibleRowsOnScreen: rows.filter(row => {
+            const rect = row.getBoundingClientRect();
+            return rect.top >= visibleTop && rect.bottom <= visibleBottom;
+          }).length,
+          visibleHeight: visibleBottom - visibleTop,
+          viewportOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+        };
+      });
+      assert.equal(suggestionListStyle.overflowY, "auto", `D07 ${width}px : défilement interne conservé`);
+      assert.ok(suggestionListStyle.height > 0, `D06 ${width}px : hauteur réelle mesurée ${JSON.stringify(suggestionListStyle)}`);
+      assert.ok(suggestionListStyle.visibleRowsOnScreen > 0, `D06 ${width}px : au moins une tuile entière non masquée par le pied de modale ${JSON.stringify(suggestionListStyle)}`);
+      if (width === 1440) {
+        assert.ok(suggestionListStyle.visibleRowsOnScreen >= 5,
+          `D06 desktop : cinq tuiles entières visibles sans chevaucher le pied de modale ${JSON.stringify(suggestionListStyle)}`);
+      }
+      assert.ok(suggestionListStyle.viewportOverflow <= 1, `R01.2 ${width}px : aucun débordement horizontal`);
+      if (width === 1440 || width === 768 || width === 390) {
+        await page.waitForFunction(() => !document.getElementById("toast")?.classList.contains("show"), undefined, { timeout: 5000 });
+        await page.screenshot({
+          path: `${process.env.MISSION_001_SCREENSHOT_DIR || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001d-captures"}\\D-R01-suggestions-${width}px.png`,
+          animations: "disabled"
+        });
+      }
+      if (width === 1440) {
+        await page.fill("#journeyAssociationSubjectSearch", "Rossi");
+        const searchList = page.locator("#journeySubjectResults");
+        const searchMetrics = await searchList.evaluate(node => ({ height: node.clientHeight, scrollHeight: node.scrollHeight, rows: node.querySelectorAll("[data-journey-subject-pick]").length }));
+        assert.ok(searchMetrics.rows >= 6 && searchMetrics.scrollHeight > searchMetrics.height,
+          `D07 : la recherche synthétique expose plus de cinq résultats et un vrai défilement ${JSON.stringify(searchMetrics)}`);
+        const list = searchList;
+        const box = await list.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, 180);
+        await page.waitForFunction(() => document.getElementById("journeySubjectResults").scrollTop > 0);
+        assert.ok(await list.evaluate(node => node.scrollTop > 0), "D07 : le geste de défilement fait défiler les suggestions recherchées");
+        await list.evaluate(node => { node.scrollTop = 0; });
+        await page.fill("#journeyAssociationSubjectSearch", "");
+        const initialList = await page.locator("#journeySubjectResults").evaluate(node => ({
+          scrollHeight: node.scrollHeight,
+          height: node.getBoundingClientRect().height
+        }));
+        assert.ok(initialList.height > 0, "la liste de suggestions revient à son affichage initial après le test de recherche");
+      }
+    }
     await page.fill("#journeyAssociationSubjectSearch", "Ada");
     await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
     const closedSubjectResults = await page.locator("#journeySubjectResults").evaluate(node => ({ display: getComputedStyle(node).display, height: node.getBoundingClientRect().height, border: getComputedStyle(node).borderTopWidth, padding: getComputedStyle(node).paddingTop, background: getComputedStyle(node).backgroundColor }));
-    assert.deepEqual(closedSubjectResults, { display: "grid", height: 0, border: "0px", padding: "0px", background: "rgba(0, 0, 0, 0)" }, "aucun conteneur visuellement résiduel quand l’autocomplétion est fermée");
+    assert.deepEqual(closedSubjectResults, { display: "none", height: 0, border: "0px", padding: "0px", background: "rgba(0, 0, 0, 0)" }, "aucun conteneur visuellement résiduel quand l’autocomplétion est fermée");
     await page.locator("#journeyAssociationSubjectSearch").focus();
     assert.match(await page.locator("#journeySubjectResults").innerText(), /Conjoint/, "conjoint réellement connu suggéré");
     assert.match(await page.locator("#journeySubjectResults").innerText(), /Ramo Rossi/, "branche familiale affichée dans les résultats");
@@ -375,7 +464,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     const closedSecondResults = await page.locator("#journeySecondResults").evaluate(node => ({
       display: getComputedStyle(node).display, height: node.getBoundingClientRect().height
     }));
-    assert.deepEqual(closedSecondResults, { display: "grid", height: 0 }, "aucun résidu visuel avant ouverture des suggestions");
+    assert.deepEqual(closedSecondResults, { display: "none", height: 0 }, "aucun résidu visuel avant ouverture des suggestions");
     assert.match(await page.locator("[data-journey-relation-block]").innerText(), /De quelle personne\s*\?/, "recherche compacte de la deuxième personne");
     assert.doesNotMatch(await page.locator("[data-journey-relation-block]").innerText(), /Première personne/, "la première personne n’est pas redemandée");
     assert.match(await page.locator("#journeyRelationPhrase").innerText(), /Ada Rossi est la mère de Carlo Benati\./, "phrase construite avec les vraies personnes");
@@ -399,6 +488,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
     /* État de vie à une date avec date de référence. */
     await page.locator('[data-collected-action="justify"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-1");
+    await page.locator("#journeyAssociationSubjectSearch").focus();
+    await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
     await page.locator("#journeyAssociationFact").selectOption({ label: "Vivant à cette date" });
     assert.equal(await page.locator("[data-journey-relation-block]").evaluate(node => node.hidden), true, "bloc relation masqué");
     assert.equal(await page.locator("[data-journey-reference-date]").evaluate(node => node.hidden), false, "date de référence affichée");
@@ -412,6 +503,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
     /* Qualification indépendante : une seule ligne porte « Contredit ». */
     await page.locator('[data-collected-action="justify"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-2");
+    await page.locator("#journeyAssociationSubjectSearch").focus();
+    await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
     const factOptions = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.map(node => ({ value: node.value, label: node.textContent })));
     const birthFact = factOptions.find(option => option.label === "Date de naissance");
     assert.ok(birthFact, "fait « Date de naissance » disponible");
@@ -442,6 +535,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.equal(await page.evaluate(() => window.__preciseProofTest.professions("precise-b")), undefined, "aucun événement professionnel généalogique fabriqué");
     await page.locator('[data-collected-action="justify"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-2");
+    await page.fill("#journeyAssociationSubjectSearch", "Bruno");
+    await page.locator('[data-journey-subject-pick="person:precise-b"]').click();
     const residenceFact = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.find(node => node.textContent.includes("Lieu de résidence"))?.value || "");
     await page.locator("#journeyAssociationFact").selectOption(residenceFact);
     assert.equal(await page.locator("#journeyInfoPanel [data-journey-source-place]").count(), 1, "le champ de lieu documentaire utilise le composant d’autocomplétion partagé");
@@ -456,6 +551,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
     /* Saisie libre d'un lieu non référencé. */
     await page.locator('[data-collected-action="justify"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-3");
+    await page.fill("#journeyAssociationSubjectSearch", "Bruno");
+    await page.locator('[data-journey-subject-pick="person:precise-b"]').click();
     await page.locator("#journeyAssociationFact").selectOption(residenceFact);
     await page.selectOption("#journeyAssociationDocument", "precise-doc-3");
     await page.fill("#journeySourceValue", "Village historique libre");
