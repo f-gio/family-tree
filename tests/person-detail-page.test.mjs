@@ -15,7 +15,12 @@ const svg = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w
 const attestationCaptureDir = process.env.ATTESTATION_UX_SCREENSHOT_DIR || "";
 async function capturePersonAttestation(page, name) {
   if (!attestationCaptureDir) return;
-  await page.screenshot({ path: join(attestationCaptureDir, name), animations: "disabled" });
+  const captureStyle = await page.addStyleTag({ content: "#toast { visibility: hidden !important; }" });
+  try {
+    await page.screenshot({ path: join(attestationCaptureDir, name), animations: "disabled" });
+  } finally {
+    await captureStyle.evaluate(node => node.remove());
+  }
 }
 const hooks = `
 window.__personPageTest = {
@@ -220,6 +225,26 @@ window.__personPageTest = {
   },
   pendingAssociations() {
     return [...journeyDraftAssociations.values()].flatMap(value => value.associations || []);
+  },
+  attestationTitleFor(entryKind, mode, targetType = "") {
+    const previousEditor = journeyEditor;
+    const previousFact = journeyAttestationDraft.composerFactId;
+    const target = targetType ? journeyComposerTargets().find(value => value.targetType === targetType) : null;
+    journeyEditor = { ...journeyEditor, entryKind, mode, contextualFactId: target ? proofFactIdForTarget(target) : "" };
+    if (target) journeyAttestationDraft.composerFactId = proofFactIdForTarget(target);
+    const title = journeyAttestationTitle();
+    journeyEditor = previousEditor;
+    journeyAttestationDraft.composerFactId = previousFact;
+    return title;
+  },
+  commentStepState() {
+    return {
+      step: journeyAttestationDraft.step,
+      contextual: journeyEditor?.contextualMode,
+      associations: journeyAttestationDraft.associations.length,
+      saveHidden: document.querySelector("#personAttestationDialog [data-journey-attestation-save]")?.hidden,
+      summaryHidden: document.querySelector("#personAttestationDialog #collectionSummary")?.hidden
+    };
   },
   createdProofs() {
     return window.__personPageTest.proofCreates.map(value => structuredClone(value.data || {}));
@@ -1222,10 +1247,12 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       if (summary && !summary.closest("details").open) summary.click();
     });
     await page.waitForTimeout(120);
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de résidence",
+      "le titre contextualise l’ajout de justificatif de résidence");
     assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeAttestation, "l’ouverture de la modale conserve le défilement de la fiche");
     assert.equal(await page.locator("#personJourneyEntryDialog [data-journey-form]").count(), 0, "le formulaire n’est pas déployé dans la page sous-jacente");
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de résidence",
+      "le titre reste stable après navigation dans le formulaire");
     assert.deepEqual(await page.locator("#personAttestationDialog [data-collection-step]").allTextContents(), ["Documents", "Informations", "Commentaire"], "la modale contextuelle expose exactement ses trois étapes");
     assert.equal(await page.locator("#personAttestationDialog .collected-prepared-items").count(), 0, "aucune rubrique Éléments préparés dans le contexte");
     assert.doesNotMatch(await page.locator("#personAttestationDialog").innerText(), /Éléments préparés|élément préparé|Ajouter ce justificatif/i,
@@ -1337,7 +1364,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       buttons: [...dialog.querySelectorAll(".collected-step:not([hidden]) .attestation-form-panel button")].filter(button => !button.closest("[hidden]")).map(button => ({ label: button.textContent.trim() || button.getAttribute("aria-label") || button.title, width: Math.round(button.getBoundingClientRect().width) })),
       pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
     }));
-    assert.deepEqual(narrowDesktopAttestation.sectionTitles, ["Documents justificatifs"], "une seule étape contextuelle est visible simultanément");
+    assert.deepEqual(narrowDesktopAttestation.sectionTitles, [], "UX03 : le titre redondant Documents justificatifs a disparu");
     assert.ok(narrowDesktopAttestation.buttons.every(button => button.width > 0 && button.label.length > 0), "tous les contrôles restent affichés et libellés");
     assert.ok(narrowDesktopAttestation.pageOverflow <= 1, "formulaire desktop étroit sans débordement horizontal");
     const desktopAttestationDialog = await page.locator("#personAttestationDialog").evaluate(dialog => ({
@@ -2823,6 +2850,24 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.ok(desktopBirthLayout.buttonLeft >= desktopBirthLayout.placeRight - 2, "desktop : CTA aligné à droite des champs Naissance");
     await birthAdd.click();
     assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true, "Naissance : le formulaire s’ouvre dans la modale");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de naissance",
+      "UX01 : le titre reflète le fait en ajout");
+    assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Adélaïde(?: Maria)? Rossi.*1891.*Palermo modifiée/,
+      "UX02 : le sous-titre nomme la personne et le contexte disponible");
+    const dynamicTitles = await page.evaluate(() => [
+      ["birth", "Ajouter un justificatif de naissance"],
+      ["death", "Modifier un justificatif de décès"],
+      ["marriage", "Ajouter un justificatif de mariage"],
+      ["residence", "Ajouter un justificatif de résidence"],
+      ["profession", "Modifier un justificatif de profession"],
+      ["event", "Ajouter un justificatif d’événement de vie"],
+      ["unknown", "Ajouter un justificatif"],
+      ["document", "Modifier un justificatif de décès", "person.death.date"]
+    ].map(([kind, expected, targetType = ""]) => ({
+      actual: window.__personPageTest.attestationTitleFor(kind, kind === "death" || kind === "profession" || targetType ? "edit" : "add", targetType),
+      expected
+    })));
+    assert.ok(dynamicTitles.every(item => item.actual === item.expected), `UX01 : titres dynamiques testés ensemble (${JSON.stringify(dynamicTitles)})`);
     if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-1280-naissance-documents.png");
     assert.equal(await page.locator("#birthAttestationList [data-journey-form]").count(), 0, "Naissance : formulaire absent de la fiche sous-jacente");
     /* La date n'est plus exigée : le formulaire s'enregistre sans elle. */
@@ -2833,7 +2878,61 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("[data-journey-document-pick]").count(), 4, "documents rattachés proposés dans la rubrique");
     assert.equal(await page.locator('[data-journey-document-pick="person-page-unlinked"]').count(), 0, "document non associé exclu par défaut");
     await page.locator('[data-journey-document-pick="person-page-document"]').click();
+    assert.equal(await page.locator("#collectionDocuments .collection-functional-block").count(), 0,
+      "UX03/UX04 : le cadre et le titre Documents justificatifs redondants sont absents");
+    assert.equal(await page.locator("#collectionDocuments h4").count(), 0,
+      "UX03 : aucun titre introductif redondant dans Documents");
+    const tileOrder = await page.locator("#personAttestationDialog #journeyQuickDocumentList .attestation-pick-row").first().evaluate(row => {
+      const control = row.querySelector(".attestation-pick-check").getBoundingClientRect();
+      const title = row.querySelector(".attestation-document-title").getBoundingClientRect();
+      return control.left < title.left;
+    });
+    assert.equal(tileOrder, true, "UX05 : la commande +/sélection reste à gauche de la tuile documentaire");
+    const surfaceColors = await page.evaluate(() => {
+      const style = selector => getComputedStyle(document.querySelector(selector)).backgroundColor;
+      const documentPanel = document.querySelector("#collectionDocuments .attestation-doc-panel");
+      const formPanel = document.querySelector("#collectionInformations .attestation-form-panel");
+      return {
+        personDocuments: getComputedStyle(documentPanel).backgroundColor,
+        library: getComputedStyle(document.querySelector("#collectionDocuments .attestation-doc-panel:nth-child(2)")).backgroundColor,
+        infoFrame: getComputedStyle(formPanel).backgroundColor,
+        selectedTile: style("#journeyQuickDocumentList .attestation-pick-row:not(.is-selected)"),
+        search: style("#collectionDocuments .attestation-doc-panel .field"),
+        addDocument: style("#collectionDocuments [data-journey-document-create]"),
+        selectedZone: style("#collectionDocuments .attestation-selected-docs")
+      };
+    });
+    assert.equal(surfaceColors.personDocuments, surfaceColors.infoFrame, `UX-R01 : volet Documents et cadre Informations identiques (${JSON.stringify(surfaceColors)})`);
+    assert.equal(surfaceColors.library, surfaceColors.infoFrame, "UX-R01 : recherche bibliothèque même fond intermédiaire");
+    assert.equal(surfaceColors.selectedTile, "rgb(255, 255, 255)", "UX-R01 : tuile blanche");
+    assert.equal(surfaceColors.search, "rgb(255, 255, 255)", "UX-R01 : recherche blanche");
+    assert.equal(surfaceColors.addDocument, "rgb(255, 255, 255)", "UX-R01 : ajout document blanc");
+    assert.equal(surfaceColors.selectedZone, "rgb(255, 255, 255)", "UX-R01 : zone sélectionnée blanche");
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    assert.equal(await page.locator("#collectedSectionTitle").innerText(), "Information à justifier",
+      "UX06 : intitulé contextualisé simplifié");
+    const contextualClose = page.locator("#collectionInformations .collected-step-heading [data-journey-panel-close]");
+    assert.equal(await contextualClose.count(), 1, "UX06 : l’action d’annulation de la justification reste disponible dans l’en-tête");
+    assert.equal(await contextualClose.locator("svg use").count(), 1, "UX06 : l’icône d’annulation conserve son rendu");
+    assert.equal(await page.locator("#contextualJustificationPrompt").innerText(), "Renseignez la date ou période de naissance telle qu’elle figure dans le document « Acte de naissance d’Ada ».",
+      "UX06 : mention dynamique précise la valeur attendue et le document");
+    const infoPromptLayout = await page.evaluate(() => {
+      const prompt = document.querySelector("#contextualJustificationPrompt");
+      const panel = document.querySelector("#collectionInformations .attestation-form-panel");
+      return {
+        promptBeforePanel: prompt.parentElement === panel.parentElement && prompt.nextElementSibling === panel,
+        gap: Math.round(panel.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom),
+        panelBackground: getComputedStyle(panel).backgroundColor
+      };
+    });
+    assert.equal(infoPromptLayout.promptBeforePanel, true, `UX-R03 : mention entre titre et cadre du formulaire (${JSON.stringify(infoPromptLayout)})`);
+    assert.ok(infoPromptLayout.gap <= 16, `UX-R03 : espacement titre/mention/formulaire resserré (${infoPromptLayout.gap}px)`);
+    assert.equal(await page.locator("#journeyInfoPanel").getByText("Justifier une information existante").count(), 0,
+      "UX06 : le titre d'action redondant est supprimé");
+    assert.equal(await page.locator("#journeyInfoPanel .attestation-panel-head").count(), 0,
+      "UX06 : aucun en-tête vide n’est conservé dans le panneau");
+    assert.equal(await page.locator("#contextualDocumentLabel").count(), 0,
+      "UX06 : le libellé isolé Document concerné est supprimé");
     if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-1280-naissance-informations.png");
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").fill("1890");
@@ -2849,11 +2948,101 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       "Précédent conserve la précision documentaire");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    const stableGeometry = [];
+    for (const step of ["documents", "informations", "summary"]) {
+      if (step === "summary") await page.locator("#personAttestationDialog [data-collection-next]").click();
+      else await page.locator(`#personAttestationDialog [data-collection-step="${step}"]`).click();
+      stableGeometry.push(await page.locator("#personAttestationDialog").evaluate(dialog => {
+        const rect = element => {
+          const value = element.getBoundingClientRect();
+          return [value.x, value.y, value.width, value.height].map(number => Math.round(number));
+        };
+        return {
+          dialog: rect(dialog),
+          header: rect(dialog.querySelector(".modal-head")),
+          tabs: rect(dialog.querySelector(".collected-step-nav")),
+          footer: rect(dialog.querySelector("#personAttestationDialogActions")),
+          body: rect(dialog.querySelector(".person-attestation-modal-body"))
+        };
+      }));
+    }
+    assert.ok(stableGeometry.every(value => JSON.stringify(value) === JSON.stringify(stableGeometry[0])),
+      `UX09/UX10 : dimensions et positions restent identiques entre les étapes (${JSON.stringify(stableGeometry)})`);
+    for (const [width, height] of [[320, 844], [375, 812], [390, 844], [844, 390], [740, 360]]) {
+      await page.setViewportSize({ width, height });
+      const responsiveGeometry = [];
+      for (const step of ["documents", "informations", "summary"]) {
+        if (step === "summary") await page.locator("#personAttestationDialog [data-collection-next]").click();
+        else await page.locator(`#personAttestationDialog [data-collection-step="${step}"]`).click();
+        const responsive = await page.evaluate(() => {
+          const dialog = document.querySelector("#personAttestationDialog");
+          const bounds = dialog.getBoundingClientRect();
+          const actions = dialog.querySelector("#personAttestationDialogActions");
+          const cancel = actions.querySelector("[data-journey-attestation-cancel]").getBoundingClientRect();
+          const previousButton = actions.querySelector("[data-collection-previous]");
+          const previous = previousButton.getBoundingClientRect();
+          const primaryButton = actions.querySelector("[data-collection-next]:not([hidden])") || actions.querySelector("[data-journey-attestation-save]:not([hidden])");
+          const primary = primaryButton.getBoundingClientRect();
+          const footerStyles = [];
+          for (let node = primaryButton; node && node !== dialog.parentElement; node = node.parentElement) {
+            const style = getComputedStyle(node);
+            const box = node.getBoundingClientRect();
+            footerStyles.push({
+              node: node.id || node.className || node.tagName,
+              display: style.display,
+              columns: style.gridTemplateColumns,
+              column: style.gridColumn,
+              flex: style.flex,
+              width: style.width,
+              maxWidth: style.maxWidth,
+              rect: [box.x, box.width]
+            });
+            if (node === actions) break;
+          }
+          const context = document.querySelector("#personAttestationDialogContext");
+          const rect = element => {
+            const value = element.getBoundingClientRect();
+            return [value.x, value.y, value.width, value.height].map(number => Math.round(number));
+          };
+          return {
+            overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            dialogRight: bounds.right,
+            viewportWidth: document.documentElement.clientWidth,
+            buttonsVisible: [...dialog.querySelectorAll("#personAttestationDialogActions button:not([hidden])")]
+              .every(button => button.getBoundingClientRect().height >= 44 && button.getBoundingClientRect().bottom <= innerHeight + 1),
+            contextVisible: getComputedStyle(context).display !== "none" && context.getBoundingClientRect().height > 0,
+            footer: { cancel, previous, primary, footerStyles },
+            geometry: [
+              rect(dialog), rect(dialog.querySelector(".modal-head")), rect(dialog.querySelector(".collected-step-nav")),
+              rect(dialog.querySelector("#personAttestationDialogActions")), rect(dialog.querySelector(".person-attestation-modal-body"))
+            ]
+          };
+        });
+        responsiveGeometry.push(responsive.geometry);
+        assert.ok(responsive.overflow <= 1 && responsive.dialogRight <= responsive.viewportWidth + 1,
+          `UX14 : aucun débordement à ${width}×${height} / ${step} (${JSON.stringify(responsive)})`);
+        assert.ok(responsive.buttonsVisible, `UX14 : boutons de navigation accessibles à ${width}×${height} / ${step}`);
+        if (width <= 390) {
+          assert.ok(responsive.contextVisible, `UX-R02 : contexte visible sur mobile ${width}px`);
+          assert.ok(responsive.footer.primary.width >= width - 52, `UX-R05 : action principale pleine largeur à ${width}px (${JSON.stringify(responsive.footer)})`);
+          assert.ok(responsive.footer.primary.top >= responsive.footer.cancel.top + 44, `UX-R05 : action principale en deuxième ligne à ${width}px`);
+          assert.ok(responsive.footer.cancel.top < responsive.footer.primary.top, `UX-R05 : Annuler en première ligne à ${width}px`);
+          if (step !== "documents") assert.ok(responsive.footer.previous.left > responsive.footer.cancel.left, `UX-R05 : Précédent à droite à ${width}px`);
+        }
+        if (width === 390 && height === 844 && attestationCaptureDir) {
+          await capturePersonAttestation(page, `mission-001d-ux-390-person-${step === "summary" ? "commentaire" : step}.png`);
+        }
+      }
+      assert.ok(responsiveGeometry.every(value => JSON.stringify(value) === JSON.stringify(responsiveGeometry[0])),
+        `UX09/UX10 : gabarit stable à ${width}×${height} (${JSON.stringify(responsiveGeometry)})`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
     assert.equal(await page.locator("[data-contextual-document-comment]").inputValue(), "",
       "le commentaire documentaire reste facultatif à l’étape Commentaire");
     if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-1280-naissance-commentaire-sans-commentaire.png");
+    const commentStepState = await page.evaluate(() => window.__personPageTest.commentStepState());
     assert.equal(await page.locator('#personAttestationDialog [data-journey-attestation-save]').isHidden(), false,
-      "l’enregistrement final est disponible à l’étape Commentaire");
+      `l’enregistrement final est disponible à l’étape Commentaire (${JSON.stringify(commentStepState)})`);
     await page.locator('[data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 })
       .catch(async error => {

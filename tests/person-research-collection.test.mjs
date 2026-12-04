@@ -329,8 +329,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     await page.locator('#birthAttestationControl [data-journey-attestation-add]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif",
-      "B03 : le parcours de référence Ajouter un justificatif est ouvert");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de naissance",
+      "B03/UX01 : le parcours de référence affiche le fait concerné dans le titre");
     const contextualCaseA = await page.evaluate(() => window.__mission001.context());
     assert.equal(contextualCaseA.editor.contextualMode, true, "D08 : le parcours est bien le cas A contextuel");
     assert.equal(contextualCaseA.subject, "person:mission-person", "D08 : la personne du fait reste présélectionnée");
@@ -371,14 +371,16 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.screenshot({ path: join(captureDir, "D-R03-justificatif-crayon-avant-clic.png"), animations: "disabled" });
     await proofEditButton.click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
-      "R03 : le véritable crayon Recherches ouvre directement la modale commune de modification");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif de naissance",
+      "R03/UX01 : le véritable crayon Recherches ouvre directement la modale contextualisée de modification");
     assert.equal(await page.locator("#genealogyContributionDialog").evaluate(dialog => dialog.open), false,
       "R03 : le formulaire officiel historique n’est pas ouvert depuis le crayon Personne");
     assert.equal((await page.evaluate(() => window.__mission001.context())).subject, "person:mission-person",
       "R03 : la personne existante est présélectionnée");
-    assert.match(await page.locator("#contextualDocumentLabel").innerText(), /Acte de naissance synthétique/,
-      "R03 : le document existant est prérempli");
+    assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Ada.*Acte de naissance synthétique/,
+      "R03/UX02 : la personne et le document existant sont annoncés dans le sous-titre");
+    assert.match(await page.locator("#contextualJustificationPrompt").innerText(), /Acte de naissance synthétique/,
+      "UX06 : la mention documentaire identifie le document concerné");
     const proofEditStateBefore = await page.evaluate(() => window.__mission001.context());
     assert.deepEqual(proofEditStateBefore.documentIds, ["mission-doc-a"], "F01 : le document existant reste sélectionné dans le brouillon");
     assert.deepEqual(proofEditStateBefore.composerSourceDateInfo, { type: "year", year: 1890 },

@@ -2182,6 +2182,11 @@ dialog#personJourneyEntryDialog.person-dialog[open] { height: fit-content; min-h
   border-color: transparent;
   background: var(--color-surface-muted);
 }
+#personAttestationDialog .collected-step-heading > .attestation-panel-close {
+  flex: 0 0 var(--control-touch);
+  min-width: var(--control-touch);
+  min-height: var(--control-touch);
+}
 /* Focus : la bordure native (clic/tap) est supprimée dans la modale, l'anneau
    de focus clavier du Design System reste appliqué sur :focus-visible. */
 #personAttestationDialog:focus { outline: none; }
@@ -9520,6 +9525,30 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
     column-gap: var(--space-2);
   }
 }
+@media (max-height: 500px) and (orientation: landscape) {
+  #personAttestationDialog[open] {
+    height: 96dvh;
+    min-height: 0;
+    max-height: 96dvh;
+  }
+  #personAttestationDialog > .modal-head { padding-block: var(--space-2); }
+  #personAttestationDialogTitle { font-size: var(--text-lg); line-height: 1.2; }
+  #personAttestationDialog #personAttestationDialogActions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, var(--control-touch));
+  }
+  #personAttestationDialog #personAttestationDialogActions > .right { display: contents; }
+  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-cancel] { grid-column: 1; grid-row: 1; }
+  #personAttestationDialog #personAttestationDialogActions [data-collection-previous] { grid-column: 2; grid-row: 1; }
+  #personAttestationDialog #personAttestationDialogActions [data-collection-next],
+  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-save] {
+    grid-column: 1 / -1 !important;
+    grid-row: 2 !important;
+    width: 100% !important;
+  }
+  #personAttestationDialog #personAttestationDialogActions button { min-height: var(--control-touch); }
+}
 @media (max-width: 600px) {
   #personAttestationDialog .collected-item {
     grid-template-columns: minmax(0, 1fr);
@@ -9661,6 +9690,85 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   column-gap: var(--space-3);
 }
 .research-other-filter { min-width: min(100%, 14rem); }
+
+/* Mission 001D-UX : enveloppe commune stable et surfaces documentaires
+   ramenées aux seuls blocs utiles, sans changer le style des composants. */
+@media (min-width: 761px) {
+  #personAttestationDialog[open] {
+    height: min(82dvh, 58rem);
+    min-height: min(34rem, 72dvh);
+    max-height: min(82dvh, var(--modal-max-height));
+  }
+}
+#personAttestationDialog > .modal-head,
+#personAttestationDialog > .collected-step-nav,
+#personAttestationDialog > .modal-actions { flex: 0 0 auto; }
+#personAttestationDialog > .person-attestation-modal-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#personAttestationDialog .attestation-form {
+  min-height: 100%;
+  align-content: start;
+}
+#personAttestationDialog .attestation-documents-content {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+#personAttestationDialog .attestation-doc-panel {
+  background: var(--color-surface-soft);
+}
+#personAttestationDialog .attestation-selected-docs {
+  margin-top: 0;
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-soft);
+}
+#personAttestationDialog .attestation-form--contextual #collectionInformations > .collection-functional-block {
+  gap: var(--space-3);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+#personAttestationDialog .attestation-contextual-content {
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-soft);
+}
+#personAttestationDialog .attestation-contextual-prompt {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+#personAttestationDialog .attestation-contextual-content .attestation-panel {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+#personAttestationDialog .attestation-contextual-content .attestation-panel-head h5 {
+  font-size: var(--text-md);
+}
+#personAttestationDialog .contextual-document-comments .collection-summary-block {
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-soft);
+}
 @media (max-width: 600px) {
   .research-page-heading { flex-direction: column; }
   .research-page-actions { width: 100%; }
@@ -9669,6 +9777,73 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   .research-toolbar .search-bar { flex: 1 1 100%; }
   .research-display-switch { margin-inline-start: auto; }
   .research-other-filter { flex: 1 1 12rem; }
+}
+/* Retouches finales 001D-UX : réutiliser les surfaces Informations, garder
+   le contexte lisible et aligner le pied mobile sur deux rangées fixes. */
+#personAttestationDialog .attestation-doc-panel {
+  background: var(--color-surface);
+}
+#personAttestationDialog .attestation-selected-docs {
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .attestation-doc-panel .attestation-pick-row:not(.is-selected):not(:hover),
+#personAttestationDialog .attestation-doc-panel .field,
+#personAttestationDialog .attestation-doc-panel [data-journey-document-create],
+#personAttestationDialog .attestation-selected-docs > * {
+  background-color: var(--color-surface-raised);
+}
+#personAttestationDialog .attestation-contextual-prompt {
+  margin: 0 0 var(--space-2);
+}
+#personAttestationDialog .attestation-form--contextual #collectionInformations > .collection-functional-block {
+  gap: var(--space-2);
+}
+#personAttestationDialog #personAttestationDialogContext {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  #personAttestationDialog #personAttestationDialogContext {
+    display: block;
+    margin-top: var(--space-1);
+    font-size: var(--text-xs);
+    line-height: 1.35;
+  }
+  #personAttestationDialog[open] {
+    height: min(94dvh, var(--modal-max-height));
+    min-height: min(34rem, 84dvh);
+    max-height: min(94dvh, var(--modal-max-height));
+  }
+  #personAttestationDialog #personAttestationDialogActions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, var(--control-touch));
+    align-items: stretch;
+    width: 100%;
+  }
+  #personAttestationDialog #personAttestationDialogActions > .right {
+    display: contents;
+  }
+  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-cancel] {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  #personAttestationDialog #personAttestationDialogActions [data-collection-previous] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  #personAttestationDialog #personAttestationDialogActions [data-collection-next],
+  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-save] {
+    grid-column: 1 / -1 !important;
+    grid-row: 2 !important;
+    width: 100% !important;
+  }
+  #personAttestationDialog #personAttestationDialogActions > .right > button {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: var(--control-touch);
+  }
 }
 .assertion-editor > form {
   display: flex;

@@ -3174,14 +3174,7 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
    return `<div class="life-journey-form attestation-form${contextualMode ? " attestation-form--contextual" : ""}" data-journey-form>
       ${pendingEntry ? `<p class="hint">${pendingRelation ? "Cette attestation sera enregistrée avec l’union familiale." : "Cette attestation sera enregistrée avec l’élément du Parcours détaillé."}</p>` : ""}
      <section class="collected-step" id="collectionDocuments" data-collected-section="documents">
-       <section class="collection-functional-block" aria-labelledby="journeyAttestationDocumentsTitle">
-         <header class="collected-step-heading">
-           <div class="attestation-section-heading">
-             <h4 id="journeyAttestationDocumentsTitle">Documents justificatifs</h4>
-             <p class="attestation-section-desc">${documentMode ? "Les informations relevées restent attachées au document dont elles proviennent." : "Sélectionnez les documents dont proviennent les informations relevées."}</p>
-           </div>
-         </header>
-         <div class="attestation-form-panel">
+        <div class="attestation-form-panel attestation-documents-content">
         <div class="attestation-doc-panels${documentMode ? " attestation-doc-panels--single" : ""}">
           ${documentMode ? "" : `<div class="attestation-doc-panel">
             <div class="attestation-panel-title-row">
@@ -3207,20 +3200,21 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
           </div>
           <div class="attestation-document-selection" id="journeyDocumentSelection">${journeyDocumentSelectionMarkup()}</div>
         </div>
-         </div>
-       </section>
-    </section>
+        </div>
+      </section>
       <section class="collected-step" id="collectionInformations" data-collected-section="informations" hidden>
-        ${contextualMode ? `<section class="collection-functional-block" aria-labelledby="contextualJustificationTitle"><header class="collected-step-heading"><div class="attestation-section-heading"><h4 id="contextualJustificationTitle">Information à justifier</h4><p>${esc(journeySubjectLabel(journeyEditor.contextualSubjectKey))} · ${esc(journeyContextualFactLabel())}</p></div></header></section>` : ""}
-       <section class="collection-functional-block" aria-labelledby="collectedSectionTitle">
+        <section class="collection-functional-block" aria-labelledby="collectedSectionTitle">
          <header class="collected-step-heading">
            <div class="attestation-section-heading">
-               <h4 id="collectedSectionTitle">${contextualMode ? "Information documentaire" : "Informations et justificatifs"}</h4>
+                <h4 id="collectedSectionTitle">${contextualMode ? "Information à justifier" : "Informations et justificatifs"}</h4>
             </div>
-            ${contextualMode ? "" : '<span class="card-meta" id="collectedSummaryText" aria-live="polite"></span>'}
-         </header>
-         <div class="attestation-form-panel">
-          <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
+             ${contextualMode
+    ? `<button class="btn icon-btn attestation-panel-close" type="button" data-journey-panel-close aria-label="Annuler la modification de l’information" title="Annuler la modification de l’information">${icon("close")}</button>`
+    : '<span class="card-meta" id="collectedSummaryText" aria-live="polite"></span>'}
+          </header>
+          ${contextualMode ? `<p class="attestation-contextual-prompt" id="contextualJustificationPrompt">${esc(journeyContextualJustificationPrompt())}</p>` : ""}
+           <div class="attestation-form-panel${contextualMode ? " attestation-contextual-content" : ""}">
+           <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
           <div class="collected-action-panel" data-collection-action-panel="record"${!contextualMode && journeyAttestationDraft.collectionAction === "record" ? "" : " hidden"}>
            <div data-collected-composer-host>${collectedComposerMarkup({
              composer: collectedComposer || defaultCollectedComposer(),
@@ -3283,6 +3277,88 @@ function journeyContextualFactLabel() {
   const target = journeyComposerTargets().find(value =>
     proofFactIdForTarget(value) === journeyAttestationDraft.composerFactId);
   return target?.label || target?.targetType || "fait concerné";
+}
+
+function journeyAttestationTitle() {
+  const editor = journeyEditor;
+  const action = editor?.mode === "edit" ? "Modifier" : "Ajouter";
+  const factTarget = journeyComposerTargets().find(value =>
+    proofFactIdForTarget(value) === editor?.contextualFactId);
+  const factType = factTarget?.targetType || "";
+  const kindLabels = {
+    birth: "de naissance",
+    death: "de décès",
+    marriage: "de mariage",
+    residence: "de résidence",
+    profession: "de profession",
+    event: "d’événement de vie"
+  };
+  let subject = kindLabels[editor?.entryKind]
+    || (/birth/i.test(factType) ? kindLabels.birth
+      : /death/i.test(factType) ? kindLabels.death
+        : /union/i.test(factType) ? kindLabels.marriage
+          : /residence/i.test(factType) ? kindLabels.residence
+            : /profession/i.test(factType) ? kindLabels.profession
+              : /lifeEvent/i.test(factType) ? kindLabels.event : "");
+  if (editor?.entryKind === "event") {
+    const item = activePersonPageItem;
+    const entry = item && personLifeList(item, journeyFieldFor(editor.entryKind))
+      .find(value => value.id === editor.entryId);
+    const eventLabel = entry ? lifeEventKindLabel(entry.kind) || entry.label : "";
+    if (eventLabel) subject = `de ${eventLabel.toLocaleLowerCase("fr-FR")}`;
+  }
+  return subject ? `${action} un justificatif ${subject}` : `${action} un justificatif`;
+}
+
+function journeyContextualJustificationPrompt() {
+  const target = journeyComposerTargets().find(value =>
+    proofFactIdForTarget(value) === journeyAttestationDraft.composerFactId);
+  const fact = journeyContextualFactLabel();
+  const documentItem = documents.find(value => value.id === journeyAttestationDraft.composerDocumentId);
+  const documentName = documentItem ? ` « ${documentDisplayLabel(documentItem)} »` : "";
+  const normalizedLabel = String(fact || "").trim();
+  const subject = normalizedLabel
+    .replace(/^(date|période|lieu)\s+(de\s+)?/i, "")
+    .toLocaleLowerCase("fr-FR") || "information";
+  const phrase = target?.valueType === "date" || /date|période/i.test(normalizedLabel)
+    ? `la date ou période de ${subject} telle qu’elle figure`
+    : target?.valueType === "place" || /lieu/i.test(normalizedLabel)
+      ? `le lieu de ${subject} tel qu’il figure`
+      : /profession/i.test(normalizedLabel)
+        ? "la profession telle qu’elle figure"
+      : `l’information « ${normalizedLabel.toLocaleLowerCase("fr-FR")} » telle qu’elle figure`;
+  return `Renseignez ${phrase} dans le document${documentName}.`;
+}
+
+function applyContextualJustificationPresentation() {
+  const form = $("personAttestationDialogBody")?.querySelector(".attestation-form");
+  if (!form) return;
+  form.classList.add("attestation-form--contextual");
+  const title = $("collectedSectionTitle");
+  if (title) title.textContent = "Information à justifier";
+  const summary = $("collectedSummaryText");
+  if (summary) {
+    const close = document.createElement("button");
+    close.className = "btn icon-btn attestation-panel-close";
+    close.type = "button";
+    close.dataset.journeyPanelClose = "";
+    close.setAttribute("aria-label", "Annuler la modification de l’information");
+    close.title = "Annuler la modification de l’information";
+    close.innerHTML = icon("close");
+    summary.replaceWith(close);
+  }
+  const section = $("collectionInformations")?.querySelector(":scope > .collection-functional-block");
+  const panel = section?.querySelector(".attestation-form-panel");
+  if (panel) panel.classList.add("attestation-contextual-content");
+  const prompt = $("contextualJustificationPrompt") || (() => {
+    const node = document.createElement("p");
+    node.className = "attestation-contextual-prompt";
+    node.id = "contextualJustificationPrompt";
+    panel?.before(node);
+    return node;
+  })();
+  if (prompt && panel && prompt.parentElement !== panel.parentElement) panel.parentElement.insertBefore(prompt, panel);
+  if (prompt) prompt.textContent = journeyContextualJustificationPrompt();
 }
 
 /* ------------------------------------------------------------------
@@ -3548,7 +3624,14 @@ function openPersonProofRevisionInCollection(button, proofId) {
   journeyAttestationDraft.panel = "info";
   journeyAttestationDraft.associations = journeyExistingAssociations([data.documentId]);
   editJourneyAssociation(match.key);
-  $("personAttestationDialogTitle").textContent = "Modifier un justificatif";
+  applyContextualJustificationPresentation();
+  $("personAttestationDialogTitle").textContent = journeyAttestationTitle();
+  $("personAttestationDialogContext").textContent = [
+    journeyPersonPrincipalName(person(personId)),
+    journeyContextualFactLabel(),
+    documentaryValueSummary(data.sourceValue, data.referenceDateInfo),
+    documentDisplayLabel(documents.find(item => item.id === data.documentId) || { title: data.documentId })
+  ].filter(Boolean).join(" · ");
   refreshCollectionNavigation();
   if (personDraftCollectionSessionBaseline) {
     personDraftCollectionSessionBaseline.initialSignature = personDraftCollectionModalSignature();
@@ -5145,8 +5228,9 @@ function journeyPersonDocumentTitle(record) {
 function journeyPersonPrincipalName(record) {
   if (!record || typeof record !== "object") return "";
   const firstName = typeof record.firstName === "string" ? record.firstName.trim() : "";
+  const middleName = typeof record.middleName === "string" ? record.middleName.trim() : "";
   const lastName = typeof record.lastName === "string" ? record.lastName.trim() : "";
-  return [firstName, lastName].filter(Boolean).join(" ") || journeyPersonLabel(record);
+  return [firstName, middleName, lastName].filter(Boolean).join(" ") || journeyPersonLabel(record);
 }
 
 function journeyRelationOptionsMarkup(current) {
@@ -5175,10 +5259,10 @@ function journeyInfoPanelMarkup(item) {
   const sourceDate = selectedTarget?.valueType === "date" || ["person.profession.label", "person.residence.place", "person.profession.place"].includes(selectedTarget?.targetType);
   const phrase = journeyRelationPhrase();
   return `<div class="attestation-panel" data-journey-attestation-panel="info" id="journeyInfoPanel">
-      <div class="attestation-panel-head">
+      ${contextualMode ? "" : `<div class="attestation-panel-head">
         <h5>${draft.editingAssociationKey ? "Modifier la justification" : "Justifier une information existante"}</h5>
         <button class="btn icon-btn attestation-panel-close" type="button" data-journey-panel-close aria-label="Annuler la modification de l’information" title="Annuler la modification de l’information">${icon("close")}</button>
-      </div>
+      </div>`}
       ${contextualMode ? "" : `<div class="attestation-field" data-attestation-field="subject">
         <div class="attestation-field-body collection-person-picker">
           <label class="attestation-field-label" for="journeyAssociationSubjectSearch">Qui est concerné ?</label>
@@ -5194,7 +5278,7 @@ function journeyInfoPanelMarkup(item) {
             <select class="field" id="journeyAssociationFact" data-journey-association-fact>${journeyAssociationFactOptionsMarkup()}</select>
           </div>
         </div>`}
-        ${contextualMode ? `<p class="card-meta" id="contextualDocumentLabel"></p><input type="hidden" id="journeyAssociationDocument" data-journey-association-document value="${esc(draft.composerDocumentId)}">` : `<div class="attestation-field" data-attestation-field="document">
+        ${contextualMode ? `<input type="hidden" id="journeyAssociationDocument" data-journey-association-document value="${esc(draft.composerDocumentId)}">` : `<div class="attestation-field" data-attestation-field="document">
           <div class="attestation-field-body">
             <label class="attestation-field-label" for="journeyAssociationDocument">Par quel document ?</label>
             <select class="field" id="journeyAssociationDocument" data-journey-association-document>${journeyAssociationDocumentOptionsMarkup()}</select>
@@ -5430,11 +5514,10 @@ function renderJourneyAssociationPanels(item = journeyProofCurrentItem()) {
   const host = $("journeyAssociationPanelHost");
   if (host) host.innerHTML = journeyAssociationPanelsMarkup(item);
   if (journeyEditor?.contextualMode) {
-    const record = documents.find(candidate => candidate.id === journeyAttestationDraft.composerDocumentId);
-    const label = $("contextualDocumentLabel");
-    if (label) label.textContent = record ? `Document concerné : ${documentDisplayLabel(record)}` : "Sélectionnez un document pour préparer son justificatif.";
     const input = $("journeyAssociationDocument");
     if (input) input.value = journeyAttestationDraft.composerDocumentId;
+    const prompt = $("contextualJustificationPrompt");
+    if (prompt) prompt.textContent = journeyContextualJustificationPrompt();
   }
   synchronizeJourneyNativeDateVisuals(host || document);
   revealActiveJourneyDateOptions(host || document);
@@ -6102,7 +6185,21 @@ function journeyAttestationDialogContext() {
     const value = pending?.values || {};
     const summary = editor.entryKind === "residence" ? value.place : editor.entryKind === "profession" ? value.label : [lifeEventKindLabel(value.kind), value.label].filter(Boolean).join(" · ");
     context = summary ? `${category} · ${summary}` : category;
-  } else if (["birth", "death", "marriage"].includes(editor.entryKind)) context = category;
+  } else if (["birth", "death", "marriage"].includes(editor.entryKind)) {
+    const item = activePersonPageItem || person($("personId")?.value || "");
+    if (editor.entryKind === "birth" || editor.entryKind === "death") {
+      const dateInfo = editor.entryKind === "birth" ? item?.birthDateInfo : item?.deathDateInfo;
+      const legacyDate = editor.entryKind === "birth" ? item?.birthDate : item?.deathDate;
+      const place = editor.entryKind === "birth" ? item?.place : item?.deathPlace;
+      const date = formatGenealogyDate(dateInfo, legacyDate);
+      context = [category, date !== "—" ? date : "", place || ""].filter(Boolean).join(" · ");
+    } else {
+      const family = families.find(value => value.id === editor.entryId)
+        || families.find(value => (value.partnerIds || []).includes(item?.id));
+      const date = family ? formatGenealogyDate(family.unionDateInfo, family.marriageDate) : "—";
+      context = [category, date !== "—" ? date : "", family?.unionPlace || family?.marriagePlace || ""].filter(Boolean).join(" · ");
+    }
+  }
   else {
     const item = activePersonPageItem;
     const entry = item && personLifeList(item, journeyFieldFor(editor.entryKind)).find(value => value.id === editor.entryId);
@@ -6112,8 +6209,7 @@ function journeyAttestationDialogContext() {
      l'attestation (événement, union, résumé) reste visible à côté. */
   const personItem = activePersonPageItem || person($("personId")?.value || "");
   const personName = personItem ? journeyPersonPrincipalName(personItem) : "";
-  const owner = personName ? `Personne concernée : ${personName}` : "";
-  return [owner, context].filter(Boolean).join(" · ");
+   return [personName, context].filter(Boolean).join(" · ");
 }
 function journeyAttestationDialogFocusSelector() {
   const editor = journeyEditor;
@@ -6144,7 +6240,7 @@ function openJourneyAttestationDialog(returnFocus = null, scrollSnapshot = null)
   }
   form.querySelector(".life-journey-form-actions")?.remove();
   const dialog = $("personAttestationDialog");
-  $("personAttestationDialogTitle").textContent = journeyEditor.mode === "edit" ? "Modifier un justificatif" : "Ajouter un justificatif";
+  $("personAttestationDialogTitle").textContent = journeyAttestationTitle();
   $("personAttestationDialogContext").textContent = journeyAttestationDialogContext();
   $("personAttestationDialogBody").replaceChildren(form);
   journeyAttestationDialogReturnFocus = returnFocus;
@@ -6177,8 +6273,8 @@ function openJourneyAttestationDialog(returnFocus = null, scrollSnapshot = null)
       journeyPrefillComposerFactForEntry(journeyEditor.entryKind, journeyEditor.entryId);
      journeyEditor.contextualFactId = journeyAttestationDraft.composerFactId;
      renderJourneyAssociationPanels();
-     const identity = $("personAttestationDialogBody")?.querySelector("#contextualJustificationTitle")?.parentElement?.querySelector("p");
-     if (identity) identity.textContent = `${journeySubjectLabel(journeyAttestationDraft.composerSubject)} · ${journeyContextualFactLabel()}`;
+      const prompt = $("personAttestationDialogBody")?.querySelector("#contextualJustificationPrompt");
+      if (prompt) prompt.textContent = journeyContextualJustificationPrompt();
    }
    renderJourneyDocumentSelection();
   refreshCollectionNavigation();
@@ -6233,7 +6329,9 @@ function openDocumentCollectionDialog(documentId, { research = false, personId =
   const form = formRoot.firstElementChild;
   form?.querySelector(".life-journey-form-actions")?.remove();
   $("personAttestationDialogTitle").textContent = purpose === "proof" ? "Ajouter un justificatif" : "Relever des informations";
-  $("personAttestationDialogContext").textContent = record ? documentDisplayLabel(record)
+  $("personAttestationDialogContext").textContent = personDraft && contextPerson
+    ? [journeyPersonPrincipalName(contextPerson), record ? documentDisplayLabel(record) : ""].filter(Boolean).join(" · ")
+    : record ? documentDisplayLabel(record)
     : contextPerson ? `Recherches — ${journeyPersonLabel(contextPerson)}`
       : "Recherches — choisissez les documents d’origine";
   /* Libellé contextuel de l'action : la collecte s'enregistre d'un bloc,
@@ -6343,8 +6441,9 @@ function openPendingRelationAttestation(kind, attestationId = "") {
   formRoot.innerHTML = form;
   const formElement = formRoot.firstElementChild;
   formElement?.querySelector(".life-journey-form-actions")?.remove();
-  $("personAttestationDialogTitle").textContent = existing ? "Modifier un justificatif" : "Ajouter un justificatif";
-  $("personAttestationDialogContext").textContent = "Union familiale · création de relation";
+  $("personAttestationDialogTitle").textContent = journeyAttestationTitle();
+  $("personAttestationDialogContext").textContent = [journeyPersonPrincipalName(item), "Union familiale · création de relation"]
+    .filter(Boolean).join(" · ");
   $("personAttestationDialogBody").replaceChildren(formElement);
   journeyAttestationDialogReturnFocus = document.activeElement;
   journeyAttestationDialogReturnSelector = `#${kind}UnionAttestationControl [data-pending-relation-attestation-add]`;
@@ -7562,9 +7661,6 @@ function handlePersonPageContentClick(event) {
          draft.composerDocumentId = draft.documentIds.find(documentId => !journeyContextHasAssociation(documentId)) || "";
         const documentInput = $("journeyAssociationDocument");
         if (documentInput) documentInput.value = draft.composerDocumentId;
-        const record = documents.find(candidate => candidate.id === draft.composerDocumentId);
-        const label = $("contextualDocumentLabel");
-        if (label) label.textContent = record ? `Document concerné : ${documentDisplayLabel(record)}` : "";
       }
       if (draft.editingAssociationKey
         || (draft.composerDocumentId && !journeyContextHasAssociation(draft.composerDocumentId))) {
