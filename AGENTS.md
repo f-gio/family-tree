@@ -85,3 +85,12 @@ The Firestore database holds **real production genealogical data** (people, rela
 
 ## Arrêt obligatoire (ne pas publier, documenter)
 Suspendre l'intervention et expliquer le blocage si : échec de test ou artefact incohérent · diff dépassant le périmètre du lot · projet cible ambigu · `firestore.rules` modifié sans `test:firestore` · modification locale étrangère détectée · doute sur un contrat historique ou sur l'état réel d'un environnement distant. Conserver les journaux ; ne jamais corriger en élargissant le périmètre.
+
+## Continuité des missions
+- Ouvrir une nouvelle session OpenCode pour chaque nouvelle mission.
+- Avant toute implémentation, enregistrer le contrat utilisateur intégral dans `maintenance-recette/MISSION-[ID]-CONTRACT.md` et vérifier que tous ses objectifs, contraintes et critères d'acceptation y figurent.
+- Initialiser `maintenance-recette/MISSION-[ID]-STATE.json` (avancement, décisions, blocages, prochaine action) et `maintenance-recette/MISSION-[ID]-ACCEPTANCE.md` (un résultat et une preuve par critère). Ces fichiers restent locaux sauf décision explicite contraire.
+- Actualiser l'état et renseigner le registre à chaque jalon significatif. Un rapport intermédiaire n'est pas une clôture : poursuivre les opérations autorisées jusqu'à la livraison ou un blocage réel; sur blocage partiel, continuer les travaux indépendants.
+- En cas de perte de contexte, relire dans cet ordre le contrat, l'état, le registre, puis récupérer au besoin les messages depuis l'historique natif en utilisant la CLI qui correspond effectivement à la session. Ne pas demander à l'utilisateur de retransmettre des informations avant d'avoir épuisé ces possibilités locales. Ne jamais transmettre un export non expurgé à un service externe.
+- Limiter les lectures et sorties de commandes au nécessaire; conserver localement les journaux détaillés lorsque requis et présenter les synthèses avec les erreurs pertinentes. Ne jamais masquer un échec. Ne pas changer le modèle, le fournisseur ou les paramètres de compaction sans autorisation explicite.
+- Avant livraison, relire le contrat, vérifier chaque critère applicable et l'associer à une preuve. Distinguer tests automatisés, simulations et essais physiques; ne pas déduire la conformité individuelle d'un résultat global; vérifier que les parcours correspondent aux actions réellement effectuées par l'utilisateur. Respecter les règles de livraison et de gouvernance existantes.
