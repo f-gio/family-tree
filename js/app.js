@@ -3518,6 +3518,11 @@ function openPersonProofRevisionInCollection(button, proofId) {
   openDocumentCollectionDialog(data.documentId, {
     personId, purpose: "proof", personDraft: true
   });
+  /* Le premier rendu du formulaire change le jeton d'éditeur et initialise le
+     brouillon générique, ce qui vide les documents posés avant son rendu.
+     Réinjecter ici le document source de la Preuve avant d'éditer l'association. */
+  journeyAttestationDraft.documentIds = [data.documentId];
+  renderJourneyDocumentSelection();
   journeyEditor.mode = "edit";
   journeyEditor.entryId = data.documentId;
   journeyEditor.contextualMode = true;
@@ -3714,6 +3719,18 @@ function collectionComposerDirty() {
   return journeyAttestationDraft.panel === "info" || journeyAttestationDraft.justificationDirty;
 }
 
+function journeyComposerDateValue() {
+  const fields = document.querySelector("#journeyInfoPanel .attestation-source-value-fields");
+  if (!fields?.querySelector("[data-journey-date]")) return { ok: false, date: null };
+  return buildLifeDate(readJourneyDateRaw(fields));
+}
+
+function syncJourneyComposerDateFromForm() {
+  const result = journeyComposerDateValue();
+  journeyAttestationDraft.composerSourceDateInfo = result.ok ? result.date : null;
+  return result;
+}
+
 function collectionComposerValid() {
   const draft = journeyAttestationDraft;
   if (draft.collectionAction === "record") {
@@ -3733,6 +3750,10 @@ function collectionComposerValid() {
     if (!draft.composerSubject || !target || !draft.documentIds.includes(draft.composerDocumentId)) return false;
     if (relationKind) return subject?.kind === "person" && Boolean(draft.composerSecondId);
     if (journeyVitalStatusTarget(target) || target.valueType === "date") {
+      if (journeyEditor?.personDraftMode === true) {
+        const sourceDate = journeyComposerDateValue();
+        return sourceDate.ok && Boolean(sourceDate.date);
+      }
       return Boolean(draft.composerSourceDateInfo || document.querySelector("#journeyInfoPanel [data-journey-date]"));
     }
     return Boolean((draft.composerSourceText || "").trim() || draft.composerSecondId);
@@ -5735,6 +5756,18 @@ function editJourneyAssociation(key) {
   draft.composerSourceDateInfo = sourceValue && typeof sourceValue === "object" && !LIFE_DATE_TYPES.includes(sourceValue.type)
     ? sourceValue.dateInfo || null
     : sourceValue && typeof sourceValue === "object" && LIFE_DATE_TYPES.includes(sourceValue.type) ? sourceValue : null;
+  const selectedTarget = journeyComposerTargets().find(value => value.id === draft.composerFactId);
+  if (selectedTarget?.valueType === "date" && !draft.composerSourceDateInfo) {
+    const legacyText = typeof sourceValue === "string" ? sourceValue.trim()
+      : sourceValue && typeof sourceValue === "object" ? String(sourceValue.value ?? "").trim() : "";
+    if (/^\d{1,4}$/.test(legacyText)) {
+      const year = Number(legacyText);
+      if (year >= 1 && year <= 9999) draft.composerSourceDateInfo = { type: "year", year };
+    } else if (legacyText) {
+      const normalized = normalizeGenealogyDate({ type: "exact", value: legacyText });
+      if (normalized.type === "exact") draft.composerSourceDateInfo = normalized;
+    }
+  }
   draft.secondQuery = "";
   draft.secondSearchOpen = false;
   renderJourneyAssociationPanels();
@@ -5936,8 +5969,9 @@ function addJourneyAssociation() {
   draft.editingAssociationSnapshot = null;
   draft.composerSecondId = "";
   draft.secondQuery = "";
-  draft.panel = journeyEditor?.contextualMode ? "info" : "";
-  draft.collectionAction = journeyEditor?.contextualMode ? "justify" : "";
+  const personDraftContext = journeyEditor?.personDraftMode === true;
+  draft.panel = journeyEditor?.contextualMode && !personDraftContext ? "info" : "";
+  draft.collectionAction = journeyEditor?.contextualMode && !personDraftContext ? "justify" : "";
   draft.justificationDirty = false;
   draft.justificationDirty = false;
   renderJourneyAssociationList();
@@ -7290,6 +7324,10 @@ function handlePersonPageContentClick(event) {
   if (journeyDateType) {
     if (journeyDateType.closest("#journeyInfoPanel")) journeyAttestationDraft.justificationDirty = true;
     applyJourneyDateTypeToggle(journeyDateType);
+    if (journeyDateType.closest("#journeyInfoPanel .attestation-source-value-fields")) {
+      syncJourneyComposerDateFromForm();
+      refreshCollectionNavigation();
+    }
     return;
   }
   const visibilityToggle = event.target.closest(".life-journey-switch");
@@ -7664,6 +7702,12 @@ $("personAttestationDialog").addEventListener("input", event => {
   const contextualComment = event.target.closest("[data-contextual-document-comment]");
   if (contextualComment) {
     journeyAttestationDraft.contextualComments[contextualComment.dataset.contextualDocumentComment] = contextualComment.value;
+    return;
+  }
+  const composerDateInput = event.target.closest("#journeyInfoPanel .attestation-source-value-fields [data-journey-date] input");
+  if (composerDateInput) {
+    syncJourneyComposerDateFromForm();
+    refreshCollectionNavigation();
     return;
   }
   /* Collecte documentaire : chaque champ du composer écrit dans l'état,

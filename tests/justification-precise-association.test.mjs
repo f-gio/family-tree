@@ -341,9 +341,14 @@ test("collecte globale en trois onglets : associations documentaires et relation
 
     /* Champ 1 : personne présélectionnée, suggestions réelles, recherche globale. */
     assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "", "aucune personne contextuelle n’est imposée");
+    assert.equal(await page.locator("#journeyAssociationSubjectSearch").getAttribute("placeholder"),
+      "Recherchez une personne dans l'arbre", "R01.1 : l’aide de saisie est visible dès l’ouverture");
     assert.deepEqual(await page.evaluate(() => window.__preciseProofTest.subjectState()),
       { selected: "", query: "" }, "D01/D02 : ni sélection interne ni recherche préremplie à l’ouverture");
     await page.locator("#journeyAssociationSubjectSearch").click();
+    assert.equal(await page.locator("#journeySubjectResults [data-journey-subject-pick]").first()
+      .getAttribute("data-journey-subject-pick"), "person:precise-a",
+    "R01.1 : la personne actuellement affichée dans la fiche est proposée en premier");
     const initiallyVisible = await page.locator("#journeySubjectResults [data-journey-subject-pick]").evaluateAll(rows => {
       const list = document.getElementById("journeySubjectResults").getBoundingClientRect();
       return rows.filter(row => {

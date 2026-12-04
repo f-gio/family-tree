@@ -9,6 +9,7 @@ const captureDir = process.env.MISSION_001_SCREENSHOT_DIR
   || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001b-captures";
 const hooks = `
 window.__mission001 = {
+  stageStates: [],
   collectionWrites: [],
   proofWrites: [],
   assertionWrites: [],
@@ -26,8 +27,15 @@ window.__mission001 = {
       this.proofRevisionWrites.push(structuredClone(payload));
       const proof = genealogyRecords.genealogyProofs.find(item => item.id === payload.id);
       if (proof && payload.data) {
+        const previous = structuredClone(proof.data);
+        genealogyRecords.genealogyProofRevisions.push({
+          id: payload.revisionId, objectId: payload.id, data: previous
+        });
         proof.data = { ...proof.data, ...structuredClone(payload.data) };
         proof.revisionId = payload.revisionId;
+        localStorage.setItem("mission001-saved-proof", JSON.stringify({
+          head: structuredClone(proof), revisions: structuredClone(genealogyRecords.genealogyProofRevisions)
+        }));
       }
       return { ok: true };
     }
@@ -60,7 +68,7 @@ window.__mission001 = {
         title: "Source synthétique", documentIds: ["mission-doc-a"]
       } }], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [],
       genealogyProofs: [{ id: "mission-proof-a", data: {
-        id: "mission-proof-a", factId: "fact~person~mission-person~birth", factType: "birth",
+        id: "mission-proof-a", factId: "fact~person~mission-person~birth.date", factType: "person.birth.date",
         personIds: ["mission-person"], documentId: "mission-doc-a", relation: "supports",
         technicalStatus: "active", sourceValue: "1890", interpretation: ""
       } }],
@@ -85,6 +93,12 @@ window.__mission001 = {
       genealogyFacts: [], genealogyFactRevisions: [],
       genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
     };
+    const savedProof = localStorage.getItem("mission001-saved-proof");
+    if (savedProof) {
+      const saved = JSON.parse(savedProof);
+      genealogyRecords.genealogyProofs = [saved.head];
+      genealogyRecords.genealogyProofRevisions = saved.revisions;
+    }
     genealogyLoaded = true;
     genealogyCollectionsLoaded = new Set([
       "sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions",
@@ -116,6 +130,19 @@ window.__mission001 = {
       composer: collectedComposer && { kind: collectedComposer.kind, freeLabel: collectedComposer.freeLabel, literalValue: collectedComposer.literalValue, originDocumentId: collectedComposer.originDocumentId },
       valid: collectionComposerValid(),
       dirty: collectionComposerDirty(),
+      collectionAction: journeyAttestationDraft.collectionAction,
+      panel: journeyAttestationDraft.panel,
+      composerFactId: journeyAttestationDraft.composerFactId,
+      composerDocumentId: journeyAttestationDraft.composerDocumentId,
+      composerSourceText: journeyAttestationDraft.composerSourceText,
+      composerSourceDateInfo: structuredClone(journeyAttestationDraft.composerSourceDateInfo),
+      documentIds: [...journeyAttestationDraft.documentIds],
+      associationDrafts: journeyAttestationDraft.associations.map(item => ({
+        key: item.key, documentId: item.documentId, factId: item.factId,
+        sourceValue: structuredClone(item.sourceValue), existing: item.existing,
+        pendingRevision: item.pendingRevision, proofId: item.proofId
+      })),
+      targets: journeyComposerTargets().map(item => ({ id: item.id, factId: item.factId, targetType: item.targetType })),
       pendingAssociationIds: personPageEditSession ? [...personPageEditSession.pendingAssociationIds] : [],
       stashed: [...journeyDraftAssociations.values()].map(state => state.associations.map(item => ({
         existing: item.existing, proofId: item.proofId, pendingRevision: item.pendingRevision, interpretation: item.interpretation
@@ -129,6 +156,7 @@ window.__mission001 = {
       ,step: journeyAttestationDraft.step
       ,stepDocIds: [...journeyAttestationDraft.documentIds]
       ,subject: journeyAttestationDraft.composerSubject
+      ,stageStates: structuredClone(this.stageStates)
     };
   },
   documentCount() { return documents.length; }
@@ -159,6 +187,16 @@ window.__mission001 = {
       headCount: genealogyRecords.genealogyAssertions.filter(item => item.id === "mission-assertion-a").length,
       revisions: genealogyRecords.genealogyAssertionRevisions
         .map(item => ({ id: item.id, data: structuredClone(item.data) }))
+    };
+  }
+  ,proofState() {
+    const head = genealogyRecords.genealogyProofs.find(item => item.id === "mission-proof-a");
+    return {
+      head: structuredClone(head),
+      headCount: genealogyRecords.genealogyProofs.filter(item => item.id === "mission-proof-a").length,
+      revisions: genealogyRecords.genealogyProofRevisions.map(item => ({
+        id: item.id, data: structuredClone(item.data)
+      }))
     };
   }
   ,reviseAssertion(operation) {
@@ -249,6 +287,15 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       assert.ok(source.includes(draftChunkSave), "le point de stockage des fichiers de document différés est interceptable");
       source = source.replace(draftChunkSave,
         "chunkCount = await window.__mission001.persistDraftDocumentChunks(id, chunkVersion, pending.file);");
+      const openProofDialog = 'openDocumentCollectionDialog(data.documentId, {\n    personId, purpose: "proof", personDraft: true\n  });';
+      assert.ok(source.includes(openProofDialog), "l’ouverture du dialogue de révision est observable dans le harnais");
+      source = source.replace(openProofDialog, `${openProofDialog}\n  window.__mission001.stageStates.push({ phase: "dialog-open", documentIds: [...journeyAttestationDraft.documentIds] });`);
+      const editProofAssociation = "editJourneyAssociation(match.key);";
+      assert.ok(source.includes(editProofAssociation), "le préremplissage de l’association est observable dans le harnais");
+      source = source.replace(editProofAssociation, `${editProofAssociation}\n  window.__mission001.stageStates.push({ phase: "association-edit", documentIds: [...journeyAttestationDraft.documentIds], composerFactId: journeyAttestationDraft.composerFactId });`);
+      const selectedDocAssignment = "journeyAttestationDraft.documentIds = record ? [documentId] : [];";
+      assert.ok(source.includes(selectedDocAssignment), "l’affectation des documents sélectionnés est observable");
+      source = source.replace(selectedDocAssignment, `${selectedDocAssignment}\n  window.__mission001.stageStates.push({ phase: "document-assigned", documentId, recordFound: Boolean(record), documentIds: [...journeyAttestationDraft.documentIds] });`);
       return route.fulfill({ response, body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}` });
     }
     return isAllowedRequest(url, server.baseURL) || url.includes("gstatic.com")
@@ -325,14 +372,94 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "R03 : la personne existante est présélectionnée");
     assert.match(await page.locator("#contextualDocumentLabel").innerText(), /Acte de naissance synthétique/,
       "R03 : le document existant est prérempli");
+    const proofEditStateBefore = await page.evaluate(() => window.__mission001.context());
+    assert.deepEqual(proofEditStateBefore.documentIds, ["mission-doc-a"], "F01 : le document existant reste sélectionné dans le brouillon");
+    assert.deepEqual(proofEditStateBefore.composerSourceDateInfo, { type: "year", year: 1890 },
+      "F01 : une date legacy en année reste préremplie avec sa précision, sans fabriquer de jour");
+    assert.equal(proofEditStateBefore.valid, true, `F01 : le formulaire prérempli est valide : ${JSON.stringify(proofEditStateBefore)}`);
     await page.screenshot({ path: join(captureDir, "D-R03-veritable-crayon-desktop.png"), animations: "disabled" });
-    await page.locator("[data-journey-association-interpretation]").fill("Précision révisée conservée");
+    await page.locator("#journeyDateYear").fill("0");
+    const invalidProofEdit = await page.evaluate(() => window.__mission001.context());
+    assert.equal(invalidProofEdit.valid, false, "F02/F03 : une année invalide n'est pas acceptée par contournement de validation");
+    assert.equal(await page.locator("#personAttestationDialog [data-collection-next]").isEnabled(), false,
+      "F02/F03 : Mettre à jour reste désactivé tant que la valeur est invalide");
+    await page.locator("#journeyDateYear").fill("1891");
+    const proofEditStateChanged = await page.evaluate(() => window.__mission001.context());
+    assert.deepEqual(proofEditStateChanged.composerSourceDateInfo, { type: "year", year: 1891 },
+      "F02 : la saisie DOM est synchronisée dans l’état du composeur");
+    assert.equal(proofEditStateChanged.valid, true, `F02 : la nouvelle valeur reste valide : ${JSON.stringify(proofEditStateChanged)}`);
+    assert.equal(await page.locator("#personAttestationDialog [data-collection-next]").innerText(), "Mettre à jour",
+      "F03 : l’action correspond à la modification existante");
+    assert.equal(await page.locator("#personAttestationDialog [data-collection-next]").isEnabled(), true,
+      "F03 : Mettre à jour est activé pour une valeur valide");
+    await page.screenshot({ path: join(captureDir, "F02-valeur-modifiee-bouton-actif.png"), animations: "disabled" });
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    const proofDraftAfterUpdate = await page.evaluate(() => window.__mission001.context());
+    assert.equal(proofDraftAfterUpdate.associationDrafts.length, 1, "F04 : la modification met à jour l’association existante, sans doublon");
+    assert.deepEqual(proofDraftAfterUpdate.associationDrafts[0].sourceValue, { type: "year", year: 1891 },
+      "F04 : la valeur modifiée est préparée dans le brouillon Personne");
+    assert.equal(proofDraftAfterUpdate.associationDrafts[0].pendingRevision, true,
+      "F04 : une révision est en attente dans le brouillon, pas encore écrite");
     assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
-      "R03 : modifier le justificatif ne crée pas immédiatement une révision officielle");
+      "F04 : Mettre à jour ne crée pas immédiatement de révision officielle");
     await page.locator("[data-journey-attestation-cancel]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    const proofDraftAfterCancel = await page.evaluate(() => window.__mission001.context());
+    assert.equal(proofDraftAfterCancel.associationDrafts.some(item => item.pendingRevision), false,
+      "F05 : annuler la modale retire toute révision en attente");
     assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
-      "R03 : annuler la modale abandonne la révision sans écriture");
+      "F05 : annuler la modale ne produit aucune écriture définitive");
+
+    await page.locator('#personPageEditHost button[data-edit-genealogy-proof="mission-proof-a"]').click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    await page.locator("#journeyDateYear").fill("1892");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    assert.equal(await page.locator("#personAttestationDialog [data-journey-attestation-save]").isEnabled(), true,
+      `F06 : la révision préparée doit pouvoir être transférée au brouillon Personne : ${JSON.stringify(await page.evaluate(() => window.__mission001.context()))}`);
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
+      "F06 : annuler la fiche Personne abandonne la révision de justificatif préparée");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personPageEditHost button[data-edit-genealogy-proof="mission-proof-a"]').click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    await page.locator("#journeyDateYear").fill("1893");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
+      "F07 : aucune écriture officielle avant l’enregistrement de la fiche Personne");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => window.__mission001.proofRevisionWrites.length === 1);
+    const savedProofState = await page.evaluate(() => window.__mission001.proofState());
+    assert.equal(savedProofState.head.id, "mission-proof-a", "F08 : l’identifiant du justificatif existant est conservé");
+    assert.equal(savedProofState.headCount, 1, "F08 : aucun doublon de justificatif n’est créé");
+    assert.equal(savedProofState.head.data.sourceValue.year, 1893, "F07 : la nouvelle année est enregistrée");
+    assert.equal(savedProofState.revisions.length, 1, "F08 : une révision historique est conservée");
+    assert.equal(savedProofState.revisions[0].data.sourceValue, "1890", "F08 : la valeur antérieure reste dans l’historique");
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => window.__authReadyForMission001);
+    await page.evaluate(() => window.__mission001.seed());
+    assert.equal((await page.evaluate(() => window.__mission001.proofState())).head.data.sourceValue.year, 1893,
+      "F07 : le rechargement relit la nouvelle année persistée dans le stockage synthétique");
+    await page.waitForSelector('#directoryList [data-directory-person="mission-person"]');
+    await openPerson(page);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personPageEditHost button[data-edit-genealogy-proof="mission-proof-a"]').click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.deepEqual((await page.evaluate(() => window.__mission001.context())).composerSourceDateInfo,
+      { type: "year", year: 1893 }, "F07 : après rechargement, la nouvelle année est relue depuis le justificatif");
+    await page.locator("[data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.evaluate(() => { window.__mission001.proofRevisionWrites.length = 0; });
+
     await page.locator("#genealogyProposeProofForPersonBtn").click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     await selectDocument(page, "mission-doc-a", "Acte de naissance synthétique");
