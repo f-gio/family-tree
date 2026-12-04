@@ -8983,7 +8983,7 @@ details.attestation-form-section:not([open]) > summary.attestation-section-head 
   margin: var(--space-3) 0;
   border: var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--color-surface-soft);
+  background: var(--color-surface);
 }
 .collected-suggestions > summary {
   display: flex;
@@ -9541,8 +9541,14 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   #personAttestationDialog #personAttestationDialogActions > .right { display: contents; }
   #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-cancel] { grid-column: 1; grid-row: 1; }
   #personAttestationDialog #personAttestationDialogActions [data-collection-previous] { grid-column: 2; grid-row: 1; }
-  #personAttestationDialog #personAttestationDialogActions [data-collection-next],
-  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-save] {
+  #personAttestationDialog #personAttestationDialogActions [data-collection-next]:not([hidden]),
+  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-save]:not([hidden]) {
+    grid-column: 2;
+    grid-row: 1;
+    width: 100%;
+  }
+  #personAttestationDialog #personAttestationDialogActions:has([data-collection-previous]:not([hidden])) [data-collection-next]:not([hidden]),
+  #personAttestationDialog #personAttestationDialogActions:has([data-collection-previous]:not([hidden])) [data-journey-attestation-save]:not([hidden]) {
     grid-column: 1 / -1 !important;
     grid-row: 2 !important;
     width: 100% !important;
@@ -9558,6 +9564,128 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   }
   #personAttestationDialog .collected-item-actions {
     justify-self: end;
+  }
+}
+
+/* V64 — trois surfaces, listes dimensionnées par l'espace disponible et
+   formulaires contextualisés resserrés sans changer la coque de modale. */
+#personAttestationDialog .attestation-selected-docs {
+  padding: var(--space-3);
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+#personAttestationDialog .attestation-selected-docs .attestation-document-chip {
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .attestation-quick-docs,
+#personAttestationDialog .attestation-library-results {
+  max-height: min(34rem, 42vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#personAttestationDialog .collected-unknown-person {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+}
+#personAttestationDialog .collected-unknown-person label {
+  grid-column: 1 / -1;
+  color: var(--color-text-label);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+#personAttestationDialog .collected-unknown-person .field {
+  min-width: 0;
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .collected-unknown-person .btn {
+  min-height: var(--control-touch);
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .collected-unknown-person .btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+#personAttestationDialog #collectedComposerKind option.collected-kind-free-option {
+  font-weight: var(--weight-bold);
+}
+#personAttestationDialog .collected-prepared-items[hidden] {
+  display: none !important;
+}
+#personAttestationDialog .collected-prepared-items > h5 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+#personAttestationDialog .collected-prepared-items > .collected-items-list {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+#personAttestationDialog .collected-prepared-items .collected-item {
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .contextual-document-comments {
+  display: grid;
+  gap: var(--space-3);
+}
+#personAttestationDialog .contextual-document-comments .collection-summary-block {
+  background: var(--color-surface);
+}
+#personAttestationDialog .contextual-document-comments .collection-summary-block > h5 {
+  color: var(--color-text-label);
+  font: var(--weight-semibold) var(--text-sm)/1.35 var(--font-ui);
+}
+#personAttestationDialog .contextual-document-comments .attestation-comment-field {
+  min-height: 5.5rem;
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .attestation-contextual-prompt {
+  margin: calc(-1 * var(--space-2)) 0 0;
+  color: var(--color-text-muted);
+}
+#personAttestationDialog .attestation-contextual-content {
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--color-surface);
+}
+#personAttestationDialog .attestation-contextual-content .field {
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .attestation-contextual-content .attestation-reference-date {
+  background: var(--color-surface-raised);
+}
+#personAttestationDialog .attestation-contextual-content .date-type-switch {
+  gap: var(--space-1);
+}
+#personAttestationDialog .attestation-contextual-content .date-type-switch button {
+  min-height: var(--control-touch);
+}
+#personAttestationDialog .life-journey-form-actions {
+  gap: var(--space-2);
+}
+@media (max-width: 760px) {
+  #personAttestationDialog .attestation-quick-docs,
+  #personAttestationDialog .attestation-library-results {
+    max-height: none;
+    overflow-y: visible;
+    overscroll-behavior: auto;
+  }
+  #personAttestationDialog .collected-unknown-person {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+@media (max-width: 360px) {
+  #personAttestationDialog .collected-unknown-person {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #personAttestationDialog .collected-unknown-person label {
+    grid-column: auto;
   }
 }
 /* Socle Recherches : quatre entrées communes, accessibles sur petits écrans. */
@@ -9725,7 +9853,7 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   background: transparent;
 }
 #personAttestationDialog .attestation-doc-panel {
-  background: var(--color-surface-soft);
+  background: var(--color-surface);
 }
 #personAttestationDialog .attestation-selected-docs {
   margin-top: 0;
@@ -9746,7 +9874,7 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   padding: var(--space-4);
   border: 0;
   border-radius: var(--radius-md);
-  background: var(--color-surface-soft);
+  background: var(--color-surface);
 }
 #personAttestationDialog .attestation-contextual-prompt {
   margin: 0;
@@ -9767,7 +9895,7 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   padding: var(--space-3);
   border: 0;
   border-radius: var(--radius-md);
-  background: var(--color-surface-soft);
+  background: var(--color-surface);
 }
 @media (max-width: 600px) {
   .research-page-heading { flex-direction: column; }
@@ -9784,12 +9912,12 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   background: var(--color-surface);
 }
 #personAttestationDialog .attestation-selected-docs {
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
 }
 #personAttestationDialog .attestation-doc-panel .attestation-pick-row:not(.is-selected):not(:hover),
 #personAttestationDialog .attestation-doc-panel .field,
 #personAttestationDialog .attestation-doc-panel [data-journey-document-create],
-#personAttestationDialog .attestation-selected-docs > * {
+#personAttestationDialog .attestation-selected-docs .attestation-document-chip {
   background-color: var(--color-surface-raised);
 }
 #personAttestationDialog .attestation-contextual-prompt {
@@ -9833,8 +9961,14 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
     grid-column: 2;
     grid-row: 1;
   }
-  #personAttestationDialog #personAttestationDialogActions [data-collection-next],
-  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-save] {
+  #personAttestationDialog #personAttestationDialogActions [data-collection-next]:not([hidden]),
+  #personAttestationDialog #personAttestationDialogActions [data-journey-attestation-save]:not([hidden]) {
+    grid-column: 2;
+    grid-row: 1;
+    width: 100%;
+  }
+  #personAttestationDialog #personAttestationDialogActions:has([data-collection-previous]:not([hidden])) [data-collection-next]:not([hidden]),
+  #personAttestationDialog #personAttestationDialogActions:has([data-collection-previous]:not([hidden])) [data-journey-attestation-save]:not([hidden]) {
     grid-column: 1 / -1 !important;
     grid-row: 2 !important;
     width: 100% !important;

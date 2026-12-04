@@ -406,7 +406,6 @@ window.__conn = {
     });
   },
   addUnknownSubject(label = "Témoin illisible") {
-    document.querySelector("[data-collected-subject-add-unknown]")?.click();
     const input = document.querySelector('[data-collected-field="unknownLabel"]');
     if (!input) return false;
     input.value = label;

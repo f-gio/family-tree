@@ -165,9 +165,8 @@ function dateInfoEditorMarkup(prefix, dateInfo) {
 }
 
 /** Formulaire générique d'ajout (ou d'édition) d'une information relevée.
-    Les champs secondaires vivent dans « Précisions complémentaires » sans
-    jamais dissimuler une erreur : les erreurs de validation restent portées
-    par la carte de l'information. */
+    Les valeurs historiques avancées restent dans le brouillon en édition,
+    sans être exposées dans ce formulaire simplifié. */
 export function collectedComposerMarkup({ composer, documentOptions = [], templateId = null, editing = false, dateEditor = dateInfoEditorMarkup } = {}) {
   const suggestions = collectedSuggestionChips(templateId, composer.templateKey);
   const template = templateId ? findCollectionTemplate(templateId) : null;
@@ -179,12 +178,13 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
     ["Événements et dates", ["date", "place"]],
     ["Famille et unions", ["relationship"]],
     ["Parcours", ["occupation", "event"]],
-    ["Autres", ["administrative-reference", "free-text"]]
+    ["Autres", ["administrative-reference"]]
   ];
   const kindOptions = `<option value=""${composer.kind || composer.templateKey ? "" : " selected"}>Choisir un type d’information</option>`
     + kindOptionGroups.map(([group, kinds]) => `<optgroup label="${escapeHtml(group)}">${kinds.map(kind =>
       `<option value="${escapeHtml(kind)}"${!composer.templateKey && kind === composer.kind ? " selected" : ""}>${escapeHtml(COMMON_KIND_LABELS[kind])}</option>`
     ).join("")}</optgroup>`).join("")
+    + `<option class="collected-kind-free-option" value="free-text"${!composer.templateKey && composer.kind === "free-text" ? " selected" : ""}>${escapeHtml(COMMON_KIND_LABELS["free-text"])}</option>`
     + (template?.items?.length
       ? `<optgroup label="Types précis de ce document">${template.items.map(item =>
         `<option value="template:${escapeHtml(item.key)}"${composer.templateKey === item.key ? " selected" : ""}>${escapeHtml(item.label)}</option>`
@@ -251,52 +251,39 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
         <input class="field" id="collectedSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="collectedSubjectResults" aria-expanded="${composer.subjectSearchOpen === true}" data-collected-subject-search placeholder="Recherchez une personne dans l'arbre" autocomplete="off" value="${escapeHtml(composer.subjectQuery || "")}">
           <div class="attestation-association-list" data-collected-subject-selected aria-label="Personnes sélectionnées"></div>
           <div class="attestation-association-list" id="collectedSubjectResults" role="listbox" data-collected-subject-results></div>
-        <button class="btn small tertiary" type="button" data-collected-subject-add-unknown>Mentionner une personne absente de l’arbre</button>
-        ${composer.unknownOpen ? `<label>Nom ou description figurant dans le document<input class="field" data-collected-field="unknownLabel" value="${escapeHtml(composer.unknownLabel || "")}" maxlength="500"></label><button class="btn small" type="button" data-collected-unknown-confirm>Conserver cette mention</button>` : ""}
+         <div class="collected-unknown-person">
+           <label for="collectedUnknownPerson">Mentionner une personne absente de l’arbre</label>
+           <input class="field" id="collectedUnknownPerson" data-collected-field="unknownLabel" placeholder="Nom ou description figurant dans le document" value="${escapeHtml(composer.unknownLabel || "")}" maxlength="500">
+           <button class="btn small tertiary" type="button" data-collected-unknown-confirm${(composer.unknownLabel || "").trim() ? "" : " disabled"}>Ajouter</button>
+         </div>
       </div>
     </fieldset>
-    <details class="collected-precisions"${composer.precisionsOpen ? " open" : ""}>
-      <summary>Précisions complémentaires</summary>
-      <div class="collected-precisions-grid">
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerNormalized">Valeur normalisée</label>
-          <input class="field" id="collectedComposerNormalized" type="text" data-collected-field="normalizedValue" placeholder="Ex. Marron" value="${escapeHtml(composer.normalizedValue || "")}" maxlength="1000">
-        </div>
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerTranslation">Traduction</label>
-          <input class="field" id="collectedComposerTranslation" type="text" data-collected-field="translation" placeholder="Traduction en français, si utile" value="${escapeHtml(composer.translation || "")}" maxlength="5000">
-        </div>
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerInterpretation">Interprétation</label>
-          <input class="field" id="collectedComposerInterpretation" type="text" data-collected-field="interpretation" placeholder="Lecture retenue, réserve d’interprétation…" value="${escapeHtml(composer.interpretation || "")}" maxlength="5000">
-        </div>
-        ${[["event", "Date de l’événement"], ["reference", "Date de référence"], ["period", "Période effectivement attestée"], ["act", "Date du document"]].filter(([key]) => composer.kind !== "date" || key !== primaryDateKey).map(([key, label]) => dateField(key, label)).join("")}
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerPage">Page ou passage</label>
-          <input class="field" id="collectedComposerPage" type="text" data-collected-field="pageId" placeholder="Page" value="${escapeHtml(composer.pageId || "")}">
-          <input class="field" type="text" data-collected-field="passageId" placeholder="Passage" value="${escapeHtml(composer.passageId || "")}" aria-label="Passage">
-          <input class="field" type="text" data-collected-field="transcriptionRevisionId" placeholder="Révision de transcription (ex. transcription-rev-1)" value="${escapeHtml(composer.transcriptionRevisionId || "")}" aria-label="Révision de transcription">
-        </div>
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerComments">Commentaire</label>
-          <input class="field" id="collectedComposerComments" type="text" data-collected-field="comments" placeholder="Précision utile à la lecture" value="${escapeHtml(composer.comments || "")}" maxlength="4000">
-        </div>
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerReadingUncertainty">Incertitude de lecture</label>
-          <select class="field" id="collectedComposerReadingUncertainty" data-collected-field="readingUncertainty">${optionList(Object.keys(UNCERTAINTY_LABELS), composer.readingUncertainty || "certain", UNCERTAINTY_LABELS)}</select>
-        </div>
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerIdentificationUncertainty">Incertitude d’identification</label>
-          <select class="field" id="collectedComposerIdentificationUncertainty" data-collected-field="identificationUncertainty">${optionList(Object.keys(UNCERTAINTY_LABELS), composer.identificationUncertainty || "certain", UNCERTAINTY_LABELS)}</select>
-        </div>
-        <div class="collected-field">
-          <label class="field-label" for="collectedComposerInterpretationUncertainty">Incertitude d’interprétation</label>
-          <select class="field" id="collectedComposerInterpretationUncertainty" data-collected-field="interpretationUncertainty">${optionList(Object.keys(UNCERTAINTY_LABELS), composer.interpretationUncertainty || "certain", UNCERTAINTY_LABELS)}</select>
-        </div>
-      </div>
-    </details>
-    <button class="btn small tertiary" type="button" data-collection-discard>Abandonner cette saisie</button>
   </div>`;
+}
+
+/** Les propriétés masquées par le formulaire simplifié restent inchangées en
+ * édition; seule la date principale, lorsqu'elle est affichée, est éditable. */
+export function preserveCollectedEntryDetails(existing = {}, updated = {}, visibleDateKey = "") {
+  const dates = { ...(existing.dates || {}) };
+  if (visibleDateKey) {
+    if (Object.hasOwn(updated.dates || {}, visibleDateKey)) dates[visibleDateKey] = updated.dates[visibleDateKey];
+    else delete dates[visibleDateKey];
+  }
+  const preserve = (key, fallback) => Object.hasOwn(existing, key) ? existing[key] : fallback;
+  return {
+    ...updated,
+    normalizedValue: preserve("normalizedValue", updated.normalizedValue ?? null),
+    translation: preserve("translation", updated.translation ?? null),
+    interpretation: preserve("interpretation", updated.interpretation ?? null),
+    comments: preserve("comments", updated.comments ?? ""),
+    dates,
+    reference: Object.hasOwn(existing, "reference")
+      ? structuredClone(existing.reference)
+      : (updated.reference || {}),
+    readingUncertainty: preserve("readingUncertainty", updated.readingUncertainty ?? "certain"),
+    identificationUncertainty: preserve("identificationUncertainty", updated.identificationUncertainty ?? "certain"),
+    interpretationUncertainty: preserve("interpretationUncertainty", updated.interpretationUncertainty ?? "certain")
+  };
 }
 
 /** Carte compacte d'une information relevée : valeur, statut, document,

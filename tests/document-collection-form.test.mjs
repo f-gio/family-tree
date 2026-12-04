@@ -16,6 +16,7 @@ import {
   collectedStatusChip,
   collectedSummaryLine,
   collectedSuggestionChips,
+  preserveCollectedEntryDetails,
   documentaryInfoRowMarkup,
   exploitationChipMarkup,
   exploitationControlMarkup
@@ -107,7 +108,7 @@ test("les suggestions restent non restrictives et sans écriture automatique", (
   assert.equal(collectedSuggestionChips(null), "", "sans modèle, aucune suggestion inventée");
 });
 
-test("le composer générique expose type, valeur, document, personnes et précisions", () => {
+test("le composer générique expose le formulaire simplifié sans perdre les contrôles historiques", () => {
   const markup = collectedComposerMarkup({
     composer: {
       kind: "occupation", freeLabel: "", literalValue: "occhi castani",
@@ -117,20 +118,72 @@ test("le composer générique expose type, valeur, document, personnes et préci
     documentOptions: [{ id: "doc-1", label: "Dossier militaire fictif" }],
     templateId: "death-act"
   });
-  assert.ok(markup.includes("Précisions complémentaires"));
-  assert.ok(markup.includes("data-collection-discard"), "une saisie peut être abandonnée sans toucher aux éléments préparés");
+  assert.doesNotMatch(markup, /Précisions complémentaires|Valeur normalisée|Traduction|Incertitude de lecture|Page ou passage/);
+  assert.doesNotMatch(markup, /data-collection-discard|Abandonner cette saisie/);
   assert.ok(!markup.includes("data-collected-add"), "l’information ne s’ajoute pas depuis le formulaire : le CTA de l’étape Informations porte cette action");
   assert.ok(markup.includes("Autre information"), "le type libre reste toujours proposé");
   assert.ok(markup.includes("Mentionner une personne absente de l’arbre"));
+  assert.ok(markup.includes('placeholder="Nom ou description figurant dans le document"'));
+  assert.match(markup, /data-collected-unknown-confirm disabled>Ajouter/);
+  const namedMarkup = collectedComposerMarkup({ composer: { kind: "free-text", unknownLabel: "Témoin", subjects: [], dates: {} } });
+  assert.match(namedMarkup, /data-collected-unknown-confirm>Ajouter/);
   assert.ok(!markup.includes("Dossier militaire fictif"), "un document unique est déjà sélectionné et n’a pas besoin d’un sélecteur redondant");
   assert.ok(markup.includes("Profession indiquée dans le document") || markup.includes("Valeur relevée"));
   assert.ok(markup.includes('data-collected-field="literalValue"'));
-  assert.ok(markup.includes("Incertitude de lecture"));
-  assert.ok(markup.includes("Date de référence"));
-  assert.ok(markup.includes("Date précise") && markup.includes("Entre") && markup.includes("Inconnue"));
+  const dateMarkup = collectedComposerMarkup({ composer: { kind: "date", subjects: [], dates: {} } });
+  assert.ok(dateMarkup.includes("Date précise") && dateMarkup.includes("Entre") && dateMarkup.includes("Inconnue"),
+    "les modes de date du formulaire principal restent accessibles");
   const freeMarkup = collectedComposerMarkup({ composer: { kind: "free-text", subjects: [], dates: {} }, documentOptions: [], templateId: null });
   assert.ok(!freeMarkup.includes("hidden\" data-collected-free-label"), "le champ intitulé apparaît pour un type libre");
-  assert.ok(freeMarkup.includes("data-collection-discard"));
+  assert.match(freeMarkup, /<option class="collected-kind-free-option" value="free-text"/);
+});
+
+test("la modification conserve exactement les précisions masquées et ne change que la date affichée", () => {
+  const historical = {
+    literalValue: "valeur ancienne",
+    normalizedValue: "forme normalisée",
+    translation: "traduction",
+    interpretation: "lecture prudente",
+    comments: "note",
+    dates: {
+      eventDateInfo: { type: "before", year: 1900, legacyMarker: "event" },
+      referenceDateInfo: { type: "between", from: "1880", to: "1890", legacyMarker: "ref" },
+      attestedPeriod: { type: "unknown", legacyMarker: "period" },
+      actDateInfo: { type: "exact", value: "12 juin 1890", legacyMarker: "act" }
+    },
+    reference: { pageId: "p. 7", passageId: "ligne 4", transcriptionRevisionId: "transcription-rev-fixture" },
+    readingUncertainty: "illegible",
+    identificationUncertainty: "uncertain",
+    interpretationUncertainty: "plausible"
+  };
+  const edited = preserveCollectedEntryDetails(historical, {
+    literalValue: "valeur corrigée",
+    normalizedValue: null,
+    translation: null,
+    interpretation: null,
+    comments: "",
+    dates: { eventDateInfo: { type: "year", year: 1899 } },
+    reference: {},
+    readingUncertainty: "certain",
+    identificationUncertainty: "certain",
+    interpretationUncertainty: "certain"
+  }, "eventDateInfo");
+  assert.equal(edited.literalValue, "valeur corrigée", "le champ visible reste modifiable");
+  assert.deepEqual(edited.normalizedValue, historical.normalizedValue);
+  assert.deepEqual(edited.translation, historical.translation);
+  assert.deepEqual(edited.interpretation, historical.interpretation);
+  assert.deepEqual(edited.comments, historical.comments);
+  assert.deepEqual(edited.reference, historical.reference);
+  assert.deepEqual(edited.dates, {
+    ...historical.dates,
+    eventDateInfo: { type: "year", year: 1899 }
+  });
+  assert.equal(edited.readingUncertainty, "illegible");
+  assert.equal(edited.identificationUncertainty, "uncertain");
+  assert.equal(edited.interpretationUncertainty, "plausible");
+  assert.deepEqual(historical.dates.eventDateInfo, { type: "before", year: 1900, legacyMarker: "event" }, "la fixture historique n’est pas mutée");
+  const withoutVisibleDate = preserveCollectedEntryDetails(historical, { dates: {} });
+  assert.deepEqual(withoutVisibleDate.dates, historical.dates, "une édition sans champ de date visible préserve toutes les dates historiques");
 });
 
 test("les suggestions contextualisent les champs et cachent type/intitulé déjà déterminés", () => {

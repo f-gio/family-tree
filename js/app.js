@@ -86,6 +86,7 @@ import {
   collectedItemCardMarkup,
   collectedItemsListMarkup,
   collectedSummaryLine,
+  preserveCollectedEntryDetails,
   documentaryInfoRowMarkup,
   documentaryReconcilePanelMarkup,
   exploitationChipMarkup,
@@ -3227,10 +3228,9 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
           <div class="collected-action-panel" data-collection-action-panel="justify"${contextualMode || journeyAttestationDraft.collectionAction === "justify" ? "" : " hidden"}>
            <div id="journeyAssociationPanelHost">${journeyAssociationPanelsMarkup(item)}</div>
          </div>
-          ${contextualMode ? "" : `<div class="collected-prepared-items" aria-labelledby="collectedPreparedItemsTitle">
-           <h5 id="collectedPreparedItemsTitle">Éléments préparés</h5>
-           <p class="document-unified-notice" id="collectedPreparedItemsEmpty" role="status">Aucun élément préparé. Choisissez une action ci-dessus pour commencer.</p>
-           <div class="collected-items-list" data-collected-items-list>
+           ${contextualMode ? "" : `<div class="collected-prepared-items" aria-labelledby="collectedPreparedItemsTitle"${collectedPreparedCount() ? "" : " hidden"}>
+            <h5 id="collectedPreparedItemsTitle">Informations et justificatifs ajoutés <span class="attestation-badge" id="collectedPreparedItemsCount">${collectedPreparedCount()}</span></h5>
+            <div class="collected-items-list" data-collected-items-list>
              <div data-collected-information-items>${collectedAllItems().length ? collectedItemsListMarkup({
                items: collectedAllItems(),
                factOptions: isAdminUser() ? collectedFactOptionsForItem : [],
@@ -3246,7 +3246,7 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
        </section>
       </section>
       <section class="collected-step" id="collectionSummary" data-collected-section="summary" hidden>
-            ${commentaryMode ? `<header class="collected-step-heading"><h4>Commentaire par document</h4></header>
+             ${commentaryMode ? `<header class="collected-step-heading"><h4>Commentaires par document</h4></header>
              <div class="contextual-document-comments">${journeyAttestationDraft.documentIds.map(documentId => {
               const record = documents.find(candidate => candidate.id === documentId);
               const association = journeyAttestationDraft.associations.find(candidate => candidate.documentId === documentId);
@@ -4394,13 +4394,22 @@ function addCollectedFromComposer() {
   }
   const state = ensureCollectionState(documentId);
   if (!state) return;
-  const entry = collectedComposerEntry();
+  let entry = collectedComposerEntry();
   const isTemplateSuggestion = Boolean(collectedComposer.templateKey);
   const freeLabel = collectedComposer.freeLabel?.trim() || "";
   const kindLabel = COMMON_KIND_LABELS[collectedComposer.kind] || collectedComposer.kind;
   const templateDescriptor = isTemplateSuggestion
     ? findCollectionTemplate(collectedTemplateId())?.items.find(item => item.key === collectedComposer.templateKey) || null
     : null;
+  const editingItem = collectedComposer.editingItemId
+    ? state.items.find(item => item.id === collectedComposer.editingItemId)
+    : null;
+  if (editingItem) {
+    const visibleDateKey = collectedComposer.kind === "date"
+      ? (templateDescriptor?.dateField || "eventDateInfo")
+      : "";
+    entry = preserveCollectedEntryDetails(editingItem.entry || {}, entry, visibleDateKey);
+  }
   if (collectedComposer.kind === "free-text" && (!isTemplateSuggestion || templateDescriptor?.mode === "free") && !freeLabel) {
     toast("Indiquez l’intitulé de cette autre information.", "error");
     return;
@@ -5478,9 +5487,12 @@ function journeyPanelActionsMarkup() {
 }
 
 function refreshPreparedCollectionEmptyState() {
-  const empty = document.getElementById("collectedPreparedItemsEmpty");
-  if (!empty) return;
-  empty.hidden = collectedAllItems().length + journeyAttestationDraft.associations.length > 0;
+  const section = document.querySelector("#collectionInformations .collected-prepared-items");
+  if (!section) return;
+  const count = collectedPreparedCount();
+  section.hidden = count === 0;
+  const badge = document.getElementById("collectedPreparedItemsCount");
+  if (badge) badge.textContent = String(count);
 }
 
 function renderJourneyDocumentSelection() {
@@ -7836,6 +7848,10 @@ $("personAttestationDialog").addEventListener("input", event => {
     if (field === "originDocumentId") collectedComposer.originDocumentId = collectedField.value;
     else if (field === "unknownLabel") collectedComposer.unknownLabel = collectedField.value;
     else if (field in collectedComposer) collectedComposer[field] = collectedField.value;
+    if (field === "unknownLabel") {
+      const addButton = document.querySelector("[data-collected-unknown-confirm]");
+      if (addButton) addButton.disabled = !collectedField.value.trim();
+    }
     refreshCollectionNavigation();
     return;
   }

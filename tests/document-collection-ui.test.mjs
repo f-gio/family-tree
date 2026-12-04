@@ -327,6 +327,8 @@ window.__collectionUiTest = {
     const block = dialog.querySelector(".collection-functional-block");
     const panel = dialog.querySelector(".collection-functional-block > .attestation-form-panel");
     const field = dialog.querySelector(".collection-functional-block .field");
+    const selectedDocs = dialog.querySelector(".attestation-selected-docs");
+    const selectedTile = dialog.querySelector(".attestation-selected-docs .attestation-document-chip");
     const activeStep = dialog.querySelector(".collected-step-nav .active");
     const resolveColor = name => {
       const probe = document.createElement("span");
@@ -356,6 +358,8 @@ window.__collectionUiTest = {
       functionalBlockBorder: blockStyle?.borderTopColor || "",
       innerPanelBackground: panelStyle?.backgroundColor || "",
       controlBackground: fieldStyle?.backgroundColor || "",
+      selectedDocsBackground: selectedDocs ? getComputedStyle(selectedDocs).backgroundColor : "",
+      selectedTileBackground: selectedTile ? getComputedStyle(selectedTile).backgroundColor : "",
       activeStepBackground: stepStyle?.backgroundColor || "",
       brandSoftToken: resolveColor("--color-brand-soft"),
       dialogWidth: Math.round(rect.width),
@@ -530,6 +534,39 @@ window.__collectionUiTest = {
       nextDisabled: document.querySelector("[data-collection-next]")?.disabled ?? true,
       prepared: collectedPreparedCount()
     };
+  },
+  peopleCount() { return people.length; },
+  addHistoricalFixture() {
+    const documentId = journeyAttestationDraft.documentIds[0];
+    const entry = {
+      literalValue: "Valeur témoin initiale",
+      normalizedValue: "Forme normalisée historique",
+      translation: "Traduction historique",
+      interpretation: "Interprétation prudente historique",
+      comments: "Commentaire historique",
+      subjects: [],
+      dates: {
+        eventDateInfo: { type: "before", year: 1880 },
+        referenceDateInfo: { type: "between", from: "1870", to: "1890" },
+        attestedPeriod: { type: "unknown" },
+        actDateInfo: { type: "exact", value: "1890-06-12" }
+      },
+      reference: { pageId: "p. 7", passageId: "ligne 4", transcriptionRevisionId: "fixture-transcription-rev" },
+      readingUncertainty: "illegible",
+      identificationUncertainty: "uncertain",
+      interpretationUncertainty: "uncertain"
+    };
+    const state = addFreeItem(ensureCollectionState(documentId), {
+      label: "Fixture compatibilité V64", kind: "free-text", entry, selected: true,
+      makeId: () => "v64-hidden-fields-fixture"
+    });
+    activeDocumentCollectionStates.set(documentId, state);
+    renderCollectedSection();
+    return { documentId, itemId: "v64-hidden-fields-fixture" };
+  },
+  collectionItemEntry(documentId, itemId) {
+    const item = activeDocumentCollectionStates.get(documentId)?.items.find(candidate => candidate.id === itemId);
+    return item ? structuredClone(item.entry) : null;
   },
   pickPerson(query) {
     const input = document.querySelector("[data-collected-subject-search]");
@@ -947,6 +984,12 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     await captureCollectionAt(page, 375, 812, "M02-documents-375x812.png");
     await page.locator("#journeyDocumentSearch").fill("Registre municipal");
     await page.waitForSelector('[data-journey-document-pick="collect-doc-long-fixture"]', { timeout: 5000 });
+    const desktopListMetrics = await page.locator("#journeyLibraryResults").evaluate(element => ({
+      maxHeight: Number.parseFloat(getComputedStyle(element).maxHeight),
+      overflowY: getComputedStyle(element).overflowY
+    }));
+    assert.ok(desktopListMetrics.maxHeight > 240 && desktopListMetrics.overflowY === "auto",
+      `UX-R07 : la liste desktop exploite plus de hauteur avant de défiler (${JSON.stringify(desktopListMetrics)})`);
     await captureCollectionAt(page, 1440, 1000, "R02-documents-titres-longs-1440x1000.png",
       '[data-journey-document-pick="collect-doc-long-fixture"]');
     const longDocumentRow = await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').evaluate(button => {
@@ -961,6 +1004,12 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     assert.ok(longDocumentRow.width > 0 && longDocumentRow.height >= 44 && longDocumentRow.overflow <= 0,
       `le titre long et ses métadonnées restent dans la ligne documentaire : ${JSON.stringify(longDocumentRow)}`);
     await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').click();
+    const selectedSurface = await page.evaluate(() => window.__collectionUiTest.visualStyles());
+    assert.equal(selectedSurface.selectedDocsBackground, selectedSurface.surfaceToken,
+      "le bloc Documents sélectionnés utilise la surface intermédiaire");
+    assert.equal(selectedSurface.selectedTileBackground, selectedSurface.surfaceRaisedToken,
+      "chaque tuile sélectionnée reste blanche");
+    await captureCollectionAt(page, 1440, 1000, "V64-R06-documents-multi-selection.png");
     assert.equal(await page.locator("#journeyLibraryResults [data-journey-document-pick]").count(), 0,
       "D33 : sélectionner un résultat ferme immédiatement la liste");
     assert.equal(await page.locator("#journeyDocumentSearch").inputValue(), "Registre municipal",
@@ -968,13 +1017,22 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     await page.locator("#journeyDocumentSearch").fill("Registre");
     assert.ok(await page.locator("#journeyLibraryResults [data-journey-document-pick]").count() > 0,
       "D35 : une nouvelle recherche rouvre les résultats sans perdre le document sélectionné");
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.evaluate(() => window.__collectionUiTest.settle());
+    const mobileListMetrics = await page.locator("#journeyLibraryResults").evaluate(element => ({
+      maxHeight: getComputedStyle(element).maxHeight,
+      overflowY: getComputedStyle(element).overflowY
+    }));
+    assert.deepEqual(mobileListMetrics, { maxHeight: "none", overflowY: "visible" },
+      "UX-R07 : la liste mobile ne crée pas de défilement interne imbriqué");
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.locator("#journeyDocumentSelection [data-journey-document-remove='collect-doc-long-fixture']").click();
 
     await t.test("la modale commune s’ouvre depuis le document avec suggestions repliées et type libre", async () => {
       const result = await page.evaluate(() => window.__collectionUiTest.modal());
       assert.equal(result.open, true);
       assert.equal(result.title, "Relever des informations", "titre contextuel du point d’entrée document");
-      assert.deepEqual(result.sections, ["Documents justificatifs", "Informations et justificatifs", "Récapitulatif"], "la modale suit les trois étapes prévues");
+      assert.deepEqual(result.sections, ["Informations et justificatifs", "Récapitulatif"], "la modale conserve ses titres d'étapes et le bloc Documents");
       assert.equal(result.activeStep, "documents", "la collecte commence par le choix des documents");
       assert.deepEqual(result.visibleSteps, ["documents"], "une seule étape est visible");
       assert.equal(result.hasIndependentReconciliationsSection, false, "aucune troisième section de rapprochements");
@@ -985,7 +1043,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(result.suggestionsOpen, false, "suggestions documentaires repliées par défaut (G02)");
       assert.ok(result.kindOptions.includes("Autre information"), "le type libre reste proposé");
       assert.equal(result.selectedDocumentCount, 1, "document ouvert prérempli comme origine");
-      assert.ok(result.emptyListMessage.includes("Aucun élément préparé"));
+      assert.equal(result.emptyListMessage, "", "aucun état vide de la section préparée n'est affiché");
       /* G02 : dépliage à la demande, les suggestions apparaissent. */
        await page.locator('[data-collection-step="informations"]').click();
        await captureCollectionPage(page, "informations-neutre-1280.png");
@@ -1174,11 +1232,32 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.evaluate(() => window.__collectionUiTest.startRecording());
       await page.evaluate(() => window.__collectionUiTest.pickFreeKind());
       await page.evaluate(() => window.__collectionUiTest.settle());
+      assert.equal(await page.locator('#collectedComposerKind option[value="free-text"]').evaluate(option => option.parentElement.tagName), "SELECT",
+        "Autre information est une option autonome, sélectionnable");
+      assert.ok(Number(await page.locator('#collectedComposerKind option[value="free-text"]').evaluate(option => getComputedStyle(option).fontWeight)) >= 700,
+        "Autre information reçoit le style gras prévu");
       await page.locator("[data-collected-subject-search]").focus();
       assert.equal(await page.evaluate(() => window.__collectionUiTest.pickPerson("Carlo")), true,
         "la recherche de personnes sélectionne une personne de l’arbre");
       assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.modal().selectedSubjects), ["Carlo Rossi"],
         "la personne sélectionnée est identifiée dans le formulaire");
+      const peopleBeforeUnknownSubjects = await page.evaluate(() => window.__collectionUiTest.peopleCount());
+      const unknownInput = page.locator("[data-collected-field='unknownLabel']");
+      const unknownAdd = page.locator("[data-collected-unknown-confirm]");
+      await unknownInput.fill("Témoin absent");
+      assert.equal(await unknownAdd.isEnabled(), true, "Ajouter s’active pour une saisie non vide");
+      await unknownAdd.click();
+      await unknownInput.fill("Époux non identifié");
+      await unknownAdd.click();
+      assert.equal(await page.locator("[data-collected-unknown-remove]").count(), 2,
+        "plusieurs personnes absentes peuvent être mentionnées");
+      await captureCollectionAt(page, 1440, 1200, "V64-R09-personnes-absentes.png", '[data-collected-unknown-remove="0"]');
+      await page.locator("[data-collected-unknown-remove]").first().click();
+      assert.equal(await page.locator("[data-collected-unknown-remove]").count(), 1,
+        "chaque mention absente se retire individuellement");
+      assert.equal(await page.locator("[data-collected-subject-selected]").innerText().then(text => text.includes("Époux non identifié")), true);
+      assert.equal(await page.evaluate(() => window.__collectionUiTest.peopleCount()), peopleBeforeUnknownSubjects,
+        "mentionner une personne absente ne crée aucune personne dans l’arbre");
       await captureCollectionPage(page, "selecteur-personne-1280.png");
       await captureCollectionAt(page, 1440, 900, "D05-selecteur-personne-1440x900.png");
       await captureCollectionAt(page, 375, 812, "M05-selecteur-personne-375x812.png",
@@ -1198,6 +1277,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await captureCollectionPage(page, "cta-ajouter-information-1280.png");
       await page.evaluate(() => window.__collectionUiTest.addItem({ label: "Forme du visage", value: "Ovale" }));
       await page.evaluate(() => window.__collectionUiTest.settle());
+      assert.equal(await page.locator(".collected-prepared-items").isVisible(), true, "la section apparaît dès le premier élément préparé");
+      assert.match(await page.locator("#collectedPreparedItemsTitle").innerText(), /Informations et justificatifs ajoutés/);
       await captureCollectionPage(page, "cta-continuer-1280.png");
       const result = await page.evaluate(() => window.__collectionUiTest.modal());
       const toastText = await page.evaluate(() => document.getElementById("toastMessage")?.textContent || "");
@@ -1212,8 +1293,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.locator("[data-collected-subject-search]").fill("Maria");
       await page.locator("[data-collected-subject-results] [data-collected-subject-pick]").first().click();
       await page.locator("#collectedComposerValue").fill("Référence cadastrale du registre communal, transcription conservée dans la série historique des habitants de San Giorgio del Bosco");
-      await page.locator(".collected-precisions > summary").click();
-      await page.locator("[data-collected-field='comments']").fill("Lecture recoupée avec le registre communal, le folio suivant et la liste nominative conservée par la mairie ; le classement original a été respecté.");
+      assert.equal(await page.locator(".collected-precisions").count(), 0, "les précisions avancées ne sont plus affichées");
       await page.locator("[data-collection-next]").click();
       await page.evaluate(() => window.__collectionUiTest.settle());
       const cards = await page.evaluate(() => window.__collectionUiTest.modal().items);
@@ -1229,25 +1309,36 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         && (!card.detailTop || card.metaBottom <= card.detailTop)
         && card.actionsLeft >= card.contentRight),
         `les actions restent alignées à droite sans chevaucher le contenu : ${JSON.stringify(cardLayout)}`);
+      const historicalFixture = await page.evaluate(() => window.__collectionUiTest.addHistoricalFixture());
+      await page.locator('[data-collection-step="summary"]').click();
+      await page.locator("#collectionSummary [data-collected-edit]").last().click();
+      await page.locator("[data-collected-field='literalValue']").fill("Valeur témoin modifiée");
+      await page.locator("[data-collection-next]").click();
+      const preservedEntry = await page.evaluate(({ documentId, itemId }) =>
+        window.__collectionUiTest.collectionItemEntry(documentId, itemId), historicalFixture);
+      assert.deepEqual(preservedEntry, {
+        literalValue: "Valeur témoin modifiée",
+        normalizedValue: "Forme normalisée historique",
+        translation: "Traduction historique",
+        interpretation: "Interprétation prudente historique",
+        comments: "Commentaire historique",
+        subjects: [],
+        dates: {
+          eventDateInfo: { type: "before", year: 1880 },
+          referenceDateInfo: { type: "between", from: "1870", to: "1890" },
+          attestedPeriod: { type: "unknown" },
+          actDateInfo: { type: "exact", value: "1890-06-12" }
+        },
+        reference: { pageId: "p. 7", passageId: "ligne 4", transcriptionRevisionId: "fixture-transcription-rev" },
+        readingUncertainty: "illegible",
+        identificationUncertainty: "uncertain",
+        interpretationUncertainty: "uncertain"
+      }, "l’édition par le vrai bouton préserve chaque champ historique masqué et la provenance exacte");
       await page.locator('[data-collection-step="informations"]').click();
       await page.evaluate(() => window.__collectionUiTest.settle());
       await captureCollectionAt(page, 1440, 1200, "R02-deux-cartes-informations-1440x1200.png",
         "#collectionInformations [data-collected-item]:last-of-type");
-      await page.evaluate(() => window.__collectionUiTest.startRecording());
-      await page.evaluate(() => window.__collectionUiTest.changeSourceDocumentType("Document fictif sans modèle"));
-      const noSuggestions = await page.evaluate(() => ({
-        hasBlock: Boolean(document.querySelector("[data-collected-suggestions]")),
-        step: document.querySelector("[data-collection-step].active")?.dataset.collectionStep || "",
-        panelVisible: !document.querySelector('[data-collection-action-panel="record"]').hidden
-      }));
-      assert.equal(noSuggestions.hasBlock, false, "le bloc Suggestions est absent, pas simplement vide");
-      assert.equal(noSuggestions.step, "informations");
-      assert.equal(noSuggestions.panelVisible, true);
-      await captureCollectionAt(page, 1440, 1000, "R02-relever-sans-suggestion-1440x1000.png");
-      await page.evaluate(() => window.__collectionUiTest.changeSourceDocumentType("Registre matricule"));
-      await page.evaluate(() => window.__collectionUiTest.settle());
-      await page.locator("[data-collection-discard]").click();
-      await page.evaluate(() => window.__collectionUiTest.settle());
+      assert.equal(await page.locator("[data-collection-discard]").count(), 0, "la commande dédiée d’abandon a été retirée");
       const draft = await page.evaluate(() => window.__collectionUiTest.draftPayload());
       assert.ok(draft, "brouillon persisté localement");
       assert.ok(draft.includes("Forme du visage"));
@@ -1289,7 +1380,16 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
                 const rect = tab.getBoundingClientRect();
                 return { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width), visible: rect.width > 0 };
               }),
-              navRight: Math.round(nav.getBoundingClientRect().right)
+              navRight: Math.round(nav.getBoundingClientRect().right),
+              ctas: [...document.querySelectorAll("#personAttestationDialogActions .right > button:not([hidden])")].map(button => {
+                const rect = button.getBoundingClientRect();
+                return { left: Math.round(rect.left), right: Math.round(rect.right), top: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height), disabled: button.disabled };
+              }),
+              footerInnerWidth: (() => {
+                const footer = document.querySelector("#personAttestationDialogActions");
+                const style = getComputedStyle(footer);
+                return Math.round(footer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+              })()
             };
           });
           navigation.push({ width, step, ...state });
@@ -1299,9 +1399,23 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           assert.equal(state.overflow, 0, `${width}px : navigation sans débordement (${JSON.stringify(state)})`);
           assert.ok(state.rects.every(rect => rect.visible && rect.width >= 44 && rect.right <= state.navRight),
             `${width}px : les trois colonnes restent entièrement visibles (${JSON.stringify(state)})`);
+          assert.ok(state.ctas.length === 2 || state.ctas.length === 3,
+            `${width}px : le pied affiche deux ou trois commandes (${JSON.stringify(state.ctas)})`);
+          if (state.ctas.length === 2) {
+            assert.equal(state.ctas[0].top, state.ctas[1].top, `${width}px : deux CTA sur la même ligne`);
+            assert.ok(Math.abs(state.ctas[0].width - state.ctas[1].width) <= 1,
+              `${width}px : deux CTA de largeur identique`);
+          } else {
+            assert.equal(state.ctas[0].top, state.ctas[1].top, `${width}px : Annuler et Précédent sur la première ligne`);
+            assert.ok(state.ctas[2].top > state.ctas[0].top
+              && state.ctas[2].width >= state.footerInnerWidth - 2,
+            `${width}px : l’action principale occupe la deuxième ligne pleine largeur (${JSON.stringify(state.ctas)})`);
+          }
+          assert.ok(state.ctas.every(button => button.height >= 44),
+            `${width}px : toutes les cibles CTA atteignent 44 px`);
           if (step === "informations") {
             const cards = await page.evaluate(() => window.__collectionUiTest.cardLayout());
-            assert.equal(cards.length, 2, `${width}px : les deux cartes restent rendues`);
+            assert.equal(cards.length, 3, `${width}px : les cartes restent rendues`);
             assert.ok(cards.every(card => card.headBottom <= card.metaTop
               && (!card.detailTop || card.metaBottom <= card.detailTop)
               && (width > 600 ? card.actionsLeft >= card.contentRight : card.actionsTop >= card.contentBottom - 1)
@@ -1315,11 +1429,49 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         await captureCollectionAt(page, width, 812, `R02-navigation-mobile-${width}x812.png`,
           "#collectionInformations [data-collected-item]:last-child");
       }
+      await page.setViewportSize({ width: 390, height: 390 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const landscapeCtas = [];
+      for (const step of ["documents", "informations", "summary"]) {
+        await page.locator(`[data-collection-step="${step}"]`).click();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        landscapeCtas.push({
+          step,
+          ...(await page.evaluate(() => {
+            const footer = document.querySelector("#personAttestationDialogActions");
+            const style = getComputedStyle(footer);
+            return {
+              availableWidth: Math.round(footer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)),
+              buttons: [...footer.querySelectorAll(".right > button:not([hidden])")].map(button => {
+                const rect = button.getBoundingClientRect();
+                return { top: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
+              })
+            };
+          }))
+        });
+      }
+      assert.equal(landscapeCtas[0].buttons.length, 2, "paysage mobile : deux CTA sur l’étape Documents");
+      assert.equal(landscapeCtas[0].buttons[0].top, landscapeCtas[0].buttons[1].top);
+      assert.ok(Math.abs(landscapeCtas[0].buttons[0].width - landscapeCtas[0].buttons[1].width) <= 1);
+      for (const state of landscapeCtas.slice(1)) {
+        assert.equal(state.buttons.length, 3, `paysage mobile : trois CTA à l’étape ${state.step}`);
+        assert.equal(state.buttons[0].top, state.buttons[1].top);
+        assert.ok(state.buttons[2].top > state.buttons[0].top && state.buttons[2].width >= state.availableWidth - 2,
+          `paysage mobile : CTA principal pleine largeur à ${state.step} (${JSON.stringify(state)})`);
+        assert.ok(state.buttons.every(button => button.height >= 44), "paysage mobile : cible tactile minimale");
+      }
       await page.setViewportSize({ width: 1440, height: 1200 });
       await page.evaluate(() => window.__collectionUiTest.settle());
-      assert.equal((await page.evaluate(() => window.__collectionUiTest.modal().items)).length, 2,
-        `les changements d’étape et de viewport ne perdent pas les deux saisies : ${JSON.stringify(navigation)}`);
+      assert.equal((await page.evaluate(() => window.__collectionUiTest.modal().items)).length, 3,
+        `les changements d’étape et de viewport conservent les trois saisies : ${JSON.stringify(navigation)}`);
       await page.locator('[data-collection-step="informations"]').click();
+      while (await page.locator("#collectionInformations [data-collected-remove], #collectionInformations [data-journey-association-remove]").count()) {
+        await page.locator("#collectionInformations [data-collected-remove], #collectionInformations [data-journey-association-remove]").first().click();
+      }
+      assert.equal(await page.locator("#collectionInformations .collected-prepared-items").isVisible(), false,
+        "UX-R14 : la section disparaît après le retrait du dernier élément préparé");
+      assert.equal(await page.locator("#collectionInformations #collectedPreparedItemsTitle").isVisible(), false,
+        "UX-R14 : le titre/compteur ne restent pas visibles dans un état vide");
     });
 
     await t.test("REC-16 : une année documentaire reste structurée, sans fabriquer une date complète", async () => {
@@ -1333,9 +1485,11 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(state.nextDisabled, false, "le CTA Ajouter accepte la date structurée valide");
       assert.equal(state.composer.dates.eventDateInfo.value.includes("-"), false,
         "aucun mois/jour artificiel n’est produit");
-      await page.locator("[data-collection-discard]").click();
-      assert.equal(await page.evaluate(() => window.__collectionUiTest.collectionState().composer.kind), "",
-        "abandonner cette saisie conserve les éléments déjà préparés et réinitialise le brouillon non ajouté");
+      assert.equal(await page.locator("[data-collection-discard]").count(), 0,
+        "aucun bouton Abandonner cette saisie n'est proposé");
+      await page.locator("[data-collection-next]").click();
+      assert.equal((await page.evaluate(() => window.__collectionUiTest.collectionState())).prepared, state.prepared + 1,
+        "l’action principale prépare la date sans effacer les éléments précédents");
     });
 
     await t.test("REC-27 : le changement de fait réinitialise les données incompatibles sans perdre le sujet", async () => {
@@ -1436,16 +1590,15 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         responsive.push({
           width,
           ...(await page.evaluate(() => {
-      const add = document.querySelector("[data-collection-next]");
+            const add = document.querySelector("[data-collection-next]");
             const suggestion = document.querySelector("[data-collected-suggest]");
-            const precisions = document.querySelector(".collected-precisions summary");
             const actionHeights = [...document.querySelectorAll(".collected-action-choice")]
               .map(button => Math.round(button.getBoundingClientRect().height));
             return {
               overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      addHeight: add && !add.hidden ? Math.round(add.getBoundingClientRect().height) : 0,
+              addHeight: add && !add.hidden ? Math.round(add.getBoundingClientRect().height) : 0,
               suggestionHeight: suggestion ? Math.round(suggestion.getBoundingClientRect().height) : 0,
-              precisionsHeight: precisions ? Math.round(precisions.getBoundingClientRect().height) : 0,
+              precisionsHidden: !document.querySelector(".collected-precisions"),
               actionHeights,
               itemStillThere: Boolean(document.querySelector("[data-collected-item]")),
               failedStateVisible: [...document.querySelectorAll("[data-collected-item]")].some(card => card.innerText.includes("Échec"))
@@ -1467,7 +1620,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           `les actions atteignent 44 px à ${metrics.width} px (${metrics.actionHeights})`);
         assert.ok(metrics.addHeight >= 44, `cible « Ajouter l’information » ≥ 44 px à ${metrics.width} px (${metrics.addHeight})`);
         assert.ok(metrics.suggestionHeight >= 44, `cible de suggestion ≥ 44 px à ${metrics.width} px (${metrics.suggestionHeight})`);
-        assert.ok(metrics.precisionsHeight >= 44, `en-tête « Précisions complémentaires » ≥ 44 px à ${metrics.width} px (${metrics.precisionsHeight})`);
+        assert.equal(metrics.precisionsHidden, true, `les précisions complémentaires sont absentes à ${metrics.width} px`);
       }
       assert.ok(responsive.every(item => item.itemStillThere && item.failedStateVisible),
         "les données et l’erreur restent visibles du mobile au desktop");

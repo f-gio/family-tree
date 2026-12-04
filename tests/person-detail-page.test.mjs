@@ -1420,6 +1420,36 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("#collectionInformations").isVisible(), true, "l’étape Informations est affichée avant capture mobile");
     assert.doesNotMatch(await page.locator("#collectionInformations").innerText(), /Éléments préparés|élément préparé|Ajouter ce justificatif/i,
       "l’étape Informations ne présente aucune rubrique ni action redondante");
+    const contextualPaint = await page.evaluate(() => {
+      const read = selector => {
+        const element = document.querySelector(selector);
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return {
+          background: style.backgroundColor,
+          marginTop: style.marginTop,
+          paddingTop: style.paddingTop,
+          height: Math.round(rect.height),
+          borderRadius: style.borderTopLeftRadius
+        };
+      };
+      return {
+        title: read("#collectedSectionTitle"),
+        prompt: read("#contextualJustificationPrompt"),
+        panel: read(".attestation-contextual-content"),
+        field: read("#journeySourceValue"),
+        dateSwitch: read(".date-type-switch button")
+      };
+    });
+    assert.match(await page.locator("#collectedSectionTitle").innerText(), /Information à justifier/);
+    assert.ok(contextualPaint.prompt.height > 0 && contextualPaint.prompt.marginTop === "0px",
+      `UX-R16 : explication distincte et immédiatement sous le titre (${JSON.stringify(contextualPaint)})`);
+    assert.equal(contextualPaint.panel.background, "rgb(255, 253, 248)",
+      `UX-R16 : formulaire sur surface intermédiaire (${JSON.stringify(contextualPaint)})`);
+    assert.equal(contextualPaint.field.background, "rgb(255, 255, 255)",
+      `UX-R16 : champs sur fond blanc (${JSON.stringify(contextualPaint)})`);
+    assert.ok(contextualPaint.dateSwitch.height >= 44,
+      `UX-R16 : sélecteur de mode date conserve ses cibles tactiles (${JSON.stringify(contextualPaint)})`);
     await page.waitForTimeout(350);
     await capturePersonAttestation(page, "attestation-390-person-informations.png");
     await page.locator("#journeySourceValue").fill("Orino");
@@ -1442,6 +1472,34 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 0,
       "aucune rubrique Éléments préparés redondante n’est affichée");
     assert.equal(await page.locator("#collectionSummary").isVisible(), true, "la troisième étape est Commentaire, sans récapitulatif complexe");
+    assert.equal(await page.locator("#collectionSummary h4").innerText(), "Commentaires par document",
+      "UX-R15 : titre explicite et pluriel");
+    const commentPaint = await page.locator(".contextual-document-comments").evaluate(container => ({
+      cards: [...container.querySelectorAll(".collection-summary-block")].map(card => {
+        const title = card.querySelector("h5");
+        const field = card.querySelector("textarea");
+        const titleStyle = getComputedStyle(title);
+        const fieldStyle = getComputedStyle(field);
+        return {
+          background: getComputedStyle(card).backgroundColor,
+          titleFontSize: titleStyle.fontSize,
+          titleFontWeight: Number(titleStyle.fontWeight),
+          fieldBackground: fieldStyle.backgroundColor,
+          fieldHeight: Math.round(field.getBoundingClientRect().height),
+          optionalLabel: container.querySelector(`label[for="${field.id}"]`)?.textContent || ""
+        };
+      }),
+      title: getComputedStyle(container.querySelector(".collection-summary-block h5")).fontFamily
+    }));
+    assert.equal(commentPaint.cards.length, 2, "UX-R15 : une carte par document sélectionné");
+    assert.ok(commentPaint.cards.every(card => card.background === "rgb(255, 253, 248)"
+      && card.titleFontWeight >= 600
+      && Number.parseFloat(card.titleFontSize) >= 12
+      && Number.parseFloat(card.titleFontSize) <= 14
+      && card.fieldBackground === "rgb(255, 255, 255)"
+      && card.fieldHeight >= 88
+      && /facultatif/i.test(card.optionalLabel)),
+    `UX-R15 : cartes/commentaires compacts, distincts et confortables (${JSON.stringify(commentPaint)})`);
     assert.deepEqual(await page.locator("[data-contextual-document-comment]").evaluateAll(nodes => nodes.map(node => node.dataset.contextualDocumentComment).sort()),
       ["person-page-image", "person-page-pdf"], "un commentaire est proposé par document sélectionné");
     await page.locator('[data-contextual-document-comment="person-page-pdf"]').fill("Registre consulté pour la naissance.");
@@ -2907,7 +2965,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(surfaceColors.selectedTile, "rgb(255, 255, 255)", "UX-R01 : tuile blanche");
     assert.equal(surfaceColors.search, "rgb(255, 255, 255)", "UX-R01 : recherche blanche");
     assert.equal(surfaceColors.addDocument, "rgb(255, 255, 255)", "UX-R01 : ajout document blanc");
-    assert.equal(surfaceColors.selectedZone, "rgb(255, 255, 255)", "UX-R01 : zone sélectionnée blanche");
+    assert.equal(surfaceColors.selectedZone, surfaceColors.infoFrame, "UX-R06 V64 : bloc Documents sélectionnés sur la surface intermédiaire");
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     assert.equal(await page.locator("#collectedSectionTitle").innerText(), "Information à justifier",
       "UX06 : intitulé contextualisé simplifié");
@@ -3024,10 +3082,22 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
         assert.ok(responsive.buttonsVisible, `UX14 : boutons de navigation accessibles à ${width}×${height} / ${step}`);
         if (width <= 390) {
           assert.ok(responsive.contextVisible, `UX-R02 : contexte visible sur mobile ${width}px`);
-          assert.ok(responsive.footer.primary.width >= width - 52, `UX-R05 : action principale pleine largeur à ${width}px (${JSON.stringify(responsive.footer)})`);
-          assert.ok(responsive.footer.primary.top >= responsive.footer.cancel.top + 44, `UX-R05 : action principale en deuxième ligne à ${width}px`);
-          assert.ok(responsive.footer.cancel.top < responsive.footer.primary.top, `UX-R05 : Annuler en première ligne à ${width}px`);
-          if (step !== "documents") assert.ok(responsive.footer.previous.left > responsive.footer.cancel.left, `UX-R05 : Précédent à droite à ${width}px`);
+          if (responsive.footer.previous.width === 0) {
+            assert.equal(responsive.footer.primary.top, responsive.footer.cancel.top,
+              `UX-R17 : deux CTA sur une ligne à ${width}px (${JSON.stringify(responsive.footer)})`);
+            assert.ok(Math.abs(responsive.footer.primary.width - responsive.footer.cancel.width) <= 1,
+              `UX-R17 : deux colonnes de largeur égale à ${width}px`);
+          } else {
+            assert.ok(responsive.footer.primary.width >= width - 52,
+              `UX-R17 : action principale pleine largeur à ${width}px (${JSON.stringify(responsive.footer)})`);
+            assert.ok(responsive.footer.primary.top >= responsive.footer.cancel.top + 44,
+              `UX-R17 : action principale en deuxième ligne à ${width}px`);
+            assert.ok(responsive.footer.cancel.top < responsive.footer.primary.top,
+              `UX-R17 : Annuler en première ligne à ${width}px`);
+            assert.ok(responsive.footer.previous.top === responsive.footer.cancel.top
+              && responsive.footer.previous.left > responsive.footer.cancel.left,
+            `UX-R17 : Précédent à droite d’Annuler à ${width}px`);
+          }
         }
         if (width === 390 && height === 844 && attestationCaptureDir) {
           await capturePersonAttestation(page, `mission-001d-ux-390-person-${step === "summary" ? "commentaire" : step}.png`);
