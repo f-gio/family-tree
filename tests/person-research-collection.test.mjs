@@ -28,13 +28,12 @@ window.__mission001 = {
       const proof = genealogyRecords.genealogyProofs.find(item => item.id === payload.id);
       if (proof && payload.data) {
         const previous = structuredClone(proof.data);
-        genealogyRecords.genealogyProofRevisions.push({
+        const head = { ...proof, data: { ...proof.data, ...structuredClone(payload.data) }, revisionId: payload.revisionId };
+        const revisions = [...genealogyRecords.genealogyProofRevisions, {
           id: payload.revisionId, objectId: payload.id, data: previous
-        });
-        proof.data = { ...proof.data, ...structuredClone(payload.data) };
-        proof.revisionId = payload.revisionId;
+        }];
         localStorage.setItem("mission001-saved-proof", JSON.stringify({
-          head: structuredClone(proof), revisions: structuredClone(genealogyRecords.genealogyProofRevisions)
+          head: structuredClone(head), revisions
         }));
       }
       return { ok: true };
@@ -191,13 +190,21 @@ window.__mission001 = {
   }
   ,proofState() {
     const head = genealogyRecords.genealogyProofs.find(item => item.id === "mission-proof-a");
+    const savedProof = localStorage.getItem("mission001-saved-proof");
+    const saved = savedProof ? JSON.parse(savedProof) : null;
     return {
-      head: structuredClone(head),
+      head: structuredClone(saved?.head || head),
       headCount: genealogyRecords.genealogyProofs.filter(item => item.id === "mission-proof-a").length,
-      revisions: genealogyRecords.genealogyProofRevisions.map(item => ({
+      revisions: (saved?.revisions || genealogyRecords.genealogyProofRevisions).map(item => ({
         id: item.id, data: structuredClone(item.data)
       }))
     };
+  }
+  ,deliverProofSnapshot() {
+    const saved = JSON.parse(localStorage.getItem("mission001-saved-proof"));
+    genealogyRecords.genealogyProofs = [saved.head];
+    genealogyRecords.genealogyProofRevisions = saved.revisions;
+    refreshPersonPageAfterGenealogySnapshot("genealogyProofs");
   }
   ,reviseAssertion(operation) {
     this.assertionWrites.push(structuredClone(operation));
@@ -394,6 +401,9 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "F03 : Mettre à jour est activé pour une valeur valide");
     await page.screenshot({ path: join(captureDir, "F02-valeur-modifiee-bouton-actif.png"), animations: "disabled" });
     await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator("#personGenealogyEvidenceList .person-detail-research-card--proof").getByText("1891", { exact: false }).waitFor({ state: "visible" });
+    assert.match(await page.locator("#personGenealogyEvidenceList").innerText(), /1891/,
+      "V62-S1 : la tuile Recherches montre la valeur mise à jour immédiatement");
     const proofDraftAfterUpdate = await page.evaluate(() => window.__mission001.context());
     assert.equal(proofDraftAfterUpdate.associationDrafts.length, 1, "F04 : la modification met à jour l’association existante, sans doublon");
     assert.deepEqual(proofDraftAfterUpdate.associationDrafts[0].sourceValue, { type: "year", year: 1891 },
@@ -409,6 +419,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "F05 : annuler la modale retire toute révision en attente");
     assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
       "F05 : annuler la modale ne produit aucune écriture définitive");
+    assert.match(await page.locator("#personGenealogyEvidenceList").innerText(), /1890/,
+      "V62-S4 : annuler conserve la valeur officielle précédente à l’écran");
 
     await page.locator('#personPageEditHost button[data-edit-genealogy-proof="mission-proof-a"]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
@@ -435,8 +447,14 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
       "F07 : aucune écriture officielle avant l’enregistrement de la fiche Personne");
+    const personPageUrlBeforeSave = page.url();
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => window.__mission001.proofRevisionWrites.length === 1);
+    await page.evaluate(() => window.__mission001.deliverProofSnapshot());
+    await page.locator("#personPageResearch").getByText("1893", { exact: false }).waitFor({ state: "visible" });
+    assert.match(await page.locator("#personPageResearch").innerText(), /1893/,
+      "V62-S2 : Enregistrer actualise la fiche après la synchronisation, sans rechargement manuel");
+    assert.equal(page.url(), personPageUrlBeforeSave, "V62-S2 : l’adresse reste stable, la page n’a pas été rechargée");
     const savedProofState = await page.evaluate(() => window.__mission001.proofState());
     assert.equal(savedProofState.head.id, "mission-proof-a", "F08 : l’identifiant du justificatif existant est conservé");
     assert.equal(savedProofState.headCount, 1, "F08 : aucun doublon de justificatif n’est créé");

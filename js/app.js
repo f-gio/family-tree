@@ -2695,8 +2695,22 @@ function documentaryQualificationMarkup(relation) {
 
 function personPageProofResearchTileMarkup(record, { action = "chevron" } = {}) {
   const data = genealogyRecordData(record);
+  const pendingAssociation = journeyAttestationDraft.associations
+    .find(association => association.proofId === record.id && association.pendingRevision)
+    || [...journeyDraftAssociations.values()]
+      .flatMap(draft => draft.associations || [])
+      .find(association => association.proofId === record.id && association.pendingRevision);
+  const pendingRevision = personPageInlineEditing
+    ? pendingAssociation
+    : null;
+  const displayedData = pendingRevision ? {
+    ...data,
+    sourceValue: pendingRevision.sourceValue ?? null,
+    referenceDateInfo: pendingRevision.referenceDateInfo ?? null,
+    relation: pendingRevision.relation || data.relation
+  } : data;
   const category = documentaryFactLabel(data.factType) || data.factId || "Information attestée";
-  const value = documentaryValueParts(data.sourceValue, data.referenceDateInfo);
+  const value = documentaryValueParts(displayedData.sourceValue, displayedData.referenceDateInfo);
   const documentItem = documents.find(item => item.id === data.documentId);
   const document = documentItem
     ? `<span class="person-detail-research-document">${icon("document")}<span>${esc(documentDisplayLabel(documentItem))}</span></span>`
@@ -2716,7 +2730,7 @@ function personPageProofResearchTileMarkup(record, { action = "chevron" } = {}) 
   const cardClass = action === "revise-tile"
     ? "person-doc-card person-detail-research-card person-detail-research-card--proof person-detail-research-card--editing"
      : "person-detail-research-card person-detail-research-card--proof";
-  return `<article class="${cardClass}"${tileEdit ? "" : ` tabindex="0" role="button" aria-label="${ariaLabel}"`} ${cardAttr}><span class="person-detail-research-information">${documentaryValueMarkup(category, data.sourceValue, data.referenceDateInfo)}</span>${document}${linkedInfo}<span class="person-detail-research-qualification">${documentaryQualificationMarkup(data.relation)}</span>${indicator}</article>`;
+   return `<article class="${cardClass}"${tileEdit ? "" : ` tabindex="0" role="button" aria-label="${ariaLabel}"`} ${cardAttr}><span class="person-detail-research-information">${documentaryValueMarkup(category, displayedData.sourceValue, displayedData.referenceDateInfo)}</span>${document}${linkedInfo}<span class="person-detail-research-qualification">${documentaryQualificationMarkup(displayedData.relation)}</span>${indicator}</article>`;
 }
 
 function personPageResearchMarkup(item) {
@@ -5977,6 +5991,9 @@ function addJourneyAssociation() {
   renderJourneyAssociationList();
   refreshCollectedSectionBadges();
   renderJourneyAssociationPanels();
+  if (journeyEditor?.personDraftMode && personPageEditSession) {
+    renderPersonDocuments(personPageEditSession.personId);
+  }
   toast(journeyEditor?.contextualMode
     ? "Justificatif préparé dans le brouillon Personne."
     : "Information ajoutée. Elle sera enregistrée avec l’attestation.", "info");
@@ -7141,6 +7158,10 @@ function refreshOpenPersonPage() {
   if (!item) return returnFromPersonPage();
   renderer.setActive(item.id);
   renderPersonPage(item);
+}
+
+function refreshPersonPageAfterGenealogySnapshot(collectionName) {
+  if (collectionName === "genealogyProofs") refreshOpenPersonPage();
 }
 
 function returnFromPersonPage() {
@@ -19858,6 +19879,7 @@ function startData() {
       genealogyCollectionErrors.delete(collectionName);
       genealogyLoaded = genealogyCollectionsLoaded.size === genealogyCollections.length;
       renderGenealogyWorkspace();
+      refreshPersonPageAfterGenealogySnapshot(collectionName);
       tryNavigationRestore();
       if (genealogyItemRefreshPending) {
         genealogyItemRefreshPending = false;
@@ -20771,6 +20793,7 @@ function journeyCancelEditor() {
     journeyEditor = null;
     journeyEditorBaseline = null;
     closeJourneyAttestationDialog();
+    renderPersonDocuments(personPageEditSession.personId);
     return;
   }
   if (journeyEditor.documentMode) {
@@ -21480,6 +21503,7 @@ async function journeySaveAttestationApply() {
     journeyEditorBaseline = null;
     personDraftCollectionSessionBaseline = null;
     closeJourneyAttestationDialog();
+    renderPersonDocuments(personPageEditSession.personId);
     refreshPersonPageCollectionDraftDisplay();
     toast(hasPendingDocument && !hasPendingInformation && !hasPendingAssociation
       ? "Document ajouté au brouillon Personne. Enregistrez la fiche pour le créer."
