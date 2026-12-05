@@ -38,6 +38,10 @@ The Firestore database holds **real production genealogical data** (people, rela
 - One style layer is CSS tokens in `css/design-system.css`; historical aliases map to them. New CSS should use tokens.
 - Every `<button>` needs an explicit `type` and mobile touch targets ≥ 44 px — enforced by tests.
 - All UI strings (labels, empty states, toasts, confirmations), tests, and docs are in French.
+- Avant tout travail UX/UI, consulter `DESIGN_SYSTEM.md` et `docs/TECHNICAL_MAP.md`; réutiliser tokens, composants et symboles SVG existants, préserver les contrats du domaine.
+- Appliquer les décisions DS-01…DS-09 et les exigences responsive/accessibilité pertinentes; une correspondance CSS statique ne prouve pas le rendu ni la conformité aux technologies d’assistance.
+- Consigner les exceptions locales justifiées et écarts non résolus dans `docs/DESIGN-SYSTEM-EXCEPTIONS.md`; ne pas inventer de lien REC. Tout N3 (nouvelle règle, couleur, famille de composants ou changement structurel important) exige un accord préalable.
+- Qualifier chaque correction dans le parcours utilisateur réel; exécuter uniquement les tests pertinents de `docs/TEST_MATRIX.md`, sans jamais en réduire la couverture.
 
 ## Environnements et interdictions Firebase
 - Projets : **recette** `la-nostra-storia-recette` · **production** `family-tree-c2fe2` · **local** `demo-b3b-local`.
