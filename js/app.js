@@ -3217,13 +3217,16 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
            <div class="attestation-form-panel${contextualMode ? " attestation-contextual-content" : ""}">
            <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
           <div class="collected-action-panel" data-collection-action-panel="record"${!contextualMode && journeyAttestationDraft.collectionAction === "record" ? "" : " hidden"}>
-           <div data-collected-composer-host>${collectedComposerMarkup({
-             composer: collectedComposer || defaultCollectedComposer(),
-             documentOptions: collectedDocumentOptions(),
-             templateId: collectedTemplateId(),
-              editing: Boolean(collectedComposer?.editingItemId),
-              dateEditor: collectedDateEditorMarkup
-           })}</div>
+           <div data-collected-composer-host>
+            <div class="collected-record-form-head"><h5>Relever une information du document</h5><button class="btn icon-btn attestation-panel-close" type="button" data-collected-record-close aria-label="Fermer la saisie" title="Fermer la saisie">${icon("close")}</button></div>
+            ${collectedComposerMarkup({
+              composer: collectedComposer || defaultCollectedComposer(),
+              documentOptions: collectedDocumentOptions(),
+              templateId: collectedTemplateId(),
+               editing: Boolean(collectedComposer?.editingItemId),
+               dateEditor: collectedDateEditorMarkup
+            })}
+           </div>
          </div>
           <div class="collected-action-panel" data-collection-action-panel="justify"${contextualMode || journeyAttestationDraft.collectionAction === "justify" ? "" : " hidden"}>
            <div id="journeyAssociationPanelHost">${journeyAssociationPanelsMarkup(item)}</div>
@@ -4337,13 +4340,13 @@ function renderCollectedSection({ rebuildComposer = false } = {}) {
   if (rebuildComposer || !collectedComposer) {
     if (!collectedComposer) collectedComposer = defaultCollectedComposer();
     const host = document.querySelector("[data-collected-composer-host]");
-    if (host) host.innerHTML = collectedComposerMarkup({
+    if (host) host.innerHTML = `<div class="collected-record-form-head"><h5>Relever une information du document</h5><button class="btn icon-btn attestation-panel-close" type="button" data-collected-record-close aria-label="Fermer la saisie" title="Fermer la saisie">${icon("close")}</button></div>${collectedComposerMarkup({
       composer: collectedComposer,
       documentOptions: collectedDocumentOptions(),
       templateId: collectedTemplateId(),
       editing: Boolean(collectedComposer.editingItemId),
       dateEditor: collectedDateEditorMarkup
-    });
+    })}`;
     renderCollectedSubjectResults();
   }
   const collectedItems = collectedAllItems();
@@ -4652,7 +4655,7 @@ function renderCollectedSubjectResults() {
     });
   }).join("");
   const unknownRows = (collectedComposer.subjects || []).filter(subject => !subject.personId).map((subject, index) =>
-    `<div class="attestation-pick-row is-selected"><span class="attestation-pick-check" aria-hidden="true">${icon("check")}</span><span class="attestation-association-copy"><strong>${esc(subject.label)}</strong><small>Hors arbre</small></span><button class="btn icon-btn" type="button" data-collected-unknown-remove="${index}" aria-label="Retirer ${esc(subject.label)}" title="Retirer">${icon("close")}</button></div>`
+    `<button class="attestation-pick-row is-selected" type="button" data-collected-unknown-remove="${index}" aria-pressed="true"><span class="attestation-pick-check" aria-hidden="true">${icon("check")}</span><span class="attestation-association-copy"><strong>${esc(subject.label)}</strong><small>Hors arbre</small></span></button>`
   ).join("");
   const selectedRows = limited.filter(record => selected.some(value => value.id === record.id)).map(record =>
     journeyPersonPickRowMarkup({
@@ -5136,7 +5139,7 @@ function journeyAssociationListMarkup() {
          ${(item.interpretation || item.proofData?.interpretation) ? `<span class="card-meta">${esc(item.interpretation || item.proofData.interpretation)}</span>` : ""}
         </div>
       </div>
-      <div class="collected-item-actions"><button class="btn small" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier ${esc(actionLabel)}">Modifier</button><button class="btn icon-btn life-delete-icon" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)}" title="Retirer">${icon("trash")}</button></div>
+      <div class="collected-item-actions"><button class="btn icon-btn" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier" title="Modifier">${icon("edit")}</button><button class="btn icon-btn life-delete-icon" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)}" title="Retirer">${icon("trash")}</button></div>
     </article>`;
   }).join("");
   return `<div class="collected-items-list" aria-label="Justificatifs préparés">${rows}</div>`;
@@ -7696,6 +7699,15 @@ function handlePersonPageContentClick(event) {
     journeyAttestationDraft.collectionAction = "";
     journeyAttestationDraft.panel = "";
     journeyAttestationDraft.justificationDirty = false;
+    renderJourneyPanelActions();
+    renderCollectedSection({ rebuildComposer: true });
+    return;
+  }
+  if (event.target.closest("[data-collected-record-close]")) {
+    if (collectedComposerHasUncommittedChanges()
+      && !window.confirm("Abandonner uniquement cette saisie ? Les éléments déjà préparés seront conservés.")) return;
+    collectedComposer = defaultCollectedComposer();
+    journeyAttestationDraft.collectionAction = "";
     renderJourneyPanelActions();
     renderCollectedSection({ rebuildComposer: true });
     return;

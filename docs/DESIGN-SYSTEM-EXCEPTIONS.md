@@ -42,10 +42,10 @@ Ces éléments sont suivis, non implémentés par la consolidation DS:
 
 | ID | Demande conservée | État |
 |---|---|---|
-| UX-R18 | Retirer la croix redondante des personnes hors arbre sélectionnées; clic sur la tuile pour désélectionner. | Ouverte. |
-| UX-R19 | CTA Justifier/Relever inactifs en blanc pur. | Ouverte. |
-| UX-R20 | Crayon blanc uniforme pour modifier les éléments préparés. | Ouverte. |
-| UX-R21 | Croix locale dans Relever; conserver documents et éléments préparés, revenir aux deux choix, restaurer Continuer lorsque pertinent. | Ouverte. |
+| UX-R18 | Retirer la croix redondante des personnes hors arbre sélectionnées; clic sur la tuile pour désélectionner. | Correction technique qualifiée en simulation navigateur synthétique (clic, clavier, sélection multiple); validation humaine V65 en attente. |
+| UX-R19 | CTA Justifier/Relever inactifs en blanc pur. | Correction technique qualifiée; styles calculés `#FFFFFF` / bordure `#D6CCBB`, sélection `#E8EFE9` / `#284B3F`; test navigateur versionné actualisé et réussi. Validation humaine V65 en attente. |
+| UX-R20 | Crayon blanc uniforme pour modifier les éléments préparés. | Correction technique qualifiée en simulation navigateur synthétique: SVG partagé, nom accessible « Modifier », dimensions identiques; préremplissage des deux types vérifié, édition relevée préserve l’autre élément préparé. Validation humaine V65 en attente. |
+| UX-R21 | Croix locale dans Relever; conserver documents et éléments préparés, revenir aux deux choix, restaurer Continuer lorsque pertinent. | Correction technique qualifiée en simulation navigateur synthétique: abandon local, conservation du brouillon préparé/documents et protection de la version précédente vérifiés. Validation humaine V65 en attente. |
 | V64-R07 | Confirmer la hauteur utile avec un grand nombre de documents. | Réserve de validation humaine. |
 | V64-R13 | Confirmer la présentation d’« Autre information » dans le menu natif. | Réserve de validation humaine; limiter du picker natif signalée. |
 | V64-R14 | Confirmer la disparition du bloc des éléments préparés lorsqu’il est vide. | Réserve de validation humaine. |
@@ -54,6 +54,14 @@ Ces éléments sont suivis, non implémentés par la consolidation DS:
 | V64-CONTEXTUEL | Qualifier la collecte depuis Recherches dans la fiche Personne, dont l’étape Commentaire vs Récapitulatif. | Réserve utilisateur ouverte. |
 
 La fiche d’acceptation `maintenance-recette/MISSION-001D-UX-V64-ACCEPTANCE.md` fournit les résultats de tests ciblés et liste les réserves humaines. Un test ciblé réussi ne ferme pas une réserve de validation humaine. Aucun identifiant REC-01 à REC-64 n’est associé ici.
+
+### Qualification technique V65 (5 décembre 2026)
+
+Les quatre corrections UX-R18 à UX-R21 ont été vérifiées individuellement sur le parcours de collecte avec des données synthétiques dans Chromium headless; les captures ciblées sont conservées hors dépôt sous `C:\Users\François\AppData\Local\Temp\opencode\MISSION-001D-UX-V65` et ont été examinées. R18: clic et clavier désélectionnent uniquement la mention hors arbre. R19: styles calculés des deux choix inactifs conformes aux tokens DS, chaque choix sélectionné prend la paire de couleurs de sélection. R20: les deux crayons partagent SVG, nom et dimensions; les formulaires restituent leur valeur propre et la modification relevée conserve les autres éléments préparés. R21: fermeture locale retourne aux choix, préserve documents et éléments existants, rétablit Continuer et protège l’édition abandonnée. Simulations responsives 320/375/390/768/1440 px: pas de débordement horizontal constaté, tuiles/commandes ciblées ≥44 px.
+
+Le test `tests/document-collection-ui.test.mjs` est suivi par Git (et non non-suivi comme indiqué initialement); c’est la couverture navigateur versionnée de ces deux CTA, sans équivalent versionné identifié ailleurs. Son SHA-256 initial avant l’actualisation ciblée était `CA445FA30E854661A1231DF38FA283AAE5DCB6BD0649391F86C65DF153D15DBF`; la copie originale est conservée localement hors dépôt. Les quatre seules assertions d’état inactif qui attendaient `--color-surface` ont été ajustées à la couleur calculée `rgb(255, 255, 255)`; les assertions de bordure, contraste, focus, états sélectionnés, dimensions, libellés et parcours restent en place. Fichier entièrement relancé: 11 tests réussis, 0 échec. La couverture durable dépend de la livraison conjointe de cette mise à jour versionnée.
+
+**Portée:** qualification technique/simulation uniquement, aucune validation humaine ni essai sur appareil physique. Les réserves V64-R07, R13, R14, R16, édition directe et parcours contextuel restent ouvertes; aucun lien REC n’est attribué.
 
 ## Portée de la revue
 

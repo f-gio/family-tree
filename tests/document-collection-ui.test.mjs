@@ -1052,7 +1052,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        const initialActionStyles = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
        assert.equal(initialActionStyles.length, 2);
        assert.ok(initialActionStyles.every(item => item.pressed === "false"
-         && item.background === item.surfaceToken
+         && item.background === "rgb(255, 255, 255)"
          && item.color === item.brandToken
          && item.border === item.borderDefaultToken
          && item.icon === "#icon-plus"
@@ -1069,7 +1069,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
          await page.evaluate(() => window.__collectionUiTest.settle());
          const neutralMobile = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
          assert.ok(neutralMobile.every(item => item.pressed === "false"
-           && item.background === item.surfaceToken
+           && item.background === "rgb(255, 255, 255)"
            && item.color === item.brandToken
            && item.border === item.borderDefaultToken
            && item.width >= 44
@@ -1091,7 +1091,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        assert.equal(selectedJustify?.border, selectedJustify?.brandToken);
        assert.ok(selectedJustify?.contrast >= 4.5, `Justifier conserve un contraste accessible : ${JSON.stringify(selectedJustify)}`);
        assert.equal(neutralRecord?.pressed, "false");
-       assert.equal(neutralRecord?.background, neutralRecord?.surfaceToken);
+       assert.equal(neutralRecord?.background, "rgb(255, 255, 255)");
        assert.equal(neutralRecord?.color, neutralRecord?.brandToken);
        assert.equal(new Set(desktopJustify.map(item => `${item.width}x${item.height}`)).size, 1);
        await page.evaluate(() => window.__collectionUiTest.focusAction("justify"));
@@ -1128,7 +1128,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
          assert.equal(selectedRecord?.border, selectedRecord?.brandToken);
          assert.ok(selectedRecord?.contrast >= 4.5, `${width}px : Relever conserve un contraste accessible`);
          assert.equal(neutralCompactJustify?.pressed, "false");
-         assert.equal(neutralCompactJustify?.background, neutralCompactJustify?.surfaceToken);
+         assert.equal(neutralCompactJustify?.background, "rgb(255, 255, 255)");
          assert.equal(neutralCompactJustify?.color, neutralCompactJustify?.brandToken);
          assert.equal(new Set(compactRecord.map(item => `${item.width}x${item.height}`)).size, 1,
            `${width}px : les boutons gardent une largeur et une hauteur communes`);
