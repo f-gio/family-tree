@@ -629,6 +629,24 @@ window.__collectionUiTest = {
     document.querySelector('[data-collection-step="informations"]')?.click();
     document.querySelector('[data-collected-action="justify"]')?.click();
   },
+  resetCollectionAction() {
+    journeyAttestationDraft.collectionAction = "";
+    journeyAttestationDraft.panel = "";
+    renderCollectedSection();
+  },
+  seedJustificationFixture() {
+    journeyAttestationDraft.associations = [{
+      key: "v68-mobile-justification",
+      documentId: "collect-doc-fixture",
+      factType: "occupation",
+      sourceValue: "Maçon",
+      subjectKind: "person",
+      subjectId: "collect-person-fixture",
+      personIds: ["collect-person-fixture"],
+      relation: "supports"
+    }];
+    renderCollectedSection();
+  },
   showSummary() {
     document.querySelector('[data-collection-step="summary"]')?.click();
     return {
@@ -636,6 +654,11 @@ window.__collectionUiTest = {
       disabled: document.querySelector('[data-collection-step="summary"]')?.disabled ?? null,
       visibleSave: (() => { const button = document.querySelector("[data-journey-attestation-save]"); return Boolean(button && !button.hidden); })()
     };
+  },
+  forceSummaryForV68() {
+    journeyAttestationDraft.step = "summary";
+    renderCollectionSummary();
+    refreshCollectionNavigation();
   },
   showEmptySummaryDocuments() {
     const previous = {
@@ -1186,7 +1209,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
      await page.evaluate(() => window.__collectionUiTest.openPage());
      await page.evaluate(() => window.__collectionUiTest.settle());
 
-    await t.test("V67 — référence V66 de Recherches à la frontière responsive", async () => {
+    if (process.env.MISSION_001D_V68_TARGETED !== "1") await t.test("V67 — référence V66 de Recherches à la frontière responsive", async () => {
       const observations = [];
       for (const width of [320, 375, 390, 430, 759, 760, 961, 1024, 1180, 1440]) {
         await page.setViewportSize({ width, height: 900 });
@@ -1229,6 +1252,202 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       }
     });
 
+    await t.test("V68 — R38/R39/R40 : collecte mobile ciblée et contrôles tablette/desktop", async () => {
+      await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
+      await page.locator('[data-collection-step="documents"]').click();
+      const readSeparators = scope => page.evaluate(scope => {
+        const dialog = document.getElementById("personAttestationDialog");
+        const selectors = scope === "documents"
+          ? [".attestation-doc-panel + .attestation-doc-panel", ".attestation-selected-docs"]
+          : scope === "information"
+            ? [".collected-action-panel:not([hidden])", ".collected-prepared-items:not([hidden])", ".collected-subjects"]
+            : [".collection-summary-block ~ .collection-summary-block", "#collectionSummary > .collection-summary-comment",
+              ".contextual-document-comments .collection-document-comment ~ .collection-document-comment"];
+        return selectors.flatMap(selector => [...dialog.querySelectorAll(selector)]
+          .filter(element => element.getClientRects().length)
+          .map(element => {
+            const style = getComputedStyle(element);
+            const previous = element.previousElementSibling;
+            const previousRect = previous?.getClientRects().length ? previous.getBoundingClientRect() : null;
+            return {
+              selector,
+              top: style.marginTop,
+              bottom: style.marginBottom,
+              width: style.borderTopWidth,
+              color: style.borderTopColor,
+              rectTop: element.getBoundingClientRect().top,
+              gapBefore: previousRect ? element.getBoundingClientRect().top - previousRect.bottom : null
+            };
+          }));
+      }, scope);
+      const measureAction = () => page.evaluate(() => {
+        const dialog = document.getElementById("personAttestationDialog");
+        const heading = dialog.querySelector("#collectedSectionTitle");
+        const actions = dialog.querySelector("#journeyPanelActions");
+        const firstChoice = actions?.querySelector("[data-collected-action]");
+        const panel = dialog.querySelector(".collected-action-panel:not([hidden])");
+        const prepared = dialog.querySelector(".collected-prepared-items:not([hidden])");
+        const headRect = heading?.getBoundingClientRect();
+        const actionRect = firstChoice?.getBoundingClientRect();
+        const divider = panel || prepared;
+        const dividerRect = divider?.getBoundingClientRect();
+        return {
+          viewport: innerWidth,
+          pressed: firstChoice?.getAttribute("aria-pressed") || "",
+          choices: [...(actions?.querySelectorAll("[data-collected-action]") || [])].map(button => ({
+            action: button.dataset.collectedAction,
+            pressed: button.getAttribute("aria-pressed"),
+            disabled: button.disabled
+          })),
+          panelType: panel?.dataset.collectionActionPanel || "",
+          headingGap: headRect && actionRect ? actionRect.top - headRect.bottom : null,
+          separatorGap: actionRect && dividerRect ? dividerRect.top - actionRect.bottom : null,
+          fallbackMargin: actions ? getComputedStyle(actions).marginBottom : "",
+          openPanel: Boolean(panel),
+          prepared: Boolean(prepared)
+        };
+      });
+      const measureCards = () => page.evaluate(() => {
+        const dialog = document.getElementById("personAttestationDialog");
+        return [...dialog.querySelectorAll(".collected-item[data-collected-item], .collected-item[data-journey-association]")]
+          .filter(card => card.getClientRects().length)
+          .map(card => {
+            const badge = card.querySelector(".collected-item-mobile-status");
+            const actions = card.querySelector(".collected-item-actions");
+            const badgeRect = badge?.getBoundingClientRect();
+            const actionRect = actions?.getBoundingClientRect();
+            const controls = [...(actions?.querySelectorAll("button") || [])].map(button => {
+              const rect = button.getBoundingClientRect();
+              return { width: rect.width, height: rect.height };
+            });
+            return {
+              kind: card.hasAttribute("data-journey-association") ? "justification" : "information",
+              badge: badgeRect && { left: badgeRect.left, right: badgeRect.right, top: badgeRect.top, bottom: badgeRect.bottom },
+              actions: actionRect && { left: actionRect.left, right: actionRect.right, top: actionRect.top, bottom: actionRect.bottom },
+              controls,
+              overflow: card.scrollWidth - card.clientWidth
+            };
+          });
+      });
+      const assertMobileCards = async width => {
+        const cards = await measureCards();
+        for (const card of cards.filter(item => item.badge && item.actions)) {
+          assert.ok(card.badge.right <= card.actions.left + 1,
+            `${width}px ${card.kind}: badge à gauche des actions (${JSON.stringify(card)})`);
+          assert.ok(Math.abs((card.badge.top + card.badge.bottom) / 2
+            - (card.actions.top + card.actions.bottom) / 2) <= 2,
+          `${width}px ${card.kind}: badge et actions centrés sur la même ligne (${JSON.stringify(card)})`);
+          assert.ok(card.controls.every(button => button.width >= 44 && button.height >= 44),
+            `${width}px ${card.kind}: cibles tactiles ≥44×44 px (${JSON.stringify(card.controls)})`);
+          assert.equal(card.overflow, 0, `${width}px ${card.kind}: aucun débordement`);
+        }
+        assert.ok(cards.some(card => card.kind === "information"), `${width}px : tuile information synthétique présente`);
+        assert.ok(cards.some(card => card.kind === "justification"), `${width}px : tuile justificatif synthétique présente`);
+      };
+
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const documentSeparators = await readSeparators("documents");
+        assert.ok(documentSeparators.some(item => item.selector === ".attestation-selected-docs"),
+          `${width}px : séparateur Documents rendu`);
+        assert.ok(documentSeparators.filter(item => item.selector.startsWith(".attestation-"))
+          .every(item => item.top === "16px" && item.bottom === "16px"
+            && item.width === "1px" && item.color === "rgb(214, 204, 187)"),
+        `${width}px : séparateurs Documents harmonisés (${JSON.stringify(documentSeparators)})`);
+        assert.ok(documentSeparators.filter(item => item.gapBefore !== null).every(item => item.gapBefore <= 17),
+          `${width}px : aucun cumul d’espacement entre sections Documents (${JSON.stringify(documentSeparators)})`);
+
+        await page.locator('[data-collection-step="informations"]').click();
+        await page.evaluate(() => window.__collectionUiTest.resetCollectionAction());
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const inactive = await measureAction();
+        assert.ok(inactive.headingGap >= 16, `${width}px : 16 px au-dessus des CTA inactifs (${JSON.stringify(inactive)})`);
+        if (!inactive.openPanel && !inactive.prepared) {
+          assert.equal(inactive.fallbackMargin, "16px", `${width}px : 16 px après les CTA sans séparateur suivant`);
+        }
+        if (width === 390 && inactive.prepared) {
+          assert.ok(Math.abs(inactive.separatorGap - 16) <= 1,
+            `390px : 16 px entre les CTA et le séparateur des éléments préparés (${JSON.stringify(inactive)})`);
+        }
+
+        if (width === 320) {
+          await page.locator('[data-collected-action="record"]').click();
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          const active = await measureAction();
+          assert.equal(active.panelType, "record", `le formulaire Relever est actif (${JSON.stringify(active)})`);
+          assert.ok(active.headingGap >= 16, `320px : 16 px au-dessus des CTA actifs (${JSON.stringify(active)})`);
+          assert.ok(Math.abs(active.separatorGap - 16) <= 1,
+            `320px : 16 px entre les CTA et le séparateur du formulaire (${JSON.stringify(active)})`);
+          await page.evaluate(() => window.__collectionUiTest.pickFreeKind());
+          await page.evaluate(() => window.__collectionUiTest.addItem({ label: "R38 mobile", value: "Témoin synthétique" }));
+          await page.evaluate(() => window.__collectionUiTest.settle());
+        } else {
+          await page.locator('[data-collected-action="record"]').click();
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          const activeWithPrepared = await measureAction();
+          assert.equal(activeWithPrepared.panelType, "record", `390px : formulaire actif avec une tuile préparée (${JSON.stringify(activeWithPrepared)})`);
+          assert.ok(Math.abs(activeWithPrepared.separatorGap - 16) <= 1,
+            `390px : 16 px entre les CTA et le séparateur du formulaire (${JSON.stringify(activeWithPrepared)})`);
+        }
+        await page.evaluate(() => window.__collectionUiTest.seedJustificationFixture());
+        await page.evaluate(() => window.__collectionUiTest.startJustifying());
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const informationSeparators = await readSeparators("information");
+        assert.ok(informationSeparators.length > 0, `${width}px : séparateurs Informations présents`);
+        assert.ok(informationSeparators.every(item => (item.top === "16px"
+          || (item.selector.startsWith(".collected-prepared-items") && item.top === "0px"))
+          && item.bottom === "16px"
+          && item.width === "1px" && item.color === "rgb(214, 204, 187)"),
+        `${width}px : séparateurs Informations harmonisés (${JSON.stringify(informationSeparators)})`);
+        assert.ok(informationSeparators.filter(item => item.gapBefore !== null).every(item => item.gapBefore <= 17),
+          `${width}px : aucun cumul d’espacement dans Informations (${JSON.stringify(informationSeparators)})`);
+        await assertMobileCards(width);
+
+        await page.evaluate(() => window.__collectionUiTest.forceSummaryForV68());
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const summarySeparators = await readSeparators("summary");
+        assert.ok(summarySeparators.length > 0, `${width}px : séparateurs du Récapitulatif/Commentaire présents`);
+        assert.ok(summarySeparators.every(item => item.top === "16px" && item.bottom === "16px"
+          && item.width === "1px" && item.color === "rgb(214, 204, 187)"),
+        `${width}px : séparateurs du Récapitulatif/Commentaire harmonisés (${JSON.stringify(summarySeparators)})`);
+        assert.ok(summarySeparators.filter(item => item.gapBefore !== null).every(item => item.gapBefore <= 17),
+          `${width}px : aucun cumul d’espacement au Récapitulatif/Commentaire (${JSON.stringify(summarySeparators)})`);
+        await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
+      }
+
+      for (const width of [768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        await page.locator('[data-collection-step="informations"]').click();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const desktop = await page.evaluate(() => {
+          const card = document.querySelector("#collectionInformations .collected-item");
+          const actions = card?.querySelector(".collected-item-actions");
+          const content = card?.querySelector(".collected-item-content");
+          return {
+            viewport: innerWidth,
+            cardColumns: getComputedStyle(card).gridTemplateColumns,
+            contentDisplay: getComputedStyle(content).display,
+            footerDisplay: getComputedStyle(card.querySelector(".collected-item-mobile-footer")).display,
+            actionRect: actions?.getBoundingClientRect().toJSON(),
+            contentRect: content?.getBoundingClientRect().toJSON()
+          };
+        });
+        assert.equal(desktop.cardColumns.split(" ").length, 2,
+          `${width}px : deux colonnes historiques conservées (${JSON.stringify(desktop)})`);
+        assert.equal(desktop.contentDisplay, "grid", `${width}px : contenu en grille historique`);
+        assert.equal(desktop.footerDisplay, "contents", `${width}px : wrapper d’actions neutre hors mobile`);
+        assert.ok(desktop.actionRect.left >= desktop.contentRect.right - 1,
+          `${width}px : actions maintenues dans la colonne latérale historique (${JSON.stringify(desktop)})`);
+      }
+      await page.evaluate(() => {
+        const dialog = document.getElementById("personAttestationDialog");
+        if (dialog.open) dialog.close();
+      });
+    });
+
+    if (process.env.MISSION_001D_V68_TARGETED === "1") return;
     await t.test("le panneau Informations relevées remplace Preuves sans perdre les preuves", async () => {
       const panel = page.evaluate(() => window.__collectionUiTest.panel());
       const result = await panel;

@@ -79,6 +79,20 @@ Adaptation locale N2, limitée aux largeurs CSS de **320 à 759 px**; aucune rè
 
 **Statut :** adaptation mobile uniquement; aucune extension à une autre interface et aucune modification du Design System v2.7. La recette humaine sur smartphone demeure ouverte; les réserves V64, la mission 001E et LOT 01 bis ne sont pas clôturés.
 
+### Retouches mobiles V68 — collecte documentaire (6 décembre 2026)
+
+Adaptation locale N2, limitée à `#personAttestationDialog` et aux largeurs CSS **320–759 px**. Aucun token global, palette N1/N2/N3 ou comportement métier n’est modifié.
+
+| Retouche | Règle locale | Périmètre et statut |
+|---|---|---|
+| UX-R38 — CTA Justifier/Relever | `16 px` entre le titre et les choix; `16 px` entre les choix et le formulaire, le séparateur ou le contenu suivant. Lorsqu’un séparateur prend en charge cet écart, la marge n’est pas doublée. | États inactifs/actifs, formulaire présent/absent et éléments préparés présents/absents; libellés, dimensions, couleurs et interactions inchangés. |
+| UX-R39 — tuiles préparées | Le badge de statut/qualification et les actions crayon/moins sont regroupés sur une ligne, centrés verticalement; le flex autorise un retour naturel si la largeur manque. Les cibles restent au moins `44 × 44 px`. | Seulement informations et justificatifs préparés de la modale commune. Les autres familles de tuiles ne sont pas ciblées. Le wrapper structurel neutre conserve la disposition historique dès 760 px. |
+| UX-R40 — séparateurs | Traits `1 px`, `#D6CCBB`, espacements mutuellement partagés de `16 px` avant et après. Les gaps de conteneur redondants sont neutralisés uniquement dans les groupes concernés. | Documents, Informations, Commentaire et Récapitulatif. Aucun trait d’en-tête, d’onglet, de pied de modale, « ou » ou bordure individuelle n’est modifié. |
+
+**Qualification technique :** un scénario Playwright ciblé, avec données synthétiques, vérifie les mesures à 320 et 390 px, les tuiles d’information et de justification, les cibles tactiles, les séparateurs et l’absence de cumul. Contrôle limité des mêmes composants à 768 et 1440 px; aucune campagne générale, capture systématique ni PDF. Cette simulation ne constitue pas un nouvel essai physique Safari/iOS et ne certifie pas la conformité complète aux technologies d’assistance. Preuves détaillées et réserves dans `maintenance-recette/MISSION-001D-UX-V68-ACCEPTANCE.md`.
+
+**Statut :** adaptation locale mobile; les rendus desktop/tablette sont préservés par le scénario ciblé. Aucun lien REC n’est inventé; les réserves humaines antérieures restent ouvertes.
+
 ## Corrections et réserves maintenues ouvertes
 
 Ces éléments sont suivis, non implémentés par la consolidation DS:

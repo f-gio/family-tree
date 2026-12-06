@@ -305,7 +305,10 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
     ? `<div class="collected-item-actions">
         <button class="btn icon-btn" type="button" data-collected-edit="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Modifier ${escapeHtml(title)}" title="Modifier">${icon("edit")}</button>
          <button class="btn icon-btn collection-draft-remove" type="button" data-collected-remove="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Retirer ${escapeHtml(title)} des éléments préparés" title="Retirer des éléments préparés">${icon("minus")}</button>
-      </div>`
+       </div>`
+    : "";
+  const mobileStatus = showStatus
+    ? `<span class="collected-item-mobile-status" aria-hidden="true">${collectedStatusChip(item.status)}</span>`
     : "";
   const reconciliation = canReconcile ? collectedReconciliationMarkup(item, { factOptions, relationLabels }) : "";
   return `<article class="collected-item collected-item--${escapeHtml(item.status)}" data-collected-item="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}">
@@ -325,7 +328,7 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
       ${errors}${duplicates}
       ${reconciliation}
     </div>
-    ${actions}
+    <div class="collected-item-mobile-footer">${mobileStatus}${actions}</div>
   </article>`;
 }
 

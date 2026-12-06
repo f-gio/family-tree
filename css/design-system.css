@@ -10417,3 +10417,108 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
     border-top: var(--border-subtle);
   }
 }
+
+/* Le conteneur ne modifie pas la disposition historique hors du mobile. */
+#personAttestationDialog .collected-item-mobile-footer { display: contents; }
+#personAttestationDialog .collected-item-mobile-status { display: none; }
+
+/* V68 — retouches des séparateurs et de la collecte, mobile uniquement. */
+@media (max-width: 759px) {
+  #personAttestationDialog .attestation-documents-content {
+    gap: 0;
+  }
+  #personAttestationDialog #collectionSummary {
+    gap: 0;
+  }
+  #personAttestationDialog #collectionSummary > .collected-step-heading {
+    margin-bottom: 16px;
+  }
+  #personAttestationDialog [data-collection-summary] {
+    gap: 0;
+  }
+  #personAttestationDialog .collected-item-mobile-footer {
+    display: contents;
+  }
+  #personAttestationDialog .collected-item-mobile-status {
+    display: none;
+  }
+  #personAttestationDialog #journeyPanelActions {
+    margin: 16px 0;
+  }
+  #personAttestationDialog #journeyPanelActions:has(~ .collected-action-panel:not([hidden])),
+  #personAttestationDialog #collectionInformations:has(.collected-prepared-items:not([hidden])) #journeyPanelActions {
+    margin-bottom: 0;
+  }
+  #personAttestationDialog .attestation-doc-panel + .attestation-doc-panel,
+  #personAttestationDialog .attestation-selected-docs,
+  #personAttestationDialog .collected-action-panel:not([hidden]),
+  #personAttestationDialog .collected-prepared-items,
+  #personAttestationDialog .collected-subjects,
+  #personAttestationDialog .collection-summary-block ~ .collection-summary-block,
+  #personAttestationDialog #collectionSummary > .collection-summary-comment,
+  #personAttestationDialog .contextual-document-comments .collection-document-comment ~ .collection-document-comment {
+    margin-block: 16px;
+    padding-top: 0;
+    border-top: 1px solid #D6CCBB;
+  }
+  #personAttestationDialog .collected-action-panel:not([hidden]) {
+    margin-top: 16px;
+  }
+  #personAttestationDialog #collectionInformations:has(.collected-action-panel:not([hidden])) .collected-prepared-items:not([hidden]) {
+    margin-top: 0;
+  }
+  #personAttestationDialog .collected-item {
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+    grid-template-areas: none;
+    align-items: center;
+    row-gap: var(--space-2);
+  }
+  #personAttestationDialog .collected-item-content {
+    display: contents;
+  }
+  #personAttestationDialog .collected-item-head {
+    grid-column: 1;
+    grid-row: 1;
+    align-items: center;
+    min-width: 0;
+  }
+  #personAttestationDialog .collected-item-head > .collected-status {
+    display: none;
+  }
+  #personAttestationDialog .collected-item-mobile-footer {
+    display: flex;
+    grid-column: 2;
+    grid-row: 1;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    min-width: 0;
+    max-width: 100%;
+  }
+  #personAttestationDialog .collected-item-mobile-status {
+    display: inline-flex;
+    flex: 0 1 auto;
+    align-items: center;
+  }
+  #personAttestationDialog .collected-item-mobile-footer:not(:has(.collected-item-actions)) {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+  #personAttestationDialog .collected-item-meta,
+  #personAttestationDialog .collected-item-detail,
+  #personAttestationDialog .collected-item-content > .field-error,
+  #personAttestationDialog .collected-item-content > .collected-duplicate,
+  #personAttestationDialog .collected-item-content > .collected-reconciliation {
+    grid-column: 1 / -1;
+  }
+  #personAttestationDialog .collected-item--justification .collected-item-meta > .card-meta:has(.documentary-qualification) {
+    display: none;
+  }
+  #personAttestationDialog .collected-item-actions {
+    align-self: center;
+    justify-self: end;
+    flex-wrap: nowrap;
+    margin: 0;
+  }
+}

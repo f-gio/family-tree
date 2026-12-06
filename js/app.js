@@ -5151,17 +5151,18 @@ function journeyAssociationListMarkup() {
     const valueParts = documentaryValueParts(item.sourceValue, item.referenceDateInfo);
     const actionLabel = valueParts.value || factLabel;
     const valueSummary = documentaryValueSummary(item.sourceValue, item.referenceDateInfo);
+    const qualification = documentaryQualificationMarkup(item.relation);
     return `<article class="collected-item collected-item--justification" data-journey-association="${esc(item.key)}">
       <div class="collected-item-content">
        <div class="collected-item-head"><strong>${valueSummary ? `${esc(factLabel)}&nbsp;:` : esc(factLabel)}</strong>${valueSummary ? `<span class="collected-item-value">${esc(valueSummary)}</span>` : ""}</div>
        <div class="collected-item-meta"><span class="card-meta">${esc(journeyAssociationSubjectLabel(item))}</span>
-         <span class="card-meta">${icon("document")} ${esc(docLabel)}</span>
-         <span class="card-meta">${documentaryQualificationMarkup(item.relation)}</span>
-         ${(item.interpretation || item.proofData?.interpretation) ? `<span class="card-meta">${esc(item.interpretation || item.proofData.interpretation)}</span>` : ""}
-        </div>
-      </div>
-      <div class="collected-item-actions"><button class="btn icon-btn" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier" title="Modifier">${icon("edit")}</button><button class="btn icon-btn collection-draft-remove" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)} du brouillon" title="Retirer du brouillon">${icon("minus")}</button></div>
-    </article>`;
+          <span class="card-meta">${icon("document")} ${esc(docLabel)}</span>
+          <span class="card-meta">${qualification}</span>
+          ${(item.interpretation || item.proofData?.interpretation) ? `<span class="card-meta">${esc(item.interpretation || item.proofData.interpretation)}</span>` : ""}
+         </div>
+       </div>
+       <div class="collected-item-mobile-footer"><span class="collected-item-mobile-status" aria-hidden="true">${qualification}</span><div class="collected-item-actions"><button class="btn icon-btn" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier" title="Modifier">${icon("edit")}</button><button class="btn icon-btn collection-draft-remove" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)} du brouillon" title="Retirer du brouillon">${icon("minus")}</button></div></div>
+     </article>`;
   }).join("");
   return `<div class="collected-items-list" aria-label="Justificatifs préparés">${rows}</div>`;
 }
