@@ -66,7 +66,14 @@ window.__personPageTest = {
     people = [
       { id: "person-page-a", firstName: "Ada", middleName: "Maria", lastName: "Rossi", marriedName: "Bianchi", gender: "F", branch: "Ramo Conti", birthDateInfo: { type: "year", year: 1890 }, place: "Palermo", deathDateInfo: { type: "year", year: 1931 }, deathPlace: "Metz", notes: "Note de consultation", photoUrl: "${svg}", updatedAt: { toDate: () => new Date("2026-10-24T03:30:00Z") }, updatedByName: "Archiviste", inTree: true },
       { id: "person-page-b", firstName: "Carlo", lastName: "Rossi", gender: "M", birthDateInfo: { type: "year", year: 1860 }, place: "Palermo" },
-      { id: "person-page-c", firstName: "Lina", lastName: "Rossi", gender: "F", birthAttestations: [{ id: "lina-birth-attestation", comment: "Acte de naissance de Lina", documentIds: ["person-page-document"] }, { id: "lina-birth-attestation-2", comment: "Second acte de naissance de Lina", documentIds: ["person-page-pdf"] }] },
+      { id: "person-page-c", firstName: "Lina", lastName: "Rossi", gender: "F",
+        birthAttestations: [
+          { id: "lina-birth-attestation", comment: "Acte de naissance de Lina", documentIds: ["person-page-document"] },
+          { id: "lina-birth-attestation-2", comment: "Second acte de naissance de Lina", documentIds: ["person-page-pdf"] },
+        ],
+        residences: [{ id: "lina-residence", place: "Palermo", attestations: [{ id: "lina-residence-proof", documentIds: ["person-page-document"] }] }],
+        lifeEvents: [{ id: "lina-event", kind: "military", attestations: [{ id: "lina-event-proof", documentIds: ["person-page-pdf"] }] }]
+      },
       { id: "person-page-d", firstName: "Rosa", middleName: "Margherita", lastName: "Conti", gender: "F", birthDateInfo: { type: "exact", value: "1904-08-25" }, place: "Esch-sur-Alzette", deathDateInfo: { type: "exact", value: "1931-07-28" }, deathPlace: "Metz", inTree: true },
       { id: "person-page-e", firstName: "Émile", lastName: "Conti", gender: "M", birthDateInfo: { type: "exact", value: "1902-02-02" }, inTree: true }
     ];
@@ -237,6 +244,22 @@ window.__personPageTest = {
   },
   openTree() { renderTree(); setView("tree"); },
   openDirectory() { setView("directory"); },
+  seedHistoricalResearchRows() {
+    people = people.map(item => item.id === "person-page-c" ? {
+      ...item,
+      birthAttestations: [
+        ...(item.birthAttestations || []),
+        { id: "lina-birth-attestation-3", documentIds: ["person-page-document"] },
+        { id: "lina-birth-attestation-4", documentIds: ["person-page-document"] }
+      ]
+    } : item);
+  },
+  restoreHistoricalResearchRows() {
+    people = people.map(item => item.id === "person-page-c" ? {
+      ...item,
+      birthAttestations: (item.birthAttestations || []).slice(0, 2)
+    } : item);
+  },
   openEvidenceModal(section = "documents") {
     openPerson(people.find(item => item.id === "person-page-a"), "directory");
     setPersonSection(section);
@@ -257,6 +280,15 @@ window.__personPageTest = {
   },
   pendingAssociations() {
     return [...journeyDraftAssociations.values()].flatMap(value => value.associations || []);
+  },
+  pendingResearchState() {
+    return {
+      facts: personPageFactIds(activePersonPageItem),
+      editing: personPageInlineEditing,
+      currentId: activePersonPageItem?.id || "",
+      associations: [...journeyDraftAssociations.values()].flatMap(value => value.associations || [])
+        .map(({ factId, personIds, familyId, existing }) => ({ factId, personIds, familyId, existing }))
+    };
   },
   attestationTitleFor(entryKind, mode, targetType = "") {
     const previousEditor = journeyEditor;
@@ -326,6 +358,98 @@ window.__personPageTest = {
     if (personPageEditSession?.personId === item.id) activePersonPageItem = personPageEditSession.draftPerson;
     else people = people.map(personItem => personItem.id === item.id ? item : personItem);
     renderJourneySection({ preserveForm: false });
+  },
+  seedR62ResidenceProof() {
+    const item = personPageEditSession?.personId === "person-page-a"
+      ? personPageEditSession.draftPerson : people.find(value => value.id === "person-page-a");
+    const entry = item?.residences?.[0];
+    if (!entry?.attestations?.[0]) throw new Error("Résidence synthétique absente pour le scénario R62.");
+    const proofId = "synthetic-r62-residence-proof";
+    const factId = journeyEntryProofFactIds(item, "residence", entry.id)[0];
+    entry.attestations[0] = { ...entry.attestations[0], proofIds: [proofId] };
+    genealogyRecords.genealogyProofs.push({
+      id: proofId,
+      data: {
+        id: proofId, factId, factType: "person.residence.place", personIds: [item.id],
+        documentId: "person-page-document", relation: "supports", sourceValue: "Orino",
+        technicalStatus: "active"
+      }
+    });
+    activePersonPageItem = item;
+    renderJourneySection({ preserveForm: false });
+    renderPersonDocuments(item.id);
+  },
+  r62ProofStatus() {
+    return genealogyRecords.genealogyProofs.find(value => value.id === "synthetic-r62-residence-proof")
+      ?.data?.technicalStatus || "";
+  },
+  seedR62IndependentAssertion() {
+    const proofId = "synthetic-r62-autonomous-proof";
+    const assertionId = "synthetic-r62-independent-assertion";
+    const revisionId = "synthetic-r62-independent-revision";
+    genealogyRecords.genealogyProofs.push({
+      id: proofId,
+      data: {
+        id: proofId, factId: null, factType: "autonomous", personIds: ["person-page-a"],
+        documentId: "person-page-document", relation: "supports", technicalStatus: "active",
+        sourceValue: { value: "Justificatif autonome" }
+      }
+    });
+    genealogyRecords.genealogyAssertions.push({
+      id: assertionId, documentId: "person-page-document", sourceId: null,
+      subjectPersonIds: ["person-page-a"], revisionId, version: 1, schemaVersion: 1, state: "active"
+    });
+    genealogyRecords.genealogyAssertionRevisions.push({
+      id: revisionId, objectId: assertionId, revisionNumber: 1, previousRevisionId: null,
+      data: {
+        schemaVersion: 1, documentId: "person-page-document", sourceId: null,
+        kind: "occupation", infoLabel: "Information relevée", literalValue: "Maçon",
+        normalizedValue: "Maçon indépendant", translation: null, interpretation: null,
+        subjects: [{ personId: "person-page-a", role: "subject", identification: "identified", label: "", identificationUncertainty: "certain" }],
+        subjectPersonIds: ["person-page-a"], references: [{ documentId: "person-page-document" }],
+        eventDateInfo: null, referenceDateInfo: null, actDateInfo: null, collectionDateInfo: null,
+        attestedPeriod: null, readingUncertainty: "certain", identificationUncertainty: "certain",
+        interpretationUncertainty: "certain", comments: "Information autonome relevée dans le document."
+      }
+    });
+    const markup = personDocumentaryBlockMarkup(activePersonPageItem);
+    const block = document.querySelector("[data-person-documentary-block]");
+    if (block) block.outerHTML = markup;
+    else document.querySelector("#personGenealogyEvidenceSection")?.insertAdjacentHTML("beforeend", markup);
+    renderPersonDocuments(activePersonPageItem.id);
+  },
+  r62IndependentAssertionVisible() {
+    return [...document.querySelectorAll("[data-person-documentary-block] [data-documentary-info-row]")]
+      .some(row => row.innerText.includes("Maçon indépendant"));
+  },
+  r62AssertionDiagnostic() {
+    const block = document.querySelector("[data-person-documentary-block]");
+    return {
+      collectionLoaded: genealogyCollectionsLoaded.has("genealogyAssertions"),
+      assertions: genealogyRecords.genealogyAssertions.map(head => ({ id: head.id, state: genealogyRecordData(head).state, subjects: genealogyRecordData(head).subjectPersonIds })),
+      blockFound: Boolean(block),
+      blockText: block?.innerText || "",
+      rowCount: block?.querySelectorAll("[data-documentary-info-row]").length || 0
+    };
+  },
+  r62AssertionSnapshot() {
+    return structuredClone(genealogyRecords.genealogyAssertions);
+  },
+  removeR62IndependentAssertion() {
+    genealogyRecords.genealogyAssertions = genealogyRecords.genealogyAssertions
+      .filter(value => value.id !== "synthetic-r62-independent-assertion");
+    genealogyRecords.genealogyAssertionRevisions = genealogyRecords.genealogyAssertionRevisions
+      .filter(value => value.id !== "synthetic-r62-independent-revision");
+    genealogyRecords.genealogyProofs = genealogyRecords.genealogyProofs
+      .filter(value => value.id !== "synthetic-r62-autonomous-proof");
+    const block = document.querySelector("[data-person-documentary-block]");
+    if (block) block.outerHTML = personDocumentaryBlockMarkup(activePersonPageItem);
+    renderPersonDocuments(activePersonPageItem.id);
+  },
+  removeR62SyntheticProof() {
+    genealogyRecords.genealogyProofs = genealogyRecords.genealogyProofs
+      .filter(value => value.id !== "synthetic-r62-residence-proof");
+    if (!personPageInlineEditing && activePersonPageItem?.id === "person-page-a") refreshOpenPersonPage();
   },
   seedLegacyMarriageAttestation() {
     const family = families.find(familyItem => familyItem.id === "person-page-family");
@@ -1346,10 +1470,10 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.notEqual(mobileAttestationButtonStyle.background, "rgba(0, 0, 0, 0)", "fond clair visible sur mobile");
     assert.ok(mobileAttestationButtonStyle.width < mobileAttestationButtonStyle.parentWidth, "CTA d’attestation compact, non pleine largeur sur mobile");
     await addAttestation.scrollIntoViewIfNeeded();
-    const scrollBeforeAttestation = await page.evaluate(() => window.scrollY);
     await page.locator("#firstName").fill("Ada brouillon indépendant");
     const independentParentDraft = await page.inputValue("#firstName");
     assert.equal(independentParentDraft, "Ada brouillon indépendant", "la saisie parentale existe avant l’ouverture de la modale imbriquée");
+    const scrollBeforeAttestation = await page.evaluate(() => window.scrollY);
     await addAttestation.click();
     assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true, "ajout d’attestation ouvert dans une modale");
     /* F-C02 : un document étant présélectionné, la section Documents naît
@@ -1362,7 +1486,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForTimeout(120);
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de résidence",
       "le titre contextualise l’ajout de justificatif de résidence");
-    assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeAttestation, "l’ouverture de la modale conserve le défilement de la fiche");
+    assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeAttestation,
+      "l’ouverture de la modale conserve le défilement après la mise au point du champ de fiche");
     assert.equal(await page.locator("#personJourneyEntryDialog [data-journey-form]").count(), 0, "le formulaire n’est pas déployé dans la page sous-jacente");
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de résidence",
       "le titre reste stable après navigation dans le formulaire");
@@ -1631,6 +1756,18 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const pendingContext = await page.evaluate(() => window.__personPageTest.pendingAssociations());
     assert.deepEqual(pendingContext.map(item => item.documentId).sort(), ["person-page-image", "person-page-pdf"],
       "la provenance documentaire individuelle rejoint le brouillon Personne");
+    const pendingResearchState = await page.evaluate(() => ({
+      cards: document.querySelectorAll("#personGenealogyEvidenceSection .person-detail-research-card--pending").length,
+      ...window.__personPageTest.pendingResearchState()
+    }));
+    assert.equal(pendingResearchState.cards, 2,
+      `R58 : les associations préparées depuis Recherches apparaissent immédiatement avant Enregistrer (${JSON.stringify(pendingResearchState)})`);
+    assert.equal(await page.locator("#personGenealogyEvidenceSection .person-detail-research-card--pending").count(), 2,
+      "R58 : les deux cartes préparées sont rendues dans la section Recherches de la fiche en modification");
+    assert.equal(await page.locator("#personGenealogyEvidenceSection .person-detail-research-card--proof").count(), 3,
+      "R58 : la preuve déjà persistée coexiste avec les deux cartes en brouillon");
+    assert.equal(await page.evaluate(() => window.__personPageTest.proofCreates.length), 0,
+      "R58 : le rendu immédiat du brouillon n’écrit aucune preuve officielle");
     assert.ok(pendingContext.every(item => item.relation === "supports"),
       "R55 : les associations contextuelles préparées conservent Confirme");
     assert.ok(pendingContext.some(item => item.interpretation?.includes("Registre consulté")),
@@ -1670,8 +1807,32 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     for (let i = 0; i < 60 && dialogMessages.length === journeyExitIndex; i++) await page.waitForTimeout(50);
     assert.match(dialogMessages[journeyExitIndex] || "", /Abandonner les modifications/, "la fermeture confirme l’abandon du formulaire détaillé");
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.evaluate(() => window.__personPageTest.seedR62ResidenceProof());
+    const r62CancelMentions = await page.evaluate(() => window.__personPageTest.mentionSyncState().records);
+    const r62CancelWrites = await page.evaluate(() => window.__businessCommandWrites || 0);
+    await page.locator('#personPageDetailedJourney [data-journey-attestation-delete]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost")?.hidden === false);
+    journey = await page.evaluate(() => window.__personPageTest.journeyState());
+    assert.equal(journey.residences[0].attestations.length, 1, "R62 : retrait préparé visible sous le fait");
+    assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="synthetic-r62-residence-proof"]').count(), 0,
+      "R62 : la preuve retirée disparaît immédiatement de Recherches");
+    assert.equal(await page.evaluate(() => window.__personPageTest.r62ProofStatus()), "active",
+      "R62 : le retrait annulable ne modifie pas le statut officiel");
+    assert.equal(await page.evaluate(() => window.__businessCommandWrites || 0), r62CancelWrites,
+      "R62 : aucun écrit officiel avant Enregistrer");
     await page.locator('#personPageEditHost [data-close="personDialog"]').click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    journey = await page.evaluate(() => window.__personPageTest.journeyState());
+    assert.equal(journey.residences[0].attestations.length, 2, "R62 : Annuler restaure le justificatif historique retiré");
+    assert.equal(await page.evaluate(() => window.__personPageTest.r62ProofStatus()), "active",
+      "R62 : Annuler restaure la preuve active et son lien");
+    assert.ok(await page.locator('#personPageResearch [data-view-proof="synthetic-r62-residence-proof"]').count() > 0,
+      "R62 : le justificatif restauré redevient consultable dans Recherches");
+    assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true,
+      "R62 : Annuler ne modifie pas le document original");
+    assert.deepEqual(await page.evaluate(() => window.__personPageTest.mentionSyncState().records), r62CancelMentions,
+      "R62/R04 : les mentions documentaires restent indépendantes du brouillon de retrait");
+    await page.evaluate(() => window.__personPageTest.removeR62SyntheticProof());
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.residences[0].address || "", "", "la saisie détaillée non enregistrée n’est pas sauvegardée implicitement");
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-add], #personPageDetailedJourney [data-journey-edit], #personPageDetailedJourney [data-journey-delete], #personPageDetailedJourney [data-journey-attestation-add], #personPageDetailedJourney [data-journey-attestation-edit], #personPageDetailedJourney [data-journey-attestation-delete]').count(), 0, "actions et attestations en lecture seule masquées");
@@ -2034,12 +2195,42 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(journey.residences[0].region, "Varese (VA)", "modification enregistrée");
 
     /* Suppression individuelle d'une attestation. */
+    await page.evaluate(() => window.__personPageTest.seedR62ResidenceProof());
+    await page.evaluate(() => window.__personPageTest.seedR62IndependentAssertion());
+    const r62IndependentBefore = await page.evaluate(() => window.__personPageTest.r62IndependentAssertionVisible());
+    assert.equal(r62IndependentBefore, true,
+      `R62 : l’information autonome relevée dans le document est visible avant le retrait (${JSON.stringify(await page.evaluate(() => window.__personPageTest.r62AssertionDiagnostic()))})`);
+    assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="person-page-proof"]').count(), 1,
+      "R62 : un autre justificatif actif du même document reste associé au fait de naissance");
+    assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="synthetic-r62-autonomous-proof"]').count(), 1,
+      "R62 : le justificatif autonome sans factId est visible avant le retrait");
+    assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="synthetic-r62-residence-proof"]').count(), 1,
+      "R62 : la preuve active liée au justificatif de résidence est visible avant retrait");
+    const r62MentionBaseline = await page.evaluate(() => window.__personPageTest.mentionSyncState().records);
+    const r62AssertionBaseline = await page.evaluate(() => window.__personPageTest.r62AssertionSnapshot());
+    const r62WriteBaseline = await page.evaluate(() => window.__businessCommandWrites || 0);
     const attestationIndex = dialogMessages.length;
     await page.locator('#personPageDetailedJourney [data-journey-attestation-delete]').first().click();
     for (let i = 0; i < 60 && dialogMessages.length === attestationIndex; i++) await page.waitForTimeout(50);
     assert.match(dialogMessages[attestationIndex] || "", /Supprimer ce justificatif/, "confirmation de suppression d'attestation");
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.residences[0].attestations.length, 1, "attestation retirée seule");
+    assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="synthetic-r62-residence-proof"]').count(), 0,
+      "R62 : le justificatif rattaché disparaît immédiatement de Recherches dans le brouillon");
+    assert.equal(await page.evaluate(() => window.__personPageTest.r62ProofStatus()), "active",
+      "R62 : aucune modification officielle de la preuve n’a lieu avant Enregistrer");
+    assert.equal(await page.evaluate(() => window.__personPageTest.r62IndependentAssertionVisible()), true,
+      "R62 : retirer la preuve du fait ne masque pas l’information autonome relevée");
+    assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="person-page-proof"]').count(), 1,
+      "R62 : le justificatif du fait indépendant reste visible dans le brouillon");
+    assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="synthetic-r62-autonomous-proof"]').count(), 1,
+      "R62 : le justificatif autonome du même document reste visible pendant le retrait");
+    assert.equal(await page.evaluate(() => window.__businessCommandWrites || 0), r62WriteBaseline,
+      "R62 : le retrait en brouillon ne déclenche aucune écriture documentaire");
+    assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true,
+      "R62 : le document original n’est pas supprimé");
+    assert.deepEqual(await page.evaluate(() => window.__personPageTest.mentionSyncState().records), r62MentionBaseline,
+      "R62/R04 : les mentions documentaires indépendantes restent inchangées");
 
     /* Une résidence avec attestation n'est pas supprimée : expliquer et conserver l'historique. */
     const residenceIndex = dialogMessages.length;
@@ -2066,6 +2257,17 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.professions.length, 1, "la sauvegarde générale de la fiche conserve les professions");
+    assert.equal(await page.evaluate(() => window.__personPageTest.r62ProofStatus()), "historical",
+      "R62 : Enregistrer retire définitivement l’association comme preuve active en préservant son historique");
+    assert.equal(await page.evaluate(() => window.__personPageTest.r62IndependentAssertionVisible()), true,
+      "R62 : l’information relevée reste visible après Enregistrer");
+    assert.deepEqual(await page.evaluate(() => window.__personPageTest.r62AssertionSnapshot()), r62AssertionBaseline,
+      "R62 : les assertions documentaires restent intactes après le retrait");
+    assert.ok(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="person-page-proof"]').count() >= 1,
+      "R62 : le justificatif indépendant du document est conservé après Enregistrer");
+    assert.ok(await page.locator('#personPageResearch [data-view-proof="synthetic-r62-autonomous-proof"]').count() >= 1,
+      "R62 : le justificatif autonome reste visible dans Recherches après Enregistrer");
+    await page.evaluate(() => window.__personPageTest.removeR62IndependentAssertion());
     const mobileConsultJourneyWithData = await page.locator("#personPageDetailedJourney").evaluate(section => {
       const columns = [...section.querySelectorAll(".life-journey-column")];
       const lefts = columns.map(column => Math.round(column.getBoundingClientRect().left));
@@ -2935,18 +3137,32 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       await page.waitForFunction(() => !document.getElementById("personPageStickyActions").classList.contains("is-visible"), undefined, { timeout: 5000 });
     }
 
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
-    await page.waitForFunction(() => document.getElementById("personPageStickyActions").classList.contains("is-visible"), undefined, { timeout: 5000 });
-    await stickyBar.locator("#personPageStickyEditBtn").click();
-    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
-    assert.equal(await stickyBar.evaluate(bar => bar.classList.contains("is-visible")), false, "passage en modification : barre sticky masquée immédiatement");
-    assert.equal(await page.locator("#personPageEditBtn").isHidden(), true, "CTA d’origine masqué en modification comme auparavant");
-    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
-    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
-    /* Le passage en Modification remonte désormais en haut de la fiche : on
-       recrée l'état « fiche en bas » pour contrôler la réapparition de la
-       barre sticky après la fermeture. */
+    for (const width of [1440, 768, 390, 375, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+      await page.waitForFunction(() => document.getElementById("personPageStickyActions").classList.contains("is-visible"), undefined, { timeout: 5000 });
+      await stickyBar.locator("#personPageStickyEditBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      assert.equal(await stickyBar.evaluate(bar => bar.classList.contains("is-visible")), false,
+        `${width}px : passage en modification masque immédiatement la barre sticky`);
+      assert.equal(await page.locator("#personPageEditBtn").isHidden(), true,
+        `${width}px : CTA d’origine masqué en modification comme auparavant`);
+      const editResearchPosition = await page.evaluate(() => {
+        const section = document.querySelector("#personPageEditHost #personGenealogyEvidenceSection");
+        const box = section?.getBoundingClientRect();
+        return { exists: Boolean(section), top: box?.top ?? null, bottom: box?.bottom ?? null, viewportHeight: innerHeight };
+      });
+      assert.ok(editResearchPosition.exists && editResearchPosition.top < editResearchPosition.viewportHeight && editResearchPosition.bottom > 0,
+        `R59 ${width}px : le passage depuis le bas conserve Recherches visible (${JSON.stringify(editResearchPosition)})`);
+      await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+      await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+      const returnedResearchPosition = await page.locator("#personPageResearch").evaluate(section => {
+        const box = section.getBoundingClientRect();
+        return { top: box.top, bottom: box.bottom, height: box.height, viewportHeight: innerHeight };
+      });
+      assert.ok(returnedResearchPosition.top < returnedResearchPosition.viewportHeight && returnedResearchPosition.bottom > 0,
+        `R59 ${width}px : Annuler revient à Recherches (${JSON.stringify(returnedResearchPosition)})`);
+    }
     await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
     await page.waitForFunction(() => document.getElementById("personPageStickyActions").classList.contains("is-visible"), undefined, { timeout: 5000 });
     await stickyBar.locator("#personPageStickyViewTreeBtn").click();
@@ -2968,7 +3184,12 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.setViewportSize({ width: 1280, height: 850 });
     assert.equal(await lifeTriggers.count(), 3, "Ada : naissance, mariage et décès interactifs");
     assert.deepEqual(await page.locator('#personPageTimeline .timeline-title').allTextContents(), ["Naissance", "Mariage", "Décès"], "ordre des jalons fondamentaux");
-    assert.equal(await page.locator('#personPageTimeline .timeline-attestation-indicator').count(), 0, "aucun indicateur sans attestation");
+    assert.equal(await page.locator('#personPageTimeline .timeline-attestation-indicator').count(), 1,
+      "une justification active du fait reste comptée même sans ligne legacy");
+    assert.match(await page.locator('#personPageTimeline .timeline-attestation-indicator').innerText(), /1 justificatif/,
+      "compteur de justification documentaire actif exact");
+    assert.equal(await page.locator("#personPageTimeline .person-page-event-documents, #personPageTimeline ol [data-view-document]").count(), 0,
+      "R60 : aucun bouton de document isolé sous les événements de la frise");
     const desktopChevron = await page.locator('#personPageTimeline .timeline-event-trigger .timeline-event-chevron').first().evaluate(element => getComputedStyle(element).display);
     assert.equal(desktopChevron, "none", "chevron masqué sur la frise desktop");
     const birthTrigger = page.locator('#personPageTimeline [data-life-event="birth"]');
@@ -2983,6 +3204,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await desktopPanel.getAttribute("aria-labelledby"), await birthTrigger.getAttribute("id"), "panneau associé au déclencheur");
     assert.equal(await desktopPanel.locator(":scope > h4").innerText(), "Naissance", "type de l’événement affiché");
     assert.equal(await desktopPanel.locator(".life-event-attestations").count(), 0, "aucune section attestations vide");
+    assert.equal(await desktopPanel.locator('[data-view-document="person-page-document"]').count(), 1,
+      "R60 : le document reste accessible dans le panneau de détail de l’événement");
     const birthFacts = await desktopPanel.evaluate(panel => {
       const box = panel.querySelector(".life-event-primary-facts");
       const facts = [...panel.querySelectorAll(".life-event-primary-facts .source-detail-fact")];
@@ -3003,6 +3226,22 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await desktopPanel.locator(".timeline-detail-marker").count(), 1, "triangle de repérage présent");
     const selectedBackground = await birthTrigger.evaluate(element => getComputedStyle(element).backgroundColor);
     assert.notEqual(selectedBackground, hoverBackground, "état sélectionné distinct du survol");
+    const selectedLine = await birthTrigger.evaluate(button => {
+      const jalon = button.closest(".timeline-jalon");
+      const line = getComputedStyle(jalon, "::after");
+      return {
+        selected: button.getAttribute("aria-expanded") === "true",
+        zIndex: line.zIndex,
+        pointerEvents: line.pointerEvents,
+        width: parseFloat(line.width),
+        height: parseFloat(line.height),
+        position: getComputedStyle(button).position
+      };
+    });
+    assert.ok(selectedLine.selected && selectedLine.width > 0 && selectedLine.height === 2
+      && selectedLine.zIndex === "1" && selectedLine.pointerEvents === "none"
+      && selectedLine.position === "relative",
+    `R61 : le trait horizontal rendu reste au premier plan dans l’état sélectionné (${JSON.stringify(selectedLine)})`);
     assert.equal(await birthTrigger.getAttribute("aria-expanded"), "true", "état ouvert annoncé");
     await birthTrigger.click();
     assert.equal(await page.locator("#personPageTimelineDetail").isHidden(), true, "clic sur l’actif referme le panneau");
@@ -3106,6 +3345,45 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : Confirme est sélectionné en ajout contextuel");
     assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : la qualification contextuelle n’est pas modifiable");
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
+    for (const width of [1280, 768, 390, 375, 320]) {
+      await page.setViewportSize({ width, height: 850 });
+      const actualSpacing = await page.evaluate(() => {
+        const title = document.querySelector("#collectionInformations .collected-step-heading h4");
+        const container = document.querySelector("#collectionInformations .attestation-form-panel.attestation-contextual-content");
+        const label = document.querySelector("#journeyDateYear")?.closest("label");
+        const field = document.querySelector("#journeyDateYear")?.closest(".attestation-clearable-field");
+        const firstGroup = container?.querySelector("#journeyInfoPanel .attestation-source-value-fields");
+        const groups = [...(firstGroup?.querySelectorAll(":scope > .attestation-source-date") || [])]
+          .filter(element => element.getClientRects().length && !element.closest("[hidden]"));
+        const close = document.querySelector("#collectionInformations .collected-step-heading [data-journey-panel-close]");
+        const labelText = label?.querySelector(".attestation-date-field-label");
+        const textRect = labelText?.getBoundingClientRect();
+        const titleRect = title?.getBoundingClientRect();
+        const containerRect = container?.getBoundingClientRect();
+        const labelRect = label?.getBoundingClientRect();
+        const fieldRect = field?.getBoundingClientRect();
+        const closeRect = close?.getBoundingClientRect();
+        return {
+          titleToContainer: containerRect && titleRect ? containerRect.top - titleRect.bottom : null,
+          containerToLabel: firstGroup && containerRect ? firstGroup.getBoundingClientRect().top - containerRect.top : null,
+          labelToField: fieldRect && textRect ? fieldRect.top - textRect.bottom : null,
+          groupGap: groups.length > 1
+            ? groups[1].getBoundingClientRect().top - groups[0].getBoundingClientRect().bottom : null,
+          closeCenterDelta: closeRect && titleRect
+            ? Math.abs((closeRect.top + closeRect.height / 2) - (titleRect.top + titleRect.height / 2)) : null
+        };
+      });
+      if (width >= 761) {
+        assert.equal(actualSpacing.titleToContainer, 16, `R51 : titre/conteneur (${width}px)`);
+        assert.ok(Math.abs(actualSpacing.containerToLabel - 16) <= 1,
+          `R51 : haut du conteneur/premier groupe de champs à 16 px (${width}px) ${JSON.stringify(actualSpacing)}`);
+        assert.equal(actualSpacing.closeCenterDelta, 0, `R51 : fermeture alignée sur le titre (${width}px)`);
+      }
+      assert.ok(Math.abs(actualSpacing.labelToField - 6) <= 1,
+        `R56 : libellé/champ rendu à 6 px (tolérance de mesure subpixel) à ${width}px (${actualSpacing.labelToField}px)`);
+      assert.equal(actualSpacing.groupGap, 16, `R56 : écart rendu entre champs (${width}px)`);
+    }
+    await page.setViewportSize({ width: 1280, height: 850 });
     await page.locator("#journeyDateYear").fill("1890");
     await page.locator("#journeyAssociationInterpretation").fill("Mention d’état civil vérifiée dans l’acte.");
     await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
@@ -3620,8 +3898,17 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
 
     // Parents : aucune attestation ni chevron en consultation.
     await page.evaluate(() => window.__personPageTest.openDirectory());
+    await page.evaluate(() => window.__personPageTest.seedHistoricalResearchRows());
     await page.locator('#directoryList [data-directory-person="person-page-c"]').click();
     await page.waitForFunction(() => document.getElementById("personPageTitle").textContent.includes("Lina"));
+    assert.ok(await page.evaluate(() => window.scrollY < 8), "R59 : ouvrir une autre personne ne conserve pas le défilement de la fiche précédente");
+    const legacyResearch = page.locator("#personPageResearch .person-detail-research-card--legacy");
+    assert.equal(await legacyResearch.count(), 6, "les quatre justificatifs historiques de naissance, la résidence et l’événement sont repris dans Recherches");
+    assert.equal(await page.locator('#personPageResearch .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]').count(), 4,
+      "les justificatifs de naissance restent distincts, y compris avec le même document");
+    assert.equal(await page.locator("#personPageResearch .person-detail-research-card--legacy [data-view-document]").count(), 6,
+      "les références documentaires historiques restent accessibles sans dédupliquer les documents");
+    await page.evaluate(() => window.__personPageTest.restoreHistoricalResearchRows());
     await page.evaluate(() => document.querySelector('[data-person-page-section="family"]').click());
     const parentsGroup = page.locator("#personPageFamily .relation-group", { hasText: "Parents" });
     assert.equal(await parentsGroup.locator(".relation-person-row").count(), 2, "deux cartes Parents");
@@ -3944,19 +4231,30 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.locator('#personPageEditHost [data-close="personDialog"]').click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
 
-    // Retour systématique en haut lors du passage Consultation → Modification.
+    // Continuité des sections sémantiques lors du passage Consultation ↔ Modification.
     const readPersonPageScroll = () => page.evaluate(() => {
       const view = document.getElementById("personDetailView");
       let node = view?.parentElement || null;
       let container = 0;
+      let containerNode = null;
       while (node && node !== document.documentElement) {
         const style = getComputedStyle(node);
-        if ((style.overflowY === "auto" || style.overflowY === "scroll") && node.scrollHeight > node.clientHeight) { container = node.scrollTop; break; }
+        if ((style.overflowY === "auto" || style.overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
+          container = node.scrollTop;
+          containerNode = node;
+          break;
+        }
         node = node.parentElement;
       }
-      return { container: Math.round(container), window: Math.round(window.scrollY || document.documentElement.scrollTop || 0) };
+      const scroller = document.scrollingElement || document.documentElement;
+      return {
+        container: Math.round(container),
+        maxContainer: Math.round(containerNode ? containerNode.scrollHeight - containerNode.clientHeight : 0),
+        window: Math.round(window.scrollY || scroller.scrollTop || 0),
+        maxWindow: Math.round(scroller.scrollHeight - scroller.clientHeight)
+      };
     });
-    for (const [width, height] of [[1280, 850], [390, 844]]) {
+    for (const [width, height] of [[1440, 850], [768, 850], [390, 844], [375, 844], [320, 844]]) {
       await page.setViewportSize({ width, height });
       await page.evaluate(() => window.__personPageTest.openDirectory());
       await page.locator('#directoryList [data-directory-person="person-page-a"]').click();
@@ -3970,13 +4268,64 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
         }, block);
         const beforeScroll = await readPersonPageScroll();
         if (mustScroll) assert.ok(beforeScroll.container + beforeScroll.window > 0, `${width}px : fiche déjà défilée avant Modifier (${label})`);
+        const beforeAnchor = await page.evaluate(({ label, width }) => {
+          const selector = label === "début" ? "#personPageIdentity"
+            : label === "milieu" ? "#personPageDocuments" : "#personPageResearch";
+          const anchorSelector = label === "début" && width < 961 ? selector : `${selector} h3`;
+          const anchor = document.querySelector(anchorSelector)?.getBoundingClientRect();
+          const section = document.querySelector(selector)?.getBoundingClientRect();
+          return anchor && section
+            ? { top: anchor.top, bottom: anchor.bottom, height: anchor.height, sectionTop: section.top, sectionBottom: section.bottom }
+            : null;
+        }, { label, width });
         await page.locator("#personPageEditBtn").evaluate(button => button.click());
         await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const afterScroll = await readPersonPageScroll();
         assert.equal(afterScroll.container, 0, `${width}px : conteneur interne remonté en haut (${label})`);
-        assert.equal(afterScroll.window, 0, `${width}px : page remontée en haut (${label})`);
+        const afterAnchor = await page.evaluate(({ label, width }) => {
+          const selectors = label === "début"
+            ? width >= 961 ? ["#personIdentityPanel > [data-person-inline-heading]", "#personIdentityPanel"] : ["#personIdentityPanel"]
+            : label === "milieu"
+              ? width >= 961
+                ? [".person-page-inline-documents-card > .person-page-inline-section-header > [data-person-inline-heading]"]
+                : ["#personDocumentsSection > h4"]
+              : width >= 961
+                ? [".person-page-inline-research-card > .person-page-inline-section-header > [data-person-inline-heading]"]
+                : ["#personGenealogyEvidenceSection > h4"];
+          const element = selectors.map(selector => document.querySelector(selector))
+            .find(candidate => candidate?.getClientRects().length && !candidate.closest("[hidden]"));
+          const rect = element?.getBoundingClientRect();
+          const sectionSelector = label === "début" ? "#personIdentityPanel"
+            : label === "milieu" ? "#personDocumentsSection" : "#personGenealogyEvidenceSection";
+          const sectionRect = document.querySelector(sectionSelector)?.getBoundingClientRect();
+          return rect && sectionRect
+            ? { top: rect.top, bottom: rect.bottom, height: rect.height, sectionTop: sectionRect.top, sectionBottom: sectionRect.bottom }
+            : null;
+        }, { label, width });
+        const bothAtScrollLimit = (beforeScroll.maxContainer > 0
+          && beforeScroll.container >= beforeScroll.maxContainer - 2
+          && afterScroll.maxContainer > 0 && afterScroll.container >= afterScroll.maxContainer - 2)
+          || (beforeScroll.maxWindow > 0 && beforeScroll.window >= beforeScroll.maxWindow - 2
+            && afterScroll.maxWindow > 0 && afterScroll.window >= afterScroll.maxWindow - 2);
+        const preservedRelativePosition = beforeAnchor && afterAnchor
+          && (Math.abs(afterAnchor.top - beforeAnchor.top) <= 2.5
+            || (bothAtScrollLimit && afterAnchor.bottom >= height - 60))
+          && afterAnchor.sectionBottom > 0 && afterAnchor.sectionTop < height;
+        assert.ok(preservedRelativePosition,
+          `${width}px : R59 conserve la section et sa position relative après Modifier (${label}, ${JSON.stringify({ beforeAnchor, afterAnchor, beforeScroll, afterScroll })})`);
         await page.locator('#personPageEditHost [data-close="personDialog"]').click();
         await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        const returnedAnchor = await page.evaluate(({ label, width }) => {
+          const selector = label === "début" && width < 961 ? "#personPageIdentity"
+            : label === "début" ? "#personPageIdentityTitle"
+            : label === "milieu" ? "#personPageDocumentsTitle" : "#personPageResearchTitle";
+          const rect = document.querySelector(selector)?.getBoundingClientRect();
+          return rect ? { top: rect.top, bottom: rect.bottom } : null;
+        }, { label, width });
+        assert.ok(returnedAnchor && Math.abs(returnedAnchor.top - beforeAnchor.top) <= 2.5,
+          `${width}px : R59 revient sur la section après Annuler (${label}, ${JSON.stringify({ beforeAnchor, returnedAnchor })})`);
       }
     }
     await page.setViewportSize({ width: 1280, height: 850 });
@@ -4435,8 +4784,11 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.ok(detailedTimelineId, "le baptême opt-in apparaît dans le Parcours de vie");
     assert.deepEqual(timelineTitles, ["Naissance", "Mariage", "Baptême d’Ada", "Décès"], "événement inséré selon sa date entre les jalons connus");
     assert.equal(await page.locator(`#personPageTimeline [data-life-event="${detailedTimelineId}"] .timeline-date`).innerText(), "1908", "la frise reflète la date modifiée");
-     assert.equal(await page.locator("#personPageTimeline .timeline-attestation-indicator").count(), 1, "les attestations historiques du fait restent indiquées après les collectes");
-     assert.match(await page.locator("#personPageTimeline .timeline-attestation-indicator").innerText(), /2 justificatifs/, "les deux attestations historiques restent comptées");
+      assert.equal(await page.locator("#personPageTimeline .timeline-attestation-indicator").count(), 2,
+        "les justificatifs actifs de naissance et de l’événement restent indiqués après les collectes");
+      assert.deepEqual(await page.locator("#personPageTimeline .timeline-attestation-indicator").allInnerTexts(),
+        ["1 justificatif", "2 justificatifs"],
+        "les justificatifs actifs de naissance et les deux attestations historiques de l’événement sont comptés individuellement");
     const detailedTrigger = page.locator(`#personPageTimeline [data-life-event="${detailedTimelineId}"]`);
     const detailedButtonId = await detailedTrigger.getAttribute("id");
     const detailedEntryId = detailedTimelineId.replace("detailed-event-", "");

@@ -10355,6 +10355,59 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   }
 }
 
+/* V72 — mesurer l'espace visible du formulaire contextuel depuis le titre,
+   sans réserver la hauteur de la cible tactile du bouton de fermeture. */
+@media (min-width: 761px) {
+  #personAttestationDialog .attestation-form--contextual .collected-step-heading {
+    position: relative;
+    display: block;
+    min-height: 0;
+    padding-inline-end: calc(var(--control-touch) + var(--space-2));
+  }
+  #personAttestationDialog .attestation-form--contextual .collected-step-heading > .attestation-panel-close {
+    position: absolute;
+    inset-inline-end: 0;
+    top: 50%;
+    margin: 0;
+    transform: translateY(-50%);
+  }
+}
+
+/* V72 — tous les contrôles du panneau de justification partagent la même
+   relation label/champ (6 px) et le même rythme entre groupes (16 px). */
+#personAttestationDialog #journeyInfoPanel .attestation-field-body,
+#personAttestationDialog #journeyInfoPanel .attestation-context-field:not([hidden]),
+#personAttestationDialog #journeyInfoPanel .attestation-source-date,
+#personAttestationDialog #journeyInfoPanel .date-value-panel > label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+#personAttestationDialog #journeyInfoPanel {
+  gap: var(--space-4);
+}
+#personAttestationDialog #journeyInfoPanel .attestation-field-grid,
+#personAttestationDialog #journeyInfoPanel .attestation-source-value-fields {
+  gap: var(--space-4);
+}
+#personAttestationDialog #journeyInfoPanel .attestation-field-label {
+  margin: 0;
+}
+
+/* V72 — le trait de la frise reste au-dessus du fond de sélection; son
+   positionnement ne capte jamais les interactions du bouton-jalon. */
+@media (min-width: 961px) {
+  .person-page-timeline .timeline-jalon::after {
+    z-index: 1;
+    pointer-events: none;
+  }
+  .person-page-timeline .timeline-event-trigger {
+    position: relative;
+    z-index: 0;
+  }
+}
+
 /* V67 — adaptations strictement limitées au mobile DS (320–759 px).
    La structure interactive reste commune; seuls les cadres décoratifs N2
    redondants deviennent des sections sur N1. */
