@@ -93,6 +93,19 @@ Adaptation locale N2, limitée à `#personAttestationDialog` et aux largeurs CSS
 
 **Statut :** adaptation locale mobile; les rendus desktop/tablette sont préservés par le scénario ciblé. Aucun lien REC n’est inventé; les réserves humaines antérieures restent ouvertes.
 
+### Correction des non-conformités V68 — UX-R39/R40 (6 décembre 2026)
+
+Adaptation locale à `#personAttestationDialog`, strictement sous 760 px. R38 est conservé; aucun token global, couleur, icône ou style à partir de 760 px n’est modifié.
+
+| Retouche | Règle locale | Périmètre et statut |
+|---|---|---|
+| UX-R39 — tuiles préparées | Le contenu (titre, personne, référence et détails) occupe la largeur intérieure complète. Une ligne flex pleine largeur est placée ensuite, avec qualification à gauche et actions à droite, centrées verticalement; retour naturel seulement si nécessaire. | Informations et justificatifs préparés du moteur commun. Actions de modification/retrait inchangées; cibles ≥ `44 × 44 px`. Wrapper neutre hors mobile conservé. |
+| UX-R40 — séparateurs | Règle commune : gap nul dans les conteneurs de section concernés; marge supérieure `16 px`, trait `1 px` `#D6CCBB`, puis `16 px` de padding intérieur. Marge inférieure nulle pour éviter tout cumul. Mesures Chromium : `16,5 px` avant et `15,5 px` après à 320 et 390 px (tolérance ≤1 px). | Documents (avant Recherche et Documents sélectionnés), Informations préparées, Commentaire, Récapitulatif autonome. CTA R38 neutralisés seulement quand le séparateur suivant prend en charge les 16 px. En-tête, onglets, pied, séparateur « ou » et bordures individuelles exclus. |
+
+**Cause des faux positifs V68 :** R39 vérifiait uniquement l’ordre horizontal badge/actions, leur centrage, les dimensions tactiles et l’absence de débordement; la grille mobile les plaçait pourtant dans la deuxième colonne de la première rangée, à côté du titre. R40 appliquait une marge haute et basse de 16 px sur les deux sections voisines, sans neutraliser partout les gaps historiques (dont les 12 px de `.attestation-doc-panels`), ce qui cumulait les espaces avant certains traits. En parallèle, le padding supérieur des sections séparées était remis à zéro, collant le titre au trait. Les tests comparaient des valeurs CSS et des rectangles de conteneurs avec un plafond `≤17 px`, sans mesurer les rangées visibles, la ligne, puis le titre.
+
+**Qualification technique :** un scénario Playwright ciblé mesure les rectangles de contenu/ligne d’actions et les écarts réels des trois transitions signalées, à 320 et 390 px; les autres sections partagent la règle CSS. Contrôle limité des composants modifiés à 768 et 1440 px. Deux captures 390 px examinées et conservées hors dépôt : `C:\Users\François\AppData\Local\Temp\opencode\MISSION-001D-UX-V69\V69-documents-recherche-et-selection-390x900.png` et `...\V69-informations-justificatif-prepare-390x900.png`. La simulation ne vaut pas essai physique Safari/iOS. Détails et réserves : `maintenance-recette/MISSION-001D-UX-V69-ACCEPTANCE.md`.
+
 ## Corrections et réserves maintenues ouvertes
 
 Ces éléments sont suivis, non implémentés par la consolidation DS:

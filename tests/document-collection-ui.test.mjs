@@ -1209,7 +1209,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
      await page.evaluate(() => window.__collectionUiTest.openPage());
      await page.evaluate(() => window.__collectionUiTest.settle());
 
-    if (process.env.MISSION_001D_V68_TARGETED !== "1") await t.test("V67 — référence V66 de Recherches à la frontière responsive", async () => {
+    if (process.env.MISSION_001D_V69_TARGETED !== "1") await t.test("V67 — référence V66 de Recherches à la frontière responsive", async () => {
       const observations = [];
       for (const width of [320, 375, 390, 430, 759, 760, 961, 1024, 1180, 1440]) {
         await page.setViewportSize({ width, height: 900 });
@@ -1252,9 +1252,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       }
     });
 
-    await t.test("V68 — R38/R39/R40 : collecte mobile ciblée et contrôles tablette/desktop", async () => {
+    await t.test("V69 — R39/R40 : géométrie mobile, séparateurs et contrôles tablette/desktop", async () => {
       await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
-      await page.locator('[data-collection-step="documents"]').click();
       const readSeparators = scope => page.evaluate(scope => {
         const dialog = document.getElementById("personAttestationDialog");
         const selectors = scope === "documents"
@@ -1273,10 +1272,63 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
               selector,
               top: style.marginTop,
               bottom: style.marginBottom,
+              paddingTop: style.paddingTop,
               width: style.borderTopWidth,
               color: style.borderTopColor,
               rectTop: element.getBoundingClientRect().top,
               gapBefore: previousRect ? element.getBoundingClientRect().top - previousRect.bottom : null
+            };
+          }));
+      }, scope);
+      const measureTargetDividers = scope => page.evaluate(scope => {
+        const dialog = document.getElementById("personAttestationDialog");
+        const selectors = scope === "documents"
+          ? [".attestation-doc-panel + .attestation-doc-panel", ".attestation-selected-docs"]
+          : scope === "commentaire"
+            ? [".contextual-document-comments .collection-document-comment ~ .collection-document-comment"]
+            : [".collected-prepared-items:not([hidden])"];
+        const visibleContentItems = root => {
+          const selectors = "button, input, select, textarea, .attestation-pick-row, .attestation-document-chip, " +
+            ".collected-item, .collected-info-row, .attestation-comment-field, .collected-action-choice, .field";
+          const items = [...root.querySelectorAll(selectors)]
+            .filter(element => element.getClientRects().length
+              && getComputedStyle(element).visibility !== "hidden"
+              && element.getAttribute("aria-hidden") !== "true");
+          if (items.length) return items;
+          return [...root.querySelectorAll("*")].filter(element => element.children.length === 0
+            && element.getClientRects().length && element.textContent.trim()
+            && getComputedStyle(element).visibility !== "hidden"
+            && element.getAttribute("aria-hidden") !== "true");
+        };
+        const edge = (root, side) => {
+          if (!root) return null;
+          const candidates = visibleContentItems(root);
+          if (!candidates.length) return null;
+          const rects = candidates.map(element => element.getBoundingClientRect());
+          return side === "bottom"
+            ? Math.max(...rects.map(rect => rect.bottom))
+            : Math.min(...rects.map(rect => rect.top));
+        };
+        return selectors.flatMap(selector => [...dialog.querySelectorAll(selector)]
+          .filter(element => element.getClientRects().length)
+          .map(element => {
+            const previous = element.previousElementSibling;
+            const border = Number.parseFloat(getComputedStyle(element).borderTopWidth);
+            const rect = element.getBoundingClientRect();
+            const heading = element.querySelector(":scope > .attestation-panel-title-row, :scope > h5, :scope > .attestation-panel-head, :scope > legend");
+            const beforeContentBottom = edge(previous, "bottom");
+            const afterContentTop = heading?.getBoundingClientRect().top ?? edge(element, "top");
+            const borderTop = rect.top + border / 2;
+            return {
+              selector,
+              beforeContentBottom,
+              borderTop,
+              borderBottom: borderTop + border,
+              afterContentTop,
+              beforeGap: beforeContentBottom === null ? null : borderTop - beforeContentBottom,
+              afterGap: afterContentTop === null ? null : afterContentTop - (borderTop + border),
+              border,
+              color: getComputedStyle(element).borderTopColor
             };
           }));
       }, scope);
@@ -1314,14 +1366,39 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           .map(card => {
             const badge = card.querySelector(".collected-item-mobile-status");
             const actions = card.querySelector(".collected-item-actions");
+            const footer = card.querySelector(".collected-item-mobile-footer");
+            const head = card.querySelector(".collected-item-head");
+            const meta = card.querySelector(".collected-item-meta");
             const badgeRect = badge?.getBoundingClientRect();
             const actionRect = actions?.getBoundingClientRect();
+            const footerRect = footer?.getBoundingClientRect();
+            const cardRect = card.getBoundingClientRect();
+            const cardStyle = getComputedStyle(card);
+            const innerLeft = cardRect.left + Number.parseFloat(cardStyle.borderLeftWidth) + Number.parseFloat(cardStyle.paddingLeft);
+            const innerRight = cardRect.right - Number.parseFloat(cardStyle.borderRightWidth) - Number.parseFloat(cardStyle.paddingRight);
+            const contentNodes = [...card.querySelectorAll(
+              ".collected-item-head, .collected-item-meta, .collected-item-detail, .collected-error, .collected-duplicate, .collected-reconciliation"
+            )].filter(element => element.getClientRects().length);
+            const contentBottom = Math.max(...contentNodes.map(element => element.getBoundingClientRect().bottom));
+            const metaRows = [...(meta?.querySelectorAll(".card-meta") || [])]
+              .filter(element => element.getClientRects().length)
+              .map(element => {
+                const rect = element.getBoundingClientRect();
+                return { left: rect.left, right: rect.right, width: rect.width, text: element.textContent.trim() };
+              });
             const controls = [...(actions?.querySelectorAll("button") || [])].map(button => {
               const rect = button.getBoundingClientRect();
               return { width: rect.width, height: rect.height };
             });
             return {
               kind: card.hasAttribute("data-journey-association") ? "justification" : "information",
+              innerLeft,
+              innerRight,
+              head: head?.getBoundingClientRect().toJSON(),
+              meta: meta?.getBoundingClientRect().toJSON(),
+              metaRows,
+              contentBottom,
+              footer: footerRect?.toJSON(),
               badge: badgeRect && { left: badgeRect.left, right: badgeRect.right, top: badgeRect.top, bottom: badgeRect.bottom },
               actions: actionRect && { left: actionRect.left, right: actionRect.right, top: actionRect.top, bottom: actionRect.bottom },
               controls,
@@ -1332,8 +1409,23 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const assertMobileCards = async width => {
         const cards = await measureCards();
         for (const card of cards.filter(item => item.badge && item.actions)) {
+          assert.ok(Math.abs(card.head.left - card.innerLeft) <= 1
+            && Math.abs(card.head.right - card.innerRight) <= 1,
+          `${width}px ${card.kind}: le titre utilise toute la largeur intérieure (${JSON.stringify(card)})`);
+          assert.ok(Math.abs(card.meta.left - card.innerLeft) <= 1
+            && Math.abs(card.meta.right - card.innerRight) <= 1,
+          `${width}px ${card.kind}: la zone de métadonnées utilise toute la largeur intérieure (${JSON.stringify(card)})`);
+          assert.ok(card.metaRows.length > 0 && card.metaRows.every(row =>
+            Math.abs(row.left - card.innerLeft) <= 1 && Math.abs(row.right - card.innerRight) <= 1),
+          `${width}px ${card.kind}: personne et référence s’étendent sur toute la largeur (${JSON.stringify(card.metaRows)})`);
+          assert.ok(card.footer.top >= card.contentBottom - 1,
+            `${width}px ${card.kind}: ligne badge/actions entièrement sous le contenu documentaire (${JSON.stringify(card)})`);
           assert.ok(card.badge.right <= card.actions.left + 1,
             `${width}px ${card.kind}: badge à gauche des actions (${JSON.stringify(card)})`);
+          assert.ok(Math.abs(card.footer.left - card.innerLeft) <= 1
+            && Math.abs(card.footer.right - card.innerRight) <= 1
+            && Math.abs(card.actions.right - card.innerRight) <= 1,
+          `${width}px ${card.kind}: rangée pleine largeur et actions alignées à droite (${JSON.stringify(card)})`);
           assert.ok(Math.abs((card.badge.top + card.badge.bottom) / 2
             - (card.actions.top + card.actions.bottom) / 2) <= 2,
           `${width}px ${card.kind}: badge et actions centrés sur la même ligne (${JSON.stringify(card)})`);
@@ -1345,24 +1437,60 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         assert.ok(cards.some(card => card.kind === "justification"), `${width}px : tuile justificatif synthétique présente`);
       };
 
+      const targetDividerObservations = [];
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(() => window.__collectionUiTest.showPersonDocumentsPreview());
+        await page.locator('[data-collection-step="documents"]').click();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        await page.locator("#journeyDocumentSearch").fill("Dossier militaire");
+        const documentChoice = page.locator('[data-journey-document-pick="collect-doc-fixture"]');
+        if (await documentChoice.count()
+          && await documentChoice.first().getAttribute("aria-pressed") !== "true") {
+          await documentChoice.first().click();
+        }
         await page.evaluate(() => window.__collectionUiTest.settle());
         const documentSeparators = await readSeparators("documents");
         assert.ok(documentSeparators.some(item => item.selector === ".attestation-selected-docs"),
           `${width}px : séparateur Documents rendu`);
         assert.ok(documentSeparators.filter(item => item.selector.startsWith(".attestation-"))
-          .every(item => item.top === "16px" && item.bottom === "16px"
+          .every(item => item.top === "16px" && item.bottom === "0px" && item.paddingTop === "16px"
             && item.width === "1px" && item.color === "rgb(214, 204, 187)"),
         `${width}px : séparateurs Documents harmonisés (${JSON.stringify(documentSeparators)})`);
         assert.ok(documentSeparators.filter(item => item.gapBefore !== null).every(item => item.gapBefore <= 17),
           `${width}px : aucun cumul d’espacement entre sections Documents (${JSON.stringify(documentSeparators)})`);
+        const documentDividerGeometry = await measureTargetDividers("documents");
+        assert.equal(documentDividerGeometry.length, 2,
+          `${width}px : les séparateurs avant Recherche et Documents sélectionnés sont mesurés (${JSON.stringify(documentDividerGeometry)})`);
+        for (const divider of documentDividerGeometry) {
+          assert.ok(Math.abs(divider.beforeGap - 16) <= 1 && Math.abs(divider.afterGap - 16) <= 1
+            && divider.border === 1 && divider.color === "rgb(214, 204, 187)",
+          `${width}px : distances géométriques 16±1 px de part et d’autre (${JSON.stringify(divider)})`);
+        }
+        targetDividerObservations.push({ width, scope: "Documents", separators: documentDividerGeometry });
+        if (width === 390 && process.env.MISSION_001D_V69_CAPTURE_DIR) {
+          mkdirSync(process.env.MISSION_001D_V69_CAPTURE_DIR, { recursive: true });
+          await page.evaluate(() => {
+            const toast = document.getElementById("toast");
+            if (toast) {
+              toast.classList.remove("show");
+              toast.style.visibility = "hidden";
+            }
+          });
+          await page.locator(".attestation-selected-docs .attestation-document-chip").scrollIntoViewIfNeeded();
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          await page.screenshot({
+            path: join(process.env.MISSION_001D_V69_CAPTURE_DIR, "V69-documents-recherche-et-selection-390x900.png"),
+            fullPage: false
+          });
+        }
 
         await page.locator('[data-collection-step="informations"]').click();
         await page.evaluate(() => window.__collectionUiTest.resetCollectionAction());
         await page.evaluate(() => window.__collectionUiTest.settle());
         const inactive = await measureAction();
-        assert.ok(inactive.headingGap >= 16, `${width}px : 16 px au-dessus des CTA inactifs (${JSON.stringify(inactive)})`);
+        assert.ok(Math.abs(inactive.headingGap - 16) <= 1,
+          `${width}px : 16 px géométriques entre le titre et les CTA inactifs (${JSON.stringify(inactive)})`);
         if (!inactive.openPanel && !inactive.prepared) {
           assert.equal(inactive.fallbackMargin, "16px", `${width}px : 16 px après les CTA sans séparateur suivant`);
         }
@@ -1376,7 +1504,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           await page.evaluate(() => window.__collectionUiTest.settle());
           const active = await measureAction();
           assert.equal(active.panelType, "record", `le formulaire Relever est actif (${JSON.stringify(active)})`);
-          assert.ok(active.headingGap >= 16, `320px : 16 px au-dessus des CTA actifs (${JSON.stringify(active)})`);
+          assert.ok(Math.abs(active.headingGap - 16) <= 1,
+            `320px : 16 px géométriques entre le titre et les CTA actifs (${JSON.stringify(active)})`);
           assert.ok(Math.abs(active.separatorGap - 16) <= 1,
             `320px : 16 px entre les CTA et le séparateur du formulaire (${JSON.stringify(active)})`);
           await page.evaluate(() => window.__collectionUiTest.pickFreeKind());
@@ -1387,6 +1516,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           await page.evaluate(() => window.__collectionUiTest.settle());
           const activeWithPrepared = await measureAction();
           assert.equal(activeWithPrepared.panelType, "record", `390px : formulaire actif avec une tuile préparée (${JSON.stringify(activeWithPrepared)})`);
+          assert.ok(Math.abs(activeWithPrepared.headingGap - 16) <= 1,
+            `390px : 16 px géométriques entre le titre et les CTA actifs (${JSON.stringify(activeWithPrepared)})`);
           assert.ok(Math.abs(activeWithPrepared.separatorGap - 16) <= 1,
             `390px : 16 px entre les CTA et le séparateur du formulaire (${JSON.stringify(activeWithPrepared)})`);
         }
@@ -1396,24 +1527,70 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         const informationSeparators = await readSeparators("information");
         assert.ok(informationSeparators.length > 0, `${width}px : séparateurs Informations présents`);
         assert.ok(informationSeparators.every(item => (item.top === "16px"
-          || (item.selector.startsWith(".collected-prepared-items") && item.top === "0px"))
-          && item.bottom === "16px"
+          || (item.selector.startsWith(".collected-prepared-items") && item.top === "16px"))
+          && item.bottom === "0px" && item.paddingTop === "16px"
           && item.width === "1px" && item.color === "rgb(214, 204, 187)"),
         `${width}px : séparateurs Informations harmonisés (${JSON.stringify(informationSeparators)})`);
         assert.ok(informationSeparators.filter(item => item.gapBefore !== null).every(item => item.gapBefore <= 17),
           `${width}px : aucun cumul d’espacement dans Informations (${JSON.stringify(informationSeparators)})`);
+        const informationDividerGeometry = await measureTargetDividers("information");
+        assert.equal(informationDividerGeometry.length, 1,
+          `${width}px : le séparateur avant Informations et justificatifs ajoutés est mesuré`);
+        for (const divider of informationDividerGeometry) {
+          assert.ok(Math.abs(divider.beforeGap - 16) <= 1 && Math.abs(divider.afterGap - 16) <= 1
+            && divider.border === 1 && divider.color === "rgb(214, 204, 187)",
+          `${width}px : distances géométriques 16±1 px autour du séparateur préparé (${JSON.stringify(divider)})`);
+        }
+        targetDividerObservations.push({ width, scope: "Informations préparées", separators: informationDividerGeometry });
         await assertMobileCards(width);
+        if (width === 390 && process.env.MISSION_001D_V69_CAPTURE_DIR) {
+          await page.evaluate(() => {
+            const toast = document.getElementById("toast");
+            if (toast) {
+              toast.classList.remove("show");
+              toast.style.visibility = "hidden";
+            }
+            document.querySelector(".collected-item[data-journey-association]")?.scrollIntoView({ block: "center" });
+          });
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          await page.screenshot({
+            path: join(process.env.MISSION_001D_V69_CAPTURE_DIR, "V69-informations-justificatif-prepare-390x900.png"),
+            fullPage: false
+          });
+        }
 
         await page.evaluate(() => window.__collectionUiTest.forceSummaryForV68());
         await page.evaluate(() => window.__collectionUiTest.settle());
         const summarySeparators = await readSeparators("summary");
         assert.ok(summarySeparators.length > 0, `${width}px : séparateurs du Récapitulatif/Commentaire présents`);
-        assert.ok(summarySeparators.every(item => item.top === "16px" && item.bottom === "16px"
+        assert.ok(summarySeparators.every(item => item.top === "16px" && item.bottom === "0px" && item.paddingTop === "16px"
           && item.width === "1px" && item.color === "rgb(214, 204, 187)"),
         `${width}px : séparateurs du Récapitulatif/Commentaire harmonisés (${JSON.stringify(summarySeparators)})`);
         assert.ok(summarySeparators.filter(item => item.gapBefore !== null).every(item => item.gapBefore <= 17),
           `${width}px : aucun cumul d’espacement au Récapitulatif/Commentaire (${JSON.stringify(summarySeparators)})`);
+        await page.evaluate(() => window.__collectionUiTest.showContextualCommentPreview());
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const contextualSeparators = (await readSeparators("summary"))
+          .filter(item => item.selector.includes(".contextual-document-comments"));
+        assert.ok(contextualSeparators.length > 0
+          && contextualSeparators.every(item => item.top === "16px" && item.bottom === "0px"
+            && item.paddingTop === "16px" && item.width === "1px"
+            && item.color === "rgb(214, 204, 187)"),
+        `${width}px : règle commune mutualisée dans Commentaire (${JSON.stringify(contextualSeparators)})`);
+        const contextualDividerGeometry = await measureTargetDividers("commentaire");
+        assert.ok(contextualDividerGeometry.length > 0
+          && contextualDividerGeometry.every(divider => Math.abs(divider.beforeGap - 16) <= 1
+            && Math.abs(divider.afterGap - 16) <= 1 && divider.border === 1
+            && divider.color === "rgb(214, 204, 187)"),
+        `${width}px : géométrie mutualisée du séparateur Commentaire (${JSON.stringify(contextualDividerGeometry)})`);
+        targetDividerObservations.push({ width, scope: "Commentaire", separators: contextualDividerGeometry });
         await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
+      }
+      if (process.env.MISSION_001D_V69_CAPTURE_DIR) {
+        writeFileSync(
+          join(process.env.MISSION_001D_V69_CAPTURE_DIR, "V69-R40-geometry.json"),
+          `${JSON.stringify(targetDividerObservations, null, 2)}\n`
+        );
       }
 
       for (const width of [768, 1440]) {
@@ -1447,7 +1624,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       });
     });
 
-    if (process.env.MISSION_001D_V68_TARGETED === "1") return;
+    if (process.env.MISSION_001D_V69_TARGETED === "1") return;
     await t.test("le panneau Informations relevées remplace Preuves sans perdre les preuves", async () => {
       const panel = page.evaluate(() => window.__collectionUiTest.panel());
       const result = await panel;
@@ -3007,10 +3184,10 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         assert.equal(heading.fontFamily, tokens.displayFamily, `${width} px : typographie patrimoniale du titre principal`);
         assert.equal(hostGap, width < 760 ? "0px" : "16px",
           `${width} px : gap de sections sans séparation superflue`);
-        assert.ok(Math.abs(blocks[1].top - blocks[0].bottom - (width < 760 ? 8 : 16)) <= 0.5,
+        assert.ok(Math.abs(blocks[1].top - blocks[0].bottom - 16) <= 0.5,
           `${width} px : espacement et séparateur entre documents (${blocks[1].top - blocks[0].bottom})`);
         if (width < 760) {
-          assert.ok(Math.abs(blocks[1].titleTop - blocks[0].fieldBottom - 17) <= 0.5,
+          assert.ok(Math.abs(blocks[1].titleTop - blocks[0].fieldBottom - 33) <= 0.5,
             `${width} px : 16 px de respiration totale plus le trait séparateur (${blocks[1].titleTop - blocks[0].fieldBottom})`);
         }
         const padding = width < 760 ? "0px" : width <= 760 ? "12px" : "16px";

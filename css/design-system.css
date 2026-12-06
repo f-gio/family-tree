@@ -9727,9 +9727,7 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 @media (max-width: 600px) {
   #personAttestationDialog .collected-item {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "content"
-      "actions";
+    grid-template-areas: none;
   }
   #personAttestationDialog .collected-item-actions {
     justify-self: end;
@@ -10293,6 +10291,15 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
   }
+  #personAttestationDialog #collectionInformations,
+  #personAttestationDialog .attestation-documents-content,
+  #personAttestationDialog .attestation-doc-panels,
+  #personAttestationDialog .collection-functional-block,
+  #personAttestationDialog #collectionSummary,
+  #personAttestationDialog [data-collection-summary],
+  #personAttestationDialog .contextual-document-comments {
+    gap: 0;
+  }
   #personAttestationDialog .attestation-doc-panel,
   #personAttestationDialog .attestation-selected-docs {
     margin: 0;
@@ -10401,9 +10408,6 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   #personAttestationDialog .collection-summary-documents .attestation-document-chip {
     background: var(--collection-n3);
   }
-  #personAttestationDialog .contextual-document-comments {
-    gap: 0;
-  }
   #personAttestationDialog .contextual-document-comments .collection-document-comment {
     gap: var(--space-2);
     padding: 0;
@@ -10422,19 +10426,12 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #personAttestationDialog .collected-item-mobile-footer { display: contents; }
 #personAttestationDialog .collected-item-mobile-status { display: none; }
 
-/* V68 — retouches des séparateurs et de la collecte, mobile uniquement. */
+/* V69 — la géométrie des séparateurs est pilotée par une seule règle:
+   les conteneurs concernés ont gap nul; chaque trait réserve 16 px avant
+   sa bordure et 16 px après celle-ci, indépendamment des marges historiques. */
 @media (max-width: 759px) {
-  #personAttestationDialog .attestation-documents-content {
-    gap: 0;
-  }
-  #personAttestationDialog #collectionSummary {
-    gap: 0;
-  }
   #personAttestationDialog #collectionSummary > .collected-step-heading {
     margin-bottom: 16px;
-  }
-  #personAttestationDialog [data-collection-summary] {
-    gap: 0;
   }
   #personAttestationDialog .collected-item-mobile-footer {
     display: contents;
@@ -10457,29 +10454,26 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   #personAttestationDialog .collection-summary-block ~ .collection-summary-block,
   #personAttestationDialog #collectionSummary > .collection-summary-comment,
   #personAttestationDialog .contextual-document-comments .collection-document-comment ~ .collection-document-comment {
-    margin-block: 16px;
-    padding-top: 0;
+    margin-block: 16px 0;
+    padding-top: 16px;
     border-top: 1px solid #D6CCBB;
   }
-  #personAttestationDialog .collected-action-panel:not([hidden]) {
-    margin-top: 16px;
-  }
-  #personAttestationDialog #collectionInformations:has(.collected-action-panel:not([hidden])) .collected-prepared-items:not([hidden]) {
-    margin-top: 0;
-  }
   #personAttestationDialog .collected-item {
-    grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
-    grid-template-areas: none;
-    align-items: center;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "content"
+      "actions";
+    align-items: start;
     row-gap: var(--space-2);
   }
   #personAttestationDialog .collected-item-content {
     display: contents;
   }
   #personAttestationDialog .collected-item-head {
-    grid-column: 1;
-    grid-row: 1;
+    grid-column: 1 / -1;
+    grid-row: auto;
     align-items: center;
+    width: 100%;
     min-width: 0;
   }
   #personAttestationDialog .collected-item-head > .collected-status {
@@ -10487,12 +10481,13 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   }
   #personAttestationDialog .collected-item-mobile-footer {
     display: flex;
-    grid-column: 2;
-    grid-row: 1;
+    grid-column: 1 / -1;
+    grid-row: auto;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: var(--space-2);
+    width: 100%;
     min-width: 0;
     max-width: 100%;
   }
@@ -10511,6 +10506,17 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   #personAttestationDialog .collected-item-content > .collected-duplicate,
   #personAttestationDialog .collected-item-content > .collected-reconciliation {
     grid-column: 1 / -1;
+  }
+  #personAttestationDialog .collected-item-meta {
+    display: grid;
+    grid-auto-flow: row;
+    justify-items: stretch;
+    width: 100%;
+  }
+  #personAttestationDialog .collected-item-meta > .card-meta {
+    display: flex;
+    align-items: center;
+    width: 100%;
   }
   #personAttestationDialog .collected-item--justification .collected-item-meta > .card-meta:has(.documentary-qualification) {
     display: none;
