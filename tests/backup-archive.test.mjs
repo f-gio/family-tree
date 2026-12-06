@@ -16,6 +16,7 @@ import {
   verifyBackupArchive
 } from "../js/backup-archive.js";
 import { BACKUP_FORMAT } from "../js/backup-utils.js";
+import { documentPersonMentionKeyId } from "../js/document-person-mentions.js";
 
 const bytes = values => new Uint8Array(values);
 const hash = async value => [...new Uint8Array(await webcrypto.subtle.digest("SHA-256", value))].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -23,6 +24,9 @@ const hash = async value => [...new Uint8Array(await webcrypto.subtle.digest("SH
 function completeCollections() {
   const original = bytes([1, 2, 3, 4]);
   const preview = bytes([9, 8]);
+  const mentionKeyId = documentPersonMentionKeyId({
+    documentId: "doc-1", personId: "person-1", role: "témoin", context: "acte"
+  });
   return {
     collections: {
       people: [{ id: "person-1", birthDate: "1870" }],
@@ -46,7 +50,26 @@ function completeCollections() {
       genealogyFacts: [],
       genealogyFactRevisions: [],
       genealogyProposals: [{ id: "proposal-1", authorUid: "uid-history", status: "accepted", resolvedBy: "uid-admin" }],
-      genealogyEvents: [{ id: "event-1", actorUid: "uid-former-contributor" }],
+      genealogyEvents: [
+        { id: "event-1", actorUid: "uid-former-contributor" },
+        {
+          id: "mention-event-1", eventType: "documentPersonMention.created",
+          objectType: "documentPersonMention", objectId: "mention-1", newVersionId: "mention-event-1",
+          mentionAfter: { mentionId: "mention-1", version: 1, status: "active" }
+        }
+      ],
+      documentPersonMentions: [{
+        id: "mention-1", recordType: "mention", mentionId: "mention-1", documentId: "doc-1",
+        personId: "person-1", role: "témoin", context: "acte", status: "active", version: 1,
+        duplicateKeyId: mentionKeyId,
+        eventId: "mention-event-1", createdBy: "uid-history", updatedBy: "uid-history"
+      }],
+      documentPersonMentionKeys: [{
+        id: mentionKeyId,
+        recordType: "uniqueKey", keyId: mentionKeyId,
+        mentionId: "mention-1", documentId: "doc-1", personId: "person-1", role: "témoin", context: "acte",
+        createdBy: "uid-history"
+      }],
       genealogyNotifications: [{ id: "notif-1", recipientUid: "uid-absent" }]
     },
     assets: [
@@ -65,6 +88,8 @@ test("v6 décrit inventaire, IDs, binaires distincts, SHA-256 et auteurs sans dr
   assert.deepEqual(manifest.identifiers.people, ["person-1"]);
   assert.equal(manifest.collections.genealogyProposals[0].authorUid, "uid-history");
   assert.equal(manifest.collections.genealogyNotifications[0].recipientUid, "uid-absent");
+  assert.equal(manifest.collections.documentPersonMentions[0].mentionId, "mention-1");
+  assert.equal(manifest.collections.documentPersonMentionKeys[0].mentionId, "mention-1");
   assert.equal(manifest.collections.users, undefined);
   assert.equal(manifest.completeness.status, "complete");
   assert.equal(manifest.assets.find(asset => asset.rendition === "original").isOriginal, true);
@@ -73,6 +98,26 @@ test("v6 décrit inventaire, IDs, binaires distincts, SHA-256 et auteurs sans dr
   const originalAsset = manifest.assets.find(asset => asset.rendition === "original");
   assert.equal(originalAsset.sha256, await hash(input.assetBytes.get("ref:original")));
   assert.equal((await verifyBackupArchive(manifest, entries, { cryptoProvider: webcrypto, requireComplete: true })).valid, true);
+});
+
+test("v6 vérifie les références, l’événement courant et la clé des mentions", async () => {
+  const input = completeCollections();
+  input.collections.documentPersonMentions[0].personId = "personne-absente";
+  input.collections.documentPersonMentionKeys = [];
+  const archive = await createBackupArchiveManifest({ ...input, capture: { consistent: true }, cryptoProvider: webcrypto });
+  assert.equal(archive.manifest.completeness.status, "partial");
+  assert.ok(archive.manifest.completeness.warnings.some(item => item.code === "REFERENCES_INVALID"));
+  assert.ok(archive.manifest.integrity.errors.some(item => item.code === "MENTION_KEY_MISSING"));
+});
+
+test("v6 refuse une clé de mention non canonique même si sa référence de verrou est cohérente", async () => {
+  const input = completeCollections();
+  const forgedKey = `key_${"A".repeat(64)}`;
+  input.collections.documentPersonMentions[0].duplicateKeyId = forgedKey;
+  input.collections.documentPersonMentionKeys[0].id = forgedKey;
+  input.collections.documentPersonMentionKeys[0].keyId = forgedKey;
+  const archive = await createBackupArchiveManifest({ ...input, capture: { consistent: true }, cryptoProvider: webcrypto });
+  assert.ok(archive.manifest.integrity.errors.some(item => item.code === "MENTION_KEY_INVALID"));
 });
 
 test("une capture multi-collection non atomique ou une ressource absente ne se dit pas complète", async () => {
@@ -316,6 +361,11 @@ test("le plan de restauration est en lecture seule, exige une politique et ne re
   assert.equal(plan.requiresPrivilegedServerForOfficialData, true);
   assert.ok(plan.historicalAuthorUids.includes("uid-history"));
   assert.ok(!plan.operations.some(operation => operation.collection === "users"));
+  assert.deepEqual(plan.operations.filter(operation => operation.collection === "documentPersonMentions").map(operation => operation.id), ["mention-1"]);
+  const expectedKeyId = documentPersonMentionKeyId({
+    documentId: "doc-1", personId: "person-1", role: "témoin", context: "acte"
+  });
+  assert.deepEqual(plan.operations.filter(operation => operation.collection === "documentPersonMentionKeys").map(operation => operation.id), [expectedKeyId]);
   assert.throws(() => prepareBackupRestorePlan(manifest, { conflictPolicy: "overwrite-everything" }), /Politique/);
   const keepPlan = prepareBackupRestorePlan(manifest, { conflictPolicy: "keep-existing", existing: { people: ["person-1"] }, activeUserIds: [] });
   const replacePlan = prepareBackupRestorePlan(manifest, { conflictPolicy: "replace-existing", existing: { people: ["person-1"] }, activeUserIds: [] });
@@ -465,6 +515,8 @@ test("l'assembleur ZIP utilise JSZip injecté et le lecteur vérifie son contenu
   const read = await readBackupZip(zip, { cryptoProvider: webcrypto });
   assert.equal(read.manifest.version, 6);
   assert.equal(read.integrity.valid, true);
+  assert.equal(read.manifest.collections.documentPersonMentions[0].mentionId, "mention-1");
+  assert.equal(read.manifest.collections.documentPersonMentionKeys[0].mentionId, "mention-1");
   assert.equal(read.entries.size, 2);
   assert.ok(zip.files.has("INDEX-DOCUMENTS.csv"), "l'entrée d'index supplémentaire ne perturbe pas la lecture/restauration v6");
 });

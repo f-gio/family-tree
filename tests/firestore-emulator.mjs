@@ -15,6 +15,8 @@ import { prepareMultipleTreeTransferPlan } from "../js/tree-model.js";
 import { createGenealogyCollaborationStore as createCollaborationStore } from "../js/genealogy-collaboration-firestore.js";
 import { createGenealogyAssertionStore as createAssertionStore } from "../js/genealogy-assertions-firestore.js";
 import { createGenealogyFactStore as createFactStore } from "../js/genealogy-facts-firestore.js";
+import { createDocumentPersonMentionStore } from "../js/document-person-mentions-firestore.js";
+import { createDocumentPersonMentionEvent, documentPersonMentionKeyId } from "../js/document-person-mentions.js";
 import { mergeProfessionViews } from "../js/genealogy-facts.js";
 import { createGenealogyProof, transitionProofStatus, detachProofFromFact } from "../js/genealogy-proofs.js";
 import { createProposalDraft } from "../js/genealogy-collaboration.js";
@@ -88,6 +90,16 @@ async function expectDenied(promise) {
 async function expectPermissionDenied(promise) {
   await assert.rejects(promise, error => {
     assert.match(error.code || "", /permission-denied|PERMISSION_DENIED/i, `Refus Firestore attendu, reçu : ${error.code} — ${error.message}`);
+    return true;
+  });
+}
+
+async function expectR04Denied(promise, scenario) {
+  await assert.rejects(promise, error => {
+    assert.match(error.code || "", /permission-denied|PERMISSION_DENIED/i,
+      `${scenario} : refus Firestore attendu, reçu ${error.code} — ${error.message}`);
+    assert.doesNotMatch(error.message || "", /maximum of 1000 expressions to evaluate has been reached/i,
+      `${scenario} : le plafond d’expressions ne constitue pas une preuve de sécurité`);
     return true;
   });
 }
@@ -2782,6 +2794,353 @@ test("suppression définitive : une révision concurrente est refusée sous verr
     await store.deleteOfficial({ type: "proof", id: proofId, actorUid: adminUid }).catch(() => {});
     await signOutAll();
   }
+});
+
+test("R04 : création, doublon concurrent, modification et retrait historisés", async () => {
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const suffix = randomUUID();
+  const documentId = `r04-document-${suffix}`;
+  const personId = `r04-person-${suffix}`;
+  const mentionId = `r04-mention-${suffix}`;
+  await setDoc(doc(db, "documents", documentId), { title: "Acte fictif R04" });
+  await setDoc(doc(db, "people", personId), { firstName: "Personne", lastName: "Synthétique" });
+  const store = createDocumentPersonMentionStore(db, { doc, runTransaction, serverTimestamp });
+  const data = { documentId, personId, role: "témoin", context: "mention synthétique" };
+  const missingReferenceId = `r04-missing-person-${suffix}`;
+  const missingReferenceEventId = `r04-missing-person-event-${suffix}`;
+  const missingReferenceData = { ...data, personId: `r04-absent-person-${suffix}` };
+  const missingReferenceKeyId = documentPersonMentionKeyId(missingReferenceData);
+  const missingReferenceTimestamp = serverTimestamp();
+  const missingReferenceHead = {
+    recordType: "mention", mentionId: missingReferenceId, ...missingReferenceData,
+    status: "active", version: 1, duplicateKeyId: missingReferenceKeyId,
+    eventId: missingReferenceEventId, createdAt: missingReferenceTimestamp,
+    createdBy: adminUid, updatedAt: missingReferenceTimestamp, updatedBy: adminUid
+  };
+  const missingReferenceBatch = writeBatch(db);
+  missingReferenceBatch.set(doc(db, "documentPersonMentions", missingReferenceId), missingReferenceHead);
+  missingReferenceBatch.set(doc(db, "documentPersonMentionKeys", missingReferenceKeyId), {
+    recordType: "uniqueKey", keyId: missingReferenceKeyId, mentionId: missingReferenceId,
+    ...missingReferenceData, createdAt: missingReferenceTimestamp, createdBy: adminUid
+  });
+  missingReferenceBatch.set(doc(db, "genealogyEvents", missingReferenceEventId), {
+    ...createDocumentPersonMentionEvent({
+      id: missingReferenceEventId, eventType: "documentPersonMention.created",
+      mentionId: missingReferenceId, actorUid: adminUid,
+      newVersionId: missingReferenceEventId, after: missingReferenceHead
+    }),
+    createdAt: missingReferenceTimestamp
+  });
+  await expectR04Denied(missingReferenceBatch.commit(), "référence personne absente");
+  assert.equal((await getDoc(doc(db, "documentPersonMentions", missingReferenceId))).exists(), false,
+    "les Rules refusent une référence personne absente sans écriture partielle");
+  assert.equal((await getDoc(doc(db, "documentPersonMentionKeys", missingReferenceKeyId))).exists(), false,
+    "le refus de référence ne crée pas de clé orpheline");
+  assert.equal((await getDoc(doc(db, "genealogyEvents", missingReferenceEventId))).exists(), false,
+    "le refus de référence ne crée pas d’événement isolé");
+  const create = () => store.create({
+    id: mentionId, eventId: `r04-create-${suffix}`, data, actorUid: adminUid
+  });
+  const results = await Promise.allSettled([create(), create()]);
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1,
+    `une seule transaction crée la mention (${results.map(result => result.status === "rejected" ? result.reason?.message : "ok").join(" | ")})`);
+  assert.equal((await getDocs(query(collection(db, "documentPersonMentions"), where("recordType", "==", "mention"))))
+    .docs.filter(snapshot => snapshot.id === mentionId).length, 1);
+  const multiMentionIds = [0, 1, 2].map(index => `r04-multi-${index}-${suffix}`);
+  const multiMentionWrites = [];
+  const multiMentionRecords = multiMentionIds.map((id, index) => {
+    const eventId = `r04-multi-event-${index}-${suffix}`;
+    const mentionData = { ...data, role: `rôle ${index}`, context: `relation multi-écriture ${index}` };
+    const keyId = documentPersonMentionKeyId(mentionData);
+    const timestamp = serverTimestamp();
+    const record = {
+      recordType: "mention", mentionId: id, ...mentionData,
+      status: "active", version: 1, duplicateKeyId: keyId, eventId,
+      createdAt: timestamp, createdBy: adminUid, updatedAt: timestamp, updatedBy: adminUid
+    };
+    multiMentionWrites.push([doc(db, "documentPersonMentions", id), record]);
+    multiMentionWrites.push([doc(db, "documentPersonMentionKeys", keyId), {
+      recordType: "uniqueKey", keyId, mentionId: id, ...mentionData,
+      createdAt: timestamp, createdBy: adminUid
+    }]);
+    multiMentionWrites.push([doc(db, "genealogyEvents", eventId), {
+      ...createDocumentPersonMentionEvent({
+        id: eventId, eventType: "documentPersonMention.created", mentionId: id,
+        actorUid: adminUid, newVersionId: eventId, after: record
+      }),
+      createdAt: timestamp
+    }]);
+    return { id, eventId, keyId };
+  });
+  await runTransaction(db, async transaction => {
+    const [documentSnapshot, personSnapshot] = await Promise.all([
+      transaction.get(doc(db, "documents", documentId)),
+      transaction.get(doc(db, "people", personId))
+    ]);
+    assert.equal(documentSnapshot.exists(), true);
+    assert.equal(personSnapshot.exists(), true);
+    for (const [reference, value] of multiMentionWrites) transaction.set(reference, value);
+  });
+  for (const { id, eventId, keyId } of multiMentionRecords) {
+    assert.equal((await getDoc(doc(db, "documentPersonMentions", id))).data().status, "active",
+      "chaque mention du batch multi-associations est créée");
+    assert.equal((await getDoc(doc(db, "documentPersonMentionKeys", keyId))).data().mentionId, id,
+      "chaque mention garde son verrou canonique indépendant");
+    assert.equal((await getDoc(doc(db, "genealogyEvents", eventId))).data().mentionAfter.mentionId, id,
+      "chaque mention est historisée atomiquement");
+  }
+  const forgedDuplicateId = `r04-forged-duplicate-${suffix}`;
+  const forgedDuplicateEventId = `r04-forged-duplicate-event-${suffix}`;
+  const forgedDuplicateKeyId = `key_${"a".repeat(64)}`;
+  const forgedDuplicateTimestamp = serverTimestamp();
+  const forgedDuplicateHead = {
+    recordType: "mention", mentionId: forgedDuplicateId, ...data,
+    status: "active", version: 1, duplicateKeyId: forgedDuplicateKeyId,
+    eventId: forgedDuplicateEventId, createdAt: forgedDuplicateTimestamp, createdBy: adminUid,
+    updatedAt: forgedDuplicateTimestamp, updatedBy: adminUid
+  };
+  const forgedDuplicateBatch = writeBatch(db);
+  forgedDuplicateBatch.set(doc(db, "documentPersonMentions", forgedDuplicateId), forgedDuplicateHead);
+  forgedDuplicateBatch.set(doc(db, "documentPersonMentionKeys", forgedDuplicateKeyId), {
+    recordType: "uniqueKey", keyId: forgedDuplicateKeyId, mentionId: forgedDuplicateId, ...data,
+    createdAt: forgedDuplicateTimestamp, createdBy: adminUid
+  });
+  forgedDuplicateBatch.set(doc(db, "genealogyEvents", forgedDuplicateEventId), {
+    ...createDocumentPersonMentionEvent({
+      id: forgedDuplicateEventId, eventType: "documentPersonMention.created",
+      mentionId: forgedDuplicateId, actorUid: adminUid,
+      newVersionId: forgedDuplicateEventId, after: forgedDuplicateHead
+    }),
+    createdAt: forgedDuplicateTimestamp
+  });
+  await expectR04Denied(
+    forgedDuplicateBatch.commit(),
+    "clé canonique falsifiée"
+  );
+  assert.equal((await getDoc(doc(db, "documentPersonMentions", forgedDuplicateId))).exists(), false,
+    "une seconde mention équivalente ne peut pas employer une clé de verrou arbitraire");
+  assert.equal((await getDoc(doc(db, "documentPersonMentionKeys", forgedDuplicateKeyId))).exists(), false,
+    "une clé alternative ne laisse pas de verrou orphelin");
+  const reservedMentionId = `r04-reserved-separator-${suffix}`;
+  const reservedData = { ...data, role: "témoin~proche" };
+  const reservedKeyId = `key_${reservedData.documentId}~${reservedData.personId}~${reservedData.role}~${reservedData.context}`;
+  const reservedEventId = `r04-reserved-event-${suffix}`;
+  const reservedTimestamp = serverTimestamp();
+  const reservedHead = {
+    recordType: "mention", mentionId: reservedMentionId, ...reservedData,
+    status: "active", version: 1, duplicateKeyId: reservedKeyId, eventId: reservedEventId,
+    createdAt: reservedTimestamp, createdBy: adminUid, updatedAt: reservedTimestamp, updatedBy: adminUid
+  };
+  const reservedBatch = writeBatch(db);
+  reservedBatch.set(doc(db, "documentPersonMentions", reservedMentionId), reservedHead);
+  reservedBatch.set(doc(db, "documentPersonMentionKeys", reservedKeyId), {
+    recordType: "uniqueKey", keyId: reservedKeyId, mentionId: reservedMentionId, ...reservedData,
+    createdAt: reservedTimestamp, createdBy: adminUid
+  });
+  reservedBatch.set(doc(db, "genealogyEvents", reservedEventId), {
+    ...createDocumentPersonMentionEvent({
+      id: reservedEventId, eventType: "documentPersonMention.created",
+      mentionId: reservedMentionId, actorUid: adminUid,
+      newVersionId: reservedEventId, after: reservedHead
+    }),
+    createdAt: reservedTimestamp
+  });
+  await expectR04Denied(
+    reservedBatch.commit(),
+    "séparateur réservé dans le tuple"
+  );
+  assert.equal((await getDoc(doc(db, "documentPersonMentions", reservedMentionId))).exists(), false,
+    "les séparateurs réservés ne peuvent pas rendre le tuple ambigu");
+  const independentMentionId = `r04-mention-independent-${suffix}`;
+  await store.create({
+    id: independentMentionId, eventId: `r04-independent-create-${suffix}`,
+    data: { ...data, role: "lecteur", context: "relation documentaire distincte" }, actorUid: adminUid
+  });
+  assert.equal((await getDoc(doc(db, "documentPersonMentions", independentMentionId))).data().status, "active",
+    "une seconde relation indépendante document-personne est admise");
+  const mentionRef = doc(db, "documentPersonMentions", mentionId);
+  const before = (await getDoc(mentionRef)).data();
+  assert.equal(before.status, "active");
+  assert.equal(before.version, 1);
+  await store.revise({
+    id: mentionId, eventId: `r04-revise-${suffix}`,
+    data: { ...data, role: "parent", context: "relation distincte et révisée" }, actorUid: adminUid
+  });
+  const revised = (await getDoc(mentionRef)).data();
+  assert.equal(revised.version, 2);
+  assert.equal(revised.role, "parent");
+  const revisionEvent = (await getDoc(doc(db, "genealogyEvents", `r04-revise-${suffix}`))).data();
+  assert.equal(revisionEvent.mentionBefore.version, 1);
+  assert.equal(revisionEvent.mentionAfter.version, 2);
+  const staleKeyEventId = `r04-stale-key-${suffix}`;
+  const staleKeyAfter = {
+    ...revised, role: "role sans nouvelle clé", version: revised.version + 1,
+    eventId: staleKeyEventId, updatedAt: serverTimestamp(), updatedBy: adminUid
+  };
+  const staleKeyBatch = writeBatch(db);
+  staleKeyBatch.update(mentionRef, {
+    role: staleKeyAfter.role, version: staleKeyAfter.version, eventId: staleKeyEventId,
+    updatedAt: staleKeyAfter.updatedAt, updatedBy: adminUid
+  });
+  staleKeyBatch.set(doc(db, "genealogyEvents", staleKeyEventId), {
+    id: staleKeyEventId,
+    eventType: "documentPersonMention.revised", objectType: "documentPersonMention",
+    objectId: mentionId, actorUid: adminUid, createdAt: serverTimestamp(),
+    previousVersionId: revised.eventId, newVersionId: staleKeyEventId,
+    reason: "Modification avec ancienne clé",
+    mentionBefore: revised, mentionAfter: staleKeyAfter
+  });
+  await expectR04Denied(staleKeyBatch.commit(), "ancienne clé après modification du rôle");
+  assert.equal((await getDoc(mentionRef)).data().role, "parent",
+    "une modification de rôle ne conserve pas une clé devenue incohérente");
+  for (const [label, eventType, previousVersionId, before] of [
+    ["created", "documentPersonMention.created", null, null],
+    ["revised", "documentPersonMention.revised", revised.eventId, revised],
+    ["retracted", "documentPersonMention.retracted", revised.eventId, revised]
+  ]) {
+    const isolatedEventId = `r04-isolated-${label}-${suffix}`;
+    await expectR04Denied(setDoc(doc(db, "genealogyEvents", isolatedEventId), {
+      id: isolatedEventId,
+      eventType, objectType: "documentPersonMention", objectId: mentionId,
+      actorUid: adminUid, createdAt: serverTimestamp(), previousVersionId,
+      newVersionId: isolatedEventId, reason: `Événement ${label} isolé`,
+      mentionBefore: before, mentionAfter: revised
+    }), `événement ${label} isolé`);
+    assert.equal((await getDoc(doc(db, "genealogyEvents", isolatedEventId))).exists(), false,
+      `un événement ${label} sans transition de tête est refusé`);
+  }
+  const mismatchedEventId = `r04-mismatched-event-id-${suffix}`;
+  const mismatchedAfter = {
+    ...revised, version: revised.version + 1, eventId: `different-${mismatchedEventId}`,
+    updatedAt: serverTimestamp(), updatedBy: adminUid
+  };
+  const mismatchedEventBatch = writeBatch(db);
+  mismatchedEventBatch.update(mentionRef, {
+    version: mismatchedAfter.version, eventId: mismatchedAfter.eventId,
+    updatedAt: mismatchedAfter.updatedAt, updatedBy: adminUid
+  });
+  mismatchedEventBatch.set(doc(db, "genealogyEvents", mismatchedEventId), {
+    id: mismatchedEventId,
+    eventType: "documentPersonMention.revised", objectType: "documentPersonMention",
+    objectId: mentionId, actorUid: adminUid, createdAt: serverTimestamp(),
+    previousVersionId: revised.eventId, newVersionId: mismatchedEventId,
+    reason: "Identifiant d’événement non lié à la tête",
+    mentionBefore: revised, mentionAfter: mismatchedAfter
+  });
+  await expectR04Denied(mismatchedEventBatch.commit(), "eventId discordant");
+  assert.equal((await getDoc(mentionRef)).data().version, revised.version,
+    "l’identifiant de l’événement doit être celui de la nouvelle tête");
+  const activeKeyRef = doc(db, "documentPersonMentionKeys", revised.duplicateKeyId);
+  await expectR04Denied(updateDoc(activeKeyRef, { role: "contournement" }), "clé d’unicité immuable");
+  await expectR04Denied(deleteDoc(activeKeyRef), "suppression directe de clé active");
+  const forgedEventId = `r04-forged-${suffix}`;
+  const forgedAfter = {
+    ...revised, version: 3, eventId: forgedEventId, updatedAt: serverTimestamp(), updatedBy: adminUid
+  };
+  const forgedEvent = writeBatch(db);
+  forgedEvent.update(mentionRef, {
+    version: 3, eventId: forgedEventId, updatedAt: serverTimestamp(), updatedBy: adminUid
+  });
+  forgedEvent.set(doc(db, "genealogyEvents", forgedEventId), {
+    id: forgedEventId,
+    eventType: "documentPersonMention.revised", objectType: "documentPersonMention",
+    objectId: mentionId, actorUid: adminUid, createdAt: serverTimestamp(),
+    previousVersionId: revised.eventId, newVersionId: forgedEventId,
+    reason: "Tentative synthétique avec snapshot falsifié",
+    mentionBefore: { ...revised, role: "snapshot falsifié" }, mentionAfter: forgedAfter
+  });
+  await expectR04Denied(forgedEvent.commit(), "snapshot avant falsifié");
+  assert.equal((await getDoc(mentionRef)).data().version, 2, "le snapshot avant falsifié ne modifie pas la tête");
+  const forgedAfterEventId = `r04-forged-after-${suffix}`;
+  const forgedAfterHead = {
+    ...revised, version: 3, eventId: forgedAfterEventId,
+    updatedAt: serverTimestamp(), updatedBy: adminUid
+  };
+  const forgedAfterSnapshot = { ...forgedAfterHead, context: "snapshot après falsifié" };
+  const forgedAfterBatch = writeBatch(db);
+  forgedAfterBatch.update(mentionRef, {
+    version: 3, eventId: forgedAfterEventId,
+    updatedAt: forgedAfterHead.updatedAt, updatedBy: adminUid
+  });
+  forgedAfterBatch.set(doc(db, "genealogyEvents", forgedAfterEventId), {
+    id: forgedAfterEventId, eventType: "documentPersonMention.revised",
+    objectType: "documentPersonMention", objectId: mentionId, actorUid: adminUid,
+    createdAt: serverTimestamp(), previousVersionId: revised.eventId,
+    newVersionId: forgedAfterEventId, reason: "Snapshot après falsifié",
+    mentionBefore: revised, mentionAfter: forgedAfterSnapshot
+  });
+  await expectR04Denied(forgedAfterBatch.commit(), "snapshot après falsifié");
+  assert.equal((await getDoc(mentionRef)).data().version, 2, "le snapshot après falsifié ne modifie pas la tête");
+  const mismatchedTypeEventId = `r04-mismatched-type-${suffix}`;
+  const mismatchedTypeTimestamp = serverTimestamp();
+  const mismatchedTypeAfter = {
+    ...revised, status: "retracted", version: revised.version + 1,
+    eventId: mismatchedTypeEventId, updatedAt: mismatchedTypeTimestamp, updatedBy: adminUid
+  };
+  const mismatchedTypeBatch = writeBatch(db);
+  mismatchedTypeBatch.update(mentionRef, {
+    status: "retracted", version: mismatchedTypeAfter.version, eventId: mismatchedTypeEventId,
+    updatedAt: mismatchedTypeTimestamp, updatedBy: adminUid
+  });
+  mismatchedTypeBatch.delete(activeKeyRef);
+  mismatchedTypeBatch.set(doc(db, "genealogyEvents", mismatchedTypeEventId), {
+    id: mismatchedTypeEventId, eventType: "documentPersonMention.revised",
+    objectType: "documentPersonMention", objectId: mentionId, actorUid: adminUid,
+    createdAt: mismatchedTypeTimestamp, previousVersionId: revised.eventId,
+    newVersionId: mismatchedTypeEventId, reason: "Type révisé pour un retrait",
+    mentionBefore: revised, mentionAfter: mismatchedTypeAfter
+  });
+  await expectR04Denied(mismatchedTypeBatch.commit(), "type d’événement discordant");
+  assert.equal((await getDoc(mentionRef)).data().status, "active",
+    "un retrait ne peut pas être historisé comme une révision");
+  await store.retract({ id: mentionId, eventId: `r04-retract-${suffix}`, actorUid: adminUid });
+  const retracted = (await getDoc(mentionRef)).data();
+  assert.equal(retracted.status, "retracted", "le retrait reste une tombstone auditée");
+  assert.equal(retracted.version, 3);
+  const retractEvent = (await getDoc(doc(db, "genealogyEvents", `r04-retract-${suffix}`))).data();
+  assert.equal(retractEvent.mentionBefore.version, 2);
+  assert.equal(retractEvent.mentionAfter.version, 3);
+  assert.equal(retractEvent.mentionAfter.status, "retracted");
+  assert.equal((await getDoc(doc(db, "documentPersonMentionKeys", before.duplicateKeyId))).exists(), false);
+  assert.equal((await getDoc(doc(db, "documentPersonMentions", independentMentionId))).data().status, "active",
+    "le retrait ne touche pas une autre relation indépendante");
+  assert.equal((await getDoc(doc(db, "genealogyEvents", `r04-create-${suffix}`))).exists(), true);
+  await expectR04Denied(updateDoc(mentionRef, { createdBy: "falsification" }), "auteur de création immuable");
+  await expectR04Denied(deleteDoc(mentionRef), "suppression directe de mention");
+  await signOutAll();
+  const pendingEmail = `r04-pending-${suffix}@test-fictif.fr`;
+  const pendingCredential = await createUserWithEmailAndPassword(auth, pendingEmail, "r04-pending-fictif-123");
+  await setDoc(doc(db, "users", pendingCredential.user.uid), {
+    email: pendingEmail, displayName: "R04 en attente", photo: "", role: "member", status: "pending"
+  });
+  await expectDenied(getDoc(mentionRef));
+  await expectR04Denied(store.create({
+    id: `r04-pending-write-${suffix}`, eventId: `r04-pending-event-${suffix}`,
+    data: { ...data, context: "écriture non approuvée" }, actorUid: pendingCredential.user.uid
+  }), "écriture par utilisateur non approuvé");
+  await signOutAll();
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const maintenanceUrl = `http://${HOST}:${EMULATOR_PORT}/v1/projects/${EMULATOR_PROJECT_ID}/databases/(default)/documents/settings/maintenance`;
+  const maintenanceResponse = await fetch(maintenanceUrl, {
+    method: "PATCH",
+    headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      fields: { expiresAt: { timestampValue: new Date(Date.now() + 60_000).toISOString() } }
+    })
+  });
+  assert.equal(maintenanceResponse.ok, true, `verrou de maintenance synthétique créé dans l’émulateur : HTTP ${maintenanceResponse.status}`);
+  try {
+    const maintenanceMentionId = `r04-maintenance-${suffix}`;
+    await expectR04Denied(store.create({
+      id: maintenanceMentionId, eventId: `r04-maintenance-event-${suffix}`,
+      data: { ...data, context: "écriture pendant la maintenance" }, actorUid: adminUid
+    }), "écriture pendant la maintenance");
+    assert.equal((await getDoc(doc(db, "documentPersonMentions", maintenanceMentionId))).exists(), false,
+      "la maintenance bloque la mention sans écriture partielle");
+  } finally {
+    await deleteEmulatorFixture(["settings", "maintenance"]);
+  }
+  await signOutAll();
 });
 
 test("suppression définitive : une nouvelle dépendance Source → Preuve est refusée sous verrou", async () => {

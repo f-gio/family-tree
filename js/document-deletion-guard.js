@@ -39,6 +39,7 @@ export function documentDeletionBlockers({ documentItem, people = [], records = 
     { label: "d’autres données ou historiques", records: [
       ...(records.factConclusions || []), ...(records.conclusionRevisions || []),
       ...(records.genealogyProposals || []), ...(records.genealogyEvents || []),
+      ...(records.documentPersonMentions || []),
       ...(records.genealogyNotifications || []), ...otherRecords
     ] }
   ];

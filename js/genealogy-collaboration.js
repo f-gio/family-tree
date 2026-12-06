@@ -9,7 +9,8 @@ export const GENEALOGY_EVENT_TYPES = Object.freeze([
   "assertion.created", "assertion.revised",
   "fact.created", "fact.revised", "fact.retracted",
   "proof.suspended", "proof.reassessed", "conclusion.created", "conclusion.revised",
-  "proof.reexamination.required", "conclusion.reexamination.required"
+  "proof.reexamination.required", "conclusion.reexamination.required",
+  "documentPersonMention.created", "documentPersonMention.revised", "documentPersonMention.retracted"
 ]);
 export const NOTIFICATION_TYPES = Object.freeze([
   "proposal-accepted", "proposal-rejected", "proposal-submitted", "proof-reexamination", "conclusion-reexamination"
@@ -61,12 +62,29 @@ export function transitionProposal(proposal, { to, actorUid, actorRole, payload,
   });
 }
 
-export function createGenealogyEvent({ id, eventType, objectType, objectId, actorUid, previousVersionId = null, newVersionId = null, reason = "" } = {}) {
+export function createGenealogyEvent({
+  id, eventType, objectType, objectId, actorUid, previousVersionId = null, newVersionId = null,
+  reason = "", mentionBefore, mentionAfter
+} = {}) {
   for (const [value, field] of [[id, "event.id"], [eventType, "event.eventType"], [objectType, "event.objectType"], [objectId, "event.objectId"], [actorUid, "event.actorUid"]]) nonEmpty(value, field);
   if (!GENEALOGY_EVENT_TYPES.includes(eventType)) throw new TypeError("Type d'événement non reconnu");
   if (previousVersionId !== null) nonEmpty(previousVersionId, "previousVersionId");
   if (newVersionId !== null) nonEmpty(newVersionId, "newVersionId");
   if (typeof reason !== "string" || reason.length > 2000) throw new TypeError("reason doit être une chaîne de 2000 caractères maximum");
+  if (objectType === "documentPersonMention") {
+    const before = mentionBefore ?? null;
+    const after = mentionAfter ?? null;
+    if (!eventType.startsWith("documentPersonMention.")
+      || (before !== null && (typeof before !== "object" || Array.isArray(before)))
+      || (after !== null && (typeof after !== "object" || Array.isArray(after)))) {
+      throw new TypeError("L’événement de mention doit conserver ses instantanés avant/après");
+    }
+    return Object.freeze({
+      id, eventType, objectType, objectId, actorUid, previousVersionId, newVersionId, reason,
+      mentionBefore: before, mentionAfter: after
+    });
+  }
+  if (mentionBefore !== undefined || mentionAfter !== undefined) throw new TypeError("Les instantanés sont réservés aux événements de mention");
   return Object.freeze({ id, eventType, objectType, objectId, actorUid, previousVersionId, newVersionId, reason });
 }
 

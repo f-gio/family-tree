@@ -378,12 +378,190 @@ function validGenealogyDate(value) {
 
     function validGenealogyEvent(data) {
       return data.keys().hasAll(['eventType', 'objectType', 'objectId', 'actorUid', 'createdAt', 'previousVersionId', 'newVersionId', 'reason'])
-        && data.keys().hasOnly(['eventType', 'objectType', 'objectId', 'actorUid', 'createdAt', 'previousVersionId', 'newVersionId', 'reason'])
+        && (data.objectType == 'documentPersonMention'
+          ? data.keys().hasOnly(['eventType', 'objectType', 'objectId', 'actorUid', 'createdAt', 'previousVersionId', 'newVersionId', 'reason', 'mentionBefore', 'mentionAfter'])
+            && data.keys().hasAll(['mentionBefore', 'mentionAfter'])
+          : data.keys().hasOnly(['eventType', 'objectType', 'objectId', 'actorUid', 'createdAt', 'previousVersionId', 'newVersionId', 'reason']))
         && data.eventType is string && data.objectType is string && data.objectId is string
         && data.actorUid == request.auth.uid && data.createdAt == request.time
         && (data.previousVersionId == null || data.previousVersionId is string)
         && (data.newVersionId == null || data.newVersionId is string)
         && data.reason is string && data.reason.size() <= 2000;
+    }
+
+    // Le tuple sans hachage est vérifiable par Rules; safeMentionKeyComponent
+    // réserve "/" (séparateur de chemin) et "~" (séparateur du tuple).
+    function canonicalDocumentPersonMentionKeyId(data) {
+      return 'key_' + data.documentId + '~' + data.personId + '~'
+        + data.role + '~' + data.context;
+    }
+
+    function safeMentionKeyComponent(value) {
+      return !value.matches('.*[~/].*');
+    }
+
+    function validDocumentPersonMention(data, mentionId) {
+      return data is map
+        && data.keys().hasAll(['recordType', 'mentionId', 'documentId', 'personId', 'role', 'context', 'status', 'version', 'duplicateKeyId', 'eventId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['recordType', 'mentionId', 'documentId', 'personId', 'role', 'context', 'status', 'version', 'duplicateKeyId', 'eventId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && data.recordType == 'mention' && data.mentionId == mentionId
+        && data.documentId is string && data.documentId.size() > 0 && data.documentId.size() <= 128
+        && safeMentionKeyComponent(data.documentId)
+        && data.personId is string && data.personId.size() > 0 && data.personId.size() <= 128
+        && safeMentionKeyComponent(data.personId)
+        && data.role is string && data.role.size() <= 80
+        && safeMentionKeyComponent(data.role)
+        && data.context is string && data.context.size() <= 500
+        && safeMentionKeyComponent(data.context)
+        && data.status in ['active', 'retracted']
+        && data.version is int && data.version >= 1
+        && data.duplicateKeyId is string
+        && data.duplicateKeyId.toUtf8().size() <= 1500
+        && data.duplicateKeyId == canonicalDocumentPersonMentionKeyId(data)
+        && data.eventId is string && data.eventId.matches('^[A-Za-z0-9_-]{1,128}$')
+        && data.createdAt is timestamp && data.createdBy is string && data.createdBy.size() > 0
+        && data.updatedAt is timestamp && data.updatedBy is string && data.updatedBy.size() > 0;
+    }
+
+    function validStoredDocumentPersonMention(data, mentionId) {
+      return data is map
+        && data.recordType == 'mention' && data.mentionId == mentionId
+        && data.documentId is string && data.personId is string
+        && data.role is string && data.context is string
+        && data.status == 'active' && data.version is int && data.version >= 1
+        && data.duplicateKeyId is string
+        && data.duplicateKeyId == canonicalDocumentPersonMentionKeyId(data)
+        && data.eventId is string
+        && data.createdAt is timestamp && data.createdBy is string;
+    }
+
+    function validDocumentPersonMentionKey(data, keyId) {
+      return data is map
+        && data.keys().hasAll(['recordType', 'keyId', 'mentionId', 'documentId', 'personId', 'role', 'context', 'createdAt', 'createdBy'])
+        && data.keys().hasOnly(['recordType', 'keyId', 'mentionId', 'documentId', 'personId', 'role', 'context', 'createdAt', 'createdBy'])
+        && data.recordType == 'uniqueKey' && data.keyId == keyId
+        && data.mentionId is string && data.mentionId.size() > 0 && data.mentionId.size() <= 128
+        && data.documentId is string && data.documentId.size() > 0 && data.documentId.size() <= 128
+        && data.personId is string && data.personId.size() > 0 && data.personId.size() <= 128
+        && data.role is string && data.role.size() <= 80
+        && data.context is string && data.context.size() <= 500
+        && keyId.toUtf8().size() <= 1500
+        && data.createdAt is timestamp && data.createdBy is string && data.createdBy.size() > 0;
+    }
+
+    function validNewDocumentPersonMentionKey(data, keyId) {
+      return data is map
+        && data.keys().hasAll(['recordType', 'keyId', 'mentionId', 'documentId', 'personId', 'role', 'context', 'createdAt', 'createdBy'])
+        && data.keys().hasOnly(['recordType', 'keyId', 'mentionId', 'documentId', 'personId', 'role', 'context', 'createdAt', 'createdBy'])
+        && data.recordType == 'uniqueKey' && data.keyId == keyId
+        && data.mentionId is string && data.mentionId.size() > 0 && data.mentionId.size() <= 128
+        && data.documentId is string && data.documentId.size() > 0 && data.documentId.size() <= 128
+        && data.personId is string && data.personId.size() > 0 && data.personId.size() <= 128
+        && data.createdAt == request.time && data.createdBy == request.auth.uid;
+    }
+
+    function mentionReferenceExistsAfter(data) {
+      return existsAfter(/databases/$(database)/documents/documents/$(data.documentId))
+        && existsAfter(/databases/$(database)/documents/people/$(data.personId));
+    }
+
+    function newMentionRelatedRecordAfter(path) {
+      return !exists(path) && existsAfter(path);
+    }
+
+    function mentionKeyMatchesTuple(keyData, mentionData) {
+      return keyData.mentionId == mentionData.mentionId
+        && keyData.documentId == mentionData.documentId
+        && keyData.personId == mentionData.personId
+        && keyData.role == mentionData.role
+        && keyData.context == mentionData.context
+        && keyData.keyId == mentionData.duplicateKeyId;
+    }
+
+    function validDocumentPersonMentionEvent(eventId) {
+      let event = request.resource.data;
+      let mentionPath = /databases/$(database)/documents/documentPersonMentions/$(event.objectId);
+      return event.keys().hasAll(['id', 'eventType', 'objectType', 'objectId', 'actorUid', 'createdAt', 'previousVersionId', 'newVersionId', 'reason', 'mentionBefore', 'mentionAfter'])
+        && event.keys().hasOnly(['id', 'eventType', 'objectType', 'objectId', 'actorUid', 'createdAt', 'previousVersionId', 'newVersionId', 'reason', 'mentionBefore', 'mentionAfter'])
+        && event.eventType in ['documentPersonMention.created', 'documentPersonMention.revised', 'documentPersonMention.retracted']
+        && event.objectType == 'documentPersonMention'
+        && event.objectId is string && event.objectId.size() > 0 && event.objectId.size() <= 128
+        && event.actorUid == request.auth.uid && event.createdAt == request.time
+        && event.id == eventId && event.newVersionId == eventId
+        && event.mentionAfter is map && event.mentionAfter.eventId == eventId
+        && existsAfter(mentionPath)
+        && event.mentionAfter == getAfter(mentionPath).data
+        && ((event.eventType == 'documentPersonMention.created'
+            && event.previousVersionId == null && event.mentionBefore == null
+            && !exists(mentionPath)
+            && event.mentionAfter.status == 'active' && event.mentionAfter.version == 1
+            && event.mentionAfter.createdAt == request.time && event.mentionAfter.createdBy == request.auth.uid)
+          || (event.eventType == 'documentPersonMention.revised'
+            && event.previousVersionId is string && event.mentionBefore is map
+            && exists(mentionPath) && event.mentionBefore == get(mentionPath).data
+            && event.previousVersionId == event.mentionBefore.eventId
+            && event.mentionBefore.status == 'active' && event.mentionAfter.status == 'active'
+            && event.mentionAfter.version == event.mentionBefore.version + 1
+            && event.mentionAfter.documentId == event.mentionBefore.documentId
+            && event.mentionAfter.personId == event.mentionBefore.personId
+            && event.mentionAfter.createdAt == event.mentionBefore.createdAt
+            && event.mentionAfter.createdBy == event.mentionBefore.createdBy
+            && (event.mentionAfter.role != event.mentionBefore.role || event.mentionAfter.context != event.mentionBefore.context))
+          || (event.eventType == 'documentPersonMention.retracted'
+            && event.previousVersionId is string && event.mentionBefore is map
+            && exists(mentionPath) && event.mentionBefore == get(mentionPath).data
+            && event.previousVersionId == event.mentionBefore.eventId
+            && event.mentionBefore.status == 'active' && event.mentionAfter.status == 'retracted'
+            && event.mentionAfter.version == event.mentionBefore.version + 1
+            && event.mentionAfter.documentId == event.mentionBefore.documentId
+            && event.mentionAfter.personId == event.mentionBefore.personId
+            && event.mentionAfter.role == event.mentionBefore.role
+            && event.mentionAfter.context == event.mentionBefore.context
+            && event.mentionAfter.duplicateKeyId == event.mentionBefore.duplicateKeyId
+            && event.mentionAfter.createdAt == event.mentionBefore.createdAt
+            && event.mentionAfter.createdBy == event.mentionBefore.createdBy));
+    }
+
+    function validDocumentPersonMentionKeyCreate(keyId) {
+      let data = request.resource.data;
+      let mentionPath = /databases/$(database)/documents/documentPersonMentions/$(data.mentionId);
+      return maintenanceUnlocked() && isApproved()
+        && validNewDocumentPersonMentionKey(data, keyId)
+        && mentionReferenceExistsAfter(data)
+        && existsAfter(mentionPath)
+        && mentionKeyCreateMatchesHead(getAfter(mentionPath).data, data, keyId);
+    }
+
+    function mentionKeyCreateMatchesHead(mentionData, keyData, keyId) {
+      return mentionData.status == 'active'
+        && mentionData.duplicateKeyId == keyId
+        && mentionData.mentionId == keyData.mentionId
+        && mentionData.documentId == keyData.documentId
+        && mentionData.personId == keyData.personId
+        && mentionData.role == keyData.role
+        && mentionData.context == keyData.context;
+    }
+
+    function validDocumentPersonMentionKeyDelete(keyId) {
+      let mentionPath = /databases/$(database)/documents/documentPersonMentions/$(resource.data.mentionId);
+      return maintenanceUnlocked() && isApproved()
+        && validDocumentPersonMentionKey(resource.data, keyId)
+        && exists(mentionPath)
+        && mentionKeyDeleteMatchesCurrent(get(mentionPath).data, resource.data, keyId)
+        && existsAfter(mentionPath)
+        && mentionKeyDeleteMatchesNext(getAfter(mentionPath).data, get(mentionPath).data, keyId);
+    }
+
+    function mentionKeyDeleteMatchesCurrent(mention, keyData, keyId) {
+      return mention.status == 'active'
+        && mentionKeyMatchesTuple(keyData, mention)
+        && keyData.keyId == keyId;
+    }
+
+    function mentionKeyDeleteMatchesNext(mention, before, keyId) {
+      return mention.eventId != before.eventId
+        && ((mention.status == 'active' && mention.duplicateKeyId != keyId)
+          || mention.status == 'retracted');
     }
 
     function validProposalEvent(eventId) {
@@ -999,19 +1177,23 @@ function validGenealogyDate(value) {
 
     match /genealogyEvents/{eventId} {
       allow read: if isApproved();
-      allow create: if maintenanceUnlocked() && request.resource.data.objectType == 'proposal'
-        && isApproved() && validProposalEvent(eventId);
-      allow create: if maintenanceUnlocked() && request.resource.data.objectType == 'proposal'
-        && request.resource.data.eventType in ['proposal.accepted', 'proposal.rejected']
-        && isAdmin() && validProposalDecisionEvent();
-      allow create: if maintenanceUnlocked() && request.resource.data.objectType in ['source', 'transcription', 'proof', 'conclusion', 'assertion', 'fact']
-        && (request.resource.data.objectType != 'assertion'
-          || request.resource.data.eventType in ['assertion.created', 'assertion.revised'])
-        && (request.resource.data.objectType != 'fact'
-          || request.resource.data.eventType in ['fact.created', 'fact.revised'])
-        && isAdmin() && validGenealogyEvent(request.resource.data)
-        && officialObjectNotDeleting(request.resource.data.objectType, request.resource.data.objectId)
-        && hasOfficialEvent(eventId, request.resource.data.objectType, request.resource.data.objectId, request.resource.data.newVersionId, request.resource.data.previousVersionId);
+      allow create: if maintenanceUnlocked() && (
+        request.resource.data.objectType == 'documentPersonMention'
+          ? isApproved() && validDocumentPersonMentionEvent(eventId)
+          : request.resource.data.objectType == 'proposal'
+            ? (request.resource.data.eventType in ['proposal.accepted', 'proposal.rejected']
+                ? isAdmin() && validProposalDecisionEvent()
+                : isApproved() && validProposalEvent(eventId))
+            : request.resource.data.objectType in ['source', 'transcription', 'proof', 'conclusion', 'assertion', 'fact']
+              ? isAdmin()
+                && (request.resource.data.objectType != 'assertion'
+                  || request.resource.data.eventType in ['assertion.created', 'assertion.revised'])
+                && (request.resource.data.objectType != 'fact'
+                  || request.resource.data.eventType in ['fact.created', 'fact.revised'])
+                && validGenealogyEvent(request.resource.data)
+                && officialObjectNotDeleting(request.resource.data.objectType, request.resource.data.objectId)
+                && hasOfficialEvent(eventId, request.resource.data.objectType, request.resource.data.objectId, request.resource.data.newVersionId, request.resource.data.previousVersionId)
+              : false);
       allow update: if false;
       allow delete: if false;
     }
@@ -1245,6 +1427,63 @@ function validGenealogyDate(value) {
           allow delete: if signedIn() && request.auth.uid == ownerUid;
         }
       }
+    }
+
+    match /documentPersonMentions/{recordId} {
+      allow read: if isApproved();
+      allow create: if maintenanceUnlocked() && isApproved()
+        && mentionReferenceExistsAfter(request.resource.data)
+        && validDocumentPersonMention(request.resource.data, recordId)
+        && request.resource.data.status == 'active'
+        && request.resource.data.version == 1
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && newMentionRelatedRecordAfter(
+          /databases/$(database)/documents/documentPersonMentionKeys/$(request.resource.data.duplicateKeyId))
+        && newMentionRelatedRecordAfter(
+          /databases/$(database)/documents/genealogyEvents/$(request.resource.data.eventId));
+      allow update: if maintenanceUnlocked() && isApproved()
+        && validDocumentPersonMention(request.resource.data, recordId)
+        && validStoredDocumentPersonMention(resource.data, recordId)
+        && resource.data.status == 'active'
+        && request.resource.data.version == resource.data.version + 1
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.eventId != resource.data.eventId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'role', 'context', 'status', 'version', 'duplicateKeyId', 'eventId', 'updatedAt', 'updatedBy'
+        ])
+        && mentionReferenceExistsAfter(request.resource.data)
+        && newMentionRelatedRecordAfter(
+          /databases/$(database)/documents/genealogyEvents/$(request.resource.data.eventId))
+        && ((request.resource.data.status == 'active'
+            && ((request.resource.data.duplicateKeyId == resource.data.duplicateKeyId
+                && exists(/databases/$(database)/documents/documentPersonMentionKeys/$(resource.data.duplicateKeyId))
+                && existsAfter(/databases/$(database)/documents/documentPersonMentionKeys/$(resource.data.duplicateKeyId)))
+              || (request.resource.data.duplicateKeyId != resource.data.duplicateKeyId
+                && newMentionRelatedRecordAfter(
+                  /databases/$(database)/documents/documentPersonMentionKeys/$(request.resource.data.duplicateKeyId))
+                && exists(/databases/$(database)/documents/documentPersonMentionKeys/$(resource.data.duplicateKeyId))
+                && !existsAfter(/databases/$(database)/documents/documentPersonMentionKeys/$(resource.data.duplicateKeyId)))))
+          || (request.resource.data.status == 'retracted'
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.context == resource.data.context
+            && request.resource.data.duplicateKeyId == resource.data.duplicateKeyId
+            && exists(/databases/$(database)/documents/documentPersonMentionKeys/$(resource.data.duplicateKeyId))
+            && !existsAfter(/databases/$(database)/documents/documentPersonMentionKeys/$(resource.data.duplicateKeyId))
+          ));
+      allow delete: if false;
+    }
+
+    match /documentPersonMentionKeys/{keyId} {
+      allow read: if isApproved();
+      allow create: if validDocumentPersonMentionKeyCreate(keyId);
+      allow update: if false;
+      allow delete: if validDocumentPersonMentionKeyDelete(keyId);
     }
 
     // Aucun autre document Firestore n'est exposé.

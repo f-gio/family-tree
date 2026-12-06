@@ -379,8 +379,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "R03 : la personne existante est présélectionnée");
     assert.match(await page.locator("#personAttestationDialogContext").innerText(), /Ada.*Acte de naissance synthétique/,
       "R03/UX02 : la personne et le document existant sont annoncés dans le sous-titre");
-    assert.match(await page.locator("#contextualJustificationPrompt").innerText(), /Acte de naissance synthétique/,
-      "UX06 : la mention documentaire identifie le document concerné");
+    assert.equal(await page.locator("#contextualJustificationPrompt").count(), 0,
+      "R41 : le texte explicatif redondant est absent de la modification directe");
     const proofEditStateBefore = await page.evaluate(() => window.__mission001.context());
     assert.deepEqual(proofEditStateBefore.documentIds, ["mission-doc-a"], "F01 : le document existant reste sélectionné dans le brouillon");
     assert.deepEqual(proofEditStateBefore.composerSourceDateInfo, { type: "year", year: 1890 },
@@ -408,7 +408,9 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "V62-S1 : la tuile Recherches montre la valeur mise à jour immédiatement");
     const proofDraftAfterUpdate = await page.evaluate(() => window.__mission001.context());
     assert.equal(proofDraftAfterUpdate.associationDrafts.length, 1, "F04 : la modification met à jour l’association existante, sans doublon");
-    assert.deepEqual(proofDraftAfterUpdate.associationDrafts[0].sourceValue, { type: "year", year: 1891 },
+    assert.deepEqual(proofDraftAfterUpdate.associationDrafts[0].sourceValue, {
+      value: "1891", dateInfo: { type: "year", year: 1891 }
+    },
       "F04 : la valeur modifiée est préparée dans le brouillon Personne");
     assert.equal(proofDraftAfterUpdate.associationDrafts[0].pendingRevision, true,
       "F04 : une révision est en attente dans le brouillon, pas encore écrite");
@@ -460,13 +462,13 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     const savedProofState = await page.evaluate(() => window.__mission001.proofState());
     assert.equal(savedProofState.head.id, "mission-proof-a", "F08 : l’identifiant du justificatif existant est conservé");
     assert.equal(savedProofState.headCount, 1, "F08 : aucun doublon de justificatif n’est créé");
-    assert.equal(savedProofState.head.data.sourceValue.year, 1893, "F07 : la nouvelle année est enregistrée");
+    assert.equal(savedProofState.head.data.sourceValue.dateInfo.year, 1893, "F07 : la nouvelle année structurée est enregistrée");
     assert.equal(savedProofState.revisions.length, 1, "F08 : une révision historique est conservée");
     assert.equal(savedProofState.revisions[0].data.sourceValue, "1890", "F08 : la valeur antérieure reste dans l’historique");
     await page.goto(server.baseURL, { waitUntil: "load" });
     await page.waitForFunction(() => window.__authReadyForMission001);
     await page.evaluate(() => window.__mission001.seed());
-    assert.equal((await page.evaluate(() => window.__mission001.proofState())).head.data.sourceValue.year, 1893,
+    assert.equal((await page.evaluate(() => window.__mission001.proofState())).head.data.sourceValue.dateInfo.year, 1893,
       "F07 : le rechargement relit la nouvelle année persistée dans le stockage synthétique");
     await page.waitForSelector('#directoryList [data-directory-person="mission-person"]');
     await openPerson(page);

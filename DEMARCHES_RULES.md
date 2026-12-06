@@ -1,15 +1,23 @@
 # Règles Firestore — référence locale et publication
 
-`firestore.rules` est la référence versionnée locale des règles. Depuis la
-clôture du lot 5C, le contenu local est identique aux règles actives dans les
-deux environnements :
+`firestore.rules` est la référence locale; son SHA ne prouve pas à lui seul le
+contenu d’une release active. État vérifié après publication manuelle de V70 :
 
-| Environnement | Ruleset actif | SHA-256 du contenu actif (UTF-8) |
+| Environnement | Ruleset / date de vérification | SHA-256 du contenu exact renvoyé |
 |---|---|---|
-| Recette `la-nostra-storia-recette` | `84fd9275-347d-4348-90b3-e1caf9bc5f20` | `f1d31e923dbe73426839ebf8b8ad272cbb26093ac9f0c41761c879e6cf3553dd` |
-| Production `family-tree-c2fe2` | `50f2d73b-4d6d-4750-9bd1-212f373e1f89` | `f1d31e923dbe73426839ebf8b8ad272cbb26093ac9f0c41761c879e6cf3553dd` |
+| Recette `la-nostra-storia-recette` — vérifiée le 2026-12-06 après V70 | `374959e2-9b15-4d42-9a37-f79a3779348b` | `08408a0960091a942d0f396d03fa13d8bbc3dde98f816695d0afa05ac3142292` |
+| Production `family-tree-c2fe2` — dernière valeur consignée au lot 5C.3; non vérifiée pendant la préparation V70 | `50f2d73b-4d6d-4750-9bd1-212f373e1f89` | `f1d31e923dbe73426839ebf8b8ad272cbb26093ac9f0c41761c879e6cf3553dd` |
 
-Les règles actives comprennent notamment les **sept types de dates** (`exact`,
+La source recette renvoyée par l’API contient des fins de ligne LF; après
+normalisation EOL seulement, son contenu correspond au candidat V70 local,
+SHA-256 exact `2e19ae2d4027025d487c6043e3cbd4b21468ff0812f73f43a4525c3a32018080`.
+Le SHA brut actif est celui des 87 704 octets renvoyés par l’API; le candidat
+local fait 88 473 octets avec des fins de ligne mixtes. Aucune différence de
+contenu n’a été observée après cette seule normalisation. La production n’a pas
+été consultée ni modifiée.
+
+V70 ajoute les validations et permissions R04 aux règles V69, qui comprennent
+notamment les **sept types de dates** (`exact`,
 `year`, `about`, `before`, `after`, `between`, `unknown`), la validation des
 transcriptions officielles (`hasNonEmptyItalian` : texte italien vide **ou**
 uniquement composé de blancs refusé), les permissions partagées et le

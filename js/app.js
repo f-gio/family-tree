@@ -40,6 +40,7 @@ import { firebaseConfigurationMatchesEnvironment, resolveFirebaseEnvironment } f
 import { TRANSFER_DIAGNOSTIC_STAGES, resolveTransferDiagnosticEnabled, buildTransferDiagnosticReport } from "./transfer-diagnostic.js";
 import { createGenealogyCollaborationStore } from "./genealogy-collaboration-firestore.js";
 import { createGenealogyAssertionStore } from "./genealogy-assertions-firestore.js";
+import { createDocumentPersonMentionStore } from "./document-person-mentions-firestore.js";
 import { createGenealogyFactStore } from "./genealogy-facts-firestore.js";
 import { createGenealogyBusinessCommand } from "./genealogy-business-command.js";
 import { mergeProfessionViews } from "./genealogy-facts.js";
@@ -231,6 +232,8 @@ const refs = {
   genealogyFactRevisions: collection(db, "genealogyFactRevisions"),
   genealogyProposals: collection(db, "genealogyProposals"),
   genealogyEvents: collection(db, "genealogyEvents"),
+  documentPersonMentions: collection(db, "documentPersonMentions"),
+  documentPersonMentionKeys: collection(db, "documentPersonMentionKeys"),
   genealogyNotifications: collection(db, "genealogyNotifications")
 };
 const documentFileStore = createDocumentFileStore({
@@ -245,6 +248,7 @@ function writeFileChunks(documentId, version, fileBlob) {
   });
 }
 const genealogyStore = createGenealogyCollaborationStore(db, { doc, runTransaction, serverTimestamp, collection, query, where, getDocs, businessCommand: genealogyBusinessCommand });
+const documentPersonMentionStore = createDocumentPersonMentionStore(db, { doc, runTransaction, serverTimestamp });
 const genealogyAssertionStore = createGenealogyAssertionStore(db, { doc, runTransaction, serverTimestamp, collection, query, where, getDoc, getDocs, limit, businessCommand: genealogyBusinessCommand });
 const genealogyFactStore = createGenealogyFactStore(db, { doc, runTransaction, serverTimestamp, collection, query, where, getDoc, getDocs, limit, businessCommand: genealogyBusinessCommand });
 /* Collecte documentaire (lot 01-F) : le justificatif passe par le circuit
@@ -282,7 +286,7 @@ let genealogyRecords = {
   genealogyProofs: [], genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [],
   genealogyAssertions: [], genealogyAssertionRevisions: [],
   genealogyFacts: [], genealogyFactRevisions: [],
-  genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
+  genealogyProposals: [], genealogyEvents: [], documentPersonMentions: [], documentPersonMentionKeys: [], genealogyNotifications: []
 };
 let genealogyLoaded = false;
 let genealogyCollectionErrors = new Map();
@@ -353,6 +357,7 @@ let personPageTimelineDetailId = null;
 let personPageInlineEditing = false;
 let personPageInlineInitialDraft = null;
 let personPageEditSession = null;
+let documentMentionEditor = null;
 let personPageInlineHome = null;
 let personPageInlineDesktopSections = null;
 let personPageResearchButtonBaseline = null;
@@ -407,6 +412,7 @@ let journeyLocationControl = null;
 let journeyLocationInput = null;
 let journeyLocationChangeHandler = null;
 let journeySourcePlaceControl = null;
+let journeyAttestedPlaceControl = null;
 const taskFields = ["title", "status", "priority", "assignee", "dueDate", "description", "comments"];
 const locationControls = {};
 const locationFieldDefinitions = {
@@ -2383,8 +2389,15 @@ function personDocCard(item) {
   return `<article class="person-doc-card" tabindex="0" aria-label="Consulter ${esc(label)}" data-view-document="${item.id}"><div class="person-doc-thumb">${preview}</div><div class="person-doc-meta"><strong class="person-doc-title">${esc(label)}</strong><span class="person-doc-subrow"><span class="person-doc-type">${esc(type)}</span>${date ? `<time class="person-doc-date">${esc(date)}</time>` : ""}<button class="btn small person-doc-edit" type="button" data-edit-person-document="${item.id}">${icon("edit")}<span class="sr-only">Modifier</span></button></span></div></article>`;
 }
 
+function activeDocumentPersonMentions() {
+  return (genealogyRecords.documentPersonMentions || [])
+    .filter(record => record.recordType === "mention" && record.status === "active");
+}
+
 function renderPersonDocuments(personId) {
-  const linked = documents.filter(item => (item.personIds || []).includes(personId));
+  const mentionedDocumentIds = new Set(activeDocumentPersonMentions()
+    .filter(mention => mention.personId === personId).map(mention => mention.documentId));
+  const linked = documents.filter(item => (item.personIds || []).includes(personId) || mentionedDocumentIds.has(item.id));
   const galleryClass = personPageInlineEditing
     ? personPageDocumentsExpanded ? "person-doc-gallery person-detail-documents-expanded" : "person-doc-gallery person-detail-documents-carousel"
     : "person-doc-gallery";
@@ -2392,7 +2405,7 @@ function renderPersonDocuments(personId) {
     ? `<button class="btn tertiary person-detail-documents-toggle" type="button" data-person-page-documents-toggle>${personPageDocumentsExpanded ? "Réduire" : `Tout voir (${linked.length})`}</button>`
     : "";
   $("personDocumentsList").innerHTML = linked.length
-    ? `<div class="${galleryClass}">${linked.map(documentItem => personPageDocumentCard(documentItem, { editable: personPageInlineEditing })).join("")}</div>${showAll}`
+    ? `<div class="${galleryClass}">${linked.map(documentItem => `<div class="person-document-mention-manage">${personPageDocumentCard(documentItem, { editable: personPageInlineEditing })}${personPageInlineEditing ? `<button class="btn small tertiary document-mention-manage-button" type="button" data-manage-document-mentions="${esc(documentItem.id)}">Autres personnes mentionnées${mentionedDocumentIds.has(documentItem.id) ? ` · ${activeDocumentPersonMentions().filter(mention => mention.documentId === documentItem.id).length}` : ""}</button>` : ""}</div>`).join("")}</div>${showAll}`
     : emptyState({ iconName: "document", title: "Aucun document associé", description: "Les documents ajoutés pour cette personne apparaîtront ici." });
   const linkedProofs = genealogyRecords.genealogyProofs.filter(item => (genealogyRecordData(item).personIds || []).includes(personId));
   const linkedConclusions = genealogyRecords.factConclusions.filter(conclusion => linkedProofs.some(proof => genealogyRecordData(proof).factId === genealogyRecordData(conclusion).factId));
@@ -2679,11 +2692,13 @@ function personPageDocumentFormat(item = {}) {
 }
 
 function personPageDocumentsMarkup(item) {
-  const linked = documents.filter(documentItem => (documentItem.personIds || []).includes(item.id));
+  const mentionedDocumentIds = new Set(activeDocumentPersonMentions()
+    .filter(mention => mention.personId === item.id).map(mention => mention.documentId));
+  const linked = documents.filter(documentItem => (documentItem.personIds || []).includes(item.id) || mentionedDocumentIds.has(documentItem.id));
   const galleryClass = personPageDocumentsExpanded ? "person-doc-gallery person-detail-documents-expanded" : "person-doc-gallery person-detail-documents-carousel";
   const toggle = linked.length ? `<button class="btn tertiary person-detail-documents-toggle" type="button" data-person-page-documents-toggle>${personPageDocumentsExpanded ? "Réduire" : `Tout voir (${linked.length})`}</button>` : "";
   return `<section id="personPageDocuments" aria-labelledby="personPageDocumentsTitle"><h3 id="personPageDocumentsTitle">Documents associés</h3>${linked.length
-    ? `<div class="${galleryClass}" aria-label="Documents associés">${linked.map(personPageDocumentCard).join("")}</div>${toggle}`
+     ? `<div class="${galleryClass}" aria-label="Documents associés">${linked.map(documentItem => `<div class="person-document-mention-manage">${personPageDocumentCard(documentItem)}${mentionedDocumentIds.has(documentItem.id) ? '<span class="card-meta">Mentionnée dans ce document</span>' : ""}</div>`).join("")}</div>${toggle}`
     : emptyState({ iconName: "document", title: "Aucun document associé", description: "Les documents associés à cette personne apparaîtront ici." })}</section>`;
 }
 
@@ -2749,7 +2764,15 @@ function personPageResearchMarkup(item) {
     const retainedLabel = typeof retained === "string" || typeof retained === "number" ? String(retained).trim() : "";
     return `<article class="person-detail-research-card" tabindex="0" role="button" aria-label="Consulter la conclusion : ${esc(title)}" data-view-conclusion="${esc(record.id)}"><strong>${esc(title)}</strong><span class="person-detail-research-meta">Conclusion · ${esc(status)}</span>${retainedLabel ? `<span class="card-meta">Valeur retenue : ${esc(retainedLabel)}</span>` : ""}</article>`;
   });
-  const cards = [...proofCards, ...conclusionCards];
+  const mentionCards = activeDocumentPersonMentions()
+    .filter(mention => mention.personId === item.id)
+    .map(mention => {
+      const documentItem = documents.find(candidate => candidate.id === mention.documentId);
+      const label = documentItem ? documentDisplayLabel(documentItem) : "Document indisponible";
+      const detail = [mention.role, mention.context].filter(Boolean).join(" · ");
+      return `<article class="person-detail-research-card person-detail-research-card--mention"><strong>Mention dans un document</strong><span class="person-detail-research-meta">${esc(label)}</span>${detail ? `<span class="card-meta">${esc(detail)}</span>` : ""}${documentItem ? `<button class="btn small" type="button" data-view-document="${esc(documentItem.id)}">Consulter le document</button>` : ""}</article>`;
+    });
+  const cards = [...proofCards, ...conclusionCards, ...mentionCards];
   return `<section id="personPageResearch" aria-labelledby="personPageResearchTitle"><h3 id="personPageResearchTitle">Recherches</h3>${cards.length
     ? `<div class="person-detail-research-list">${cards.join("")}</div>`
     : emptyState({ iconName: "document", title: "Aucune preuve ou conclusion associée", description: "Les recherches concernant cette personne apparaîtront ici." })}${personDocumentaryBlockMarkup(item)}</section>`;
@@ -2851,7 +2874,7 @@ function journeyErrorMarkup(key) {
   return `<span class="field-error" id="journeyError-${key}" role="alert" hidden></span>`;
 }
 
-function journeyDateFormMarkup(dateInfo, { nativeDateVisual = false } = {}) {
+function journeyDateFormMarkup(dateInfo, { nativeDateVisual = false, attested = false } = {}) {
   const type = LIFE_DATE_TYPES.includes(dateInfo?.type) ? dateInfo.type : "exact";
   const legacyDateLabels = { before: "Avant", after: "Après", attested: "Attesté" };
   const buttons = [["exact", "Date précise"], ["year", "Année"], ["about", "Vers"], ["between", "Entre"], ["unknown", "Inconnue"]];
@@ -2868,13 +2891,13 @@ function journeyDateFormMarkup(dateInfo, { nativeDateVisual = false } = {}) {
     <div class="date-type-switch" role="group" aria-label="Format de la date">
       ${buttons.map(([value, label]) => `<button class="date-type-button${type === value ? " active" : ""}" type="button" data-journey-date-type="${value}" aria-pressed="${type === value}">${label}</button>`).join("")}
     </div>
-    ${panel("exact", `<label>Date${dateInput("journeyDateValue", iso)}</label>`)}
-    ${panel("year", `<label>Année<input class="field" id="journeyDateYear" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(year)}"></label>`)}
-    ${panel("about", `<label>Année<input class="field" id="journeyDateAbout" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(year)}"></label>`)}
-    ${panel("before", `<label>Date${dateInput("journeyDateBefore", iso)}</label>`)}
-    ${panel("after", `<label>Date${dateInput("journeyDateAfter", iso)}</label>`)}
-    ${panel("attested", `<label>Date${dateInput("journeyDateAttested", iso)}</label>`)}
-    ${panel("between", `<label>De<input class="field" id="journeyDateFrom" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(from)}"></label><label>À<input class="field" id="journeyDateTo" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(to)}"></label>`)}
+    ${panel("exact", `<label>${attested ? "Date attestée" : "Date"}${dateInput("journeyDateValue", iso)}</label>`)}
+    ${panel("year", `<label>${attested ? "Année attestée" : "Année"}<input class="field" id="journeyDateYear" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(year)}"></label>`)}
+    ${panel("about", `<label>${attested ? "Année attestée" : "Année"}<input class="field" id="journeyDateAbout" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(year)}"></label>`)}
+    ${panel("before", `<label>${attested ? "Date attestée" : "Date"}${dateInput("journeyDateBefore", iso)}</label>`)}
+    ${panel("after", `<label>${attested ? "Date attestée" : "Date"}${dateInput("journeyDateAfter", iso)}</label>`)}
+    ${panel("attested", `<label>${attested ? "Date attestée" : "Date"}${dateInput("journeyDateAttested", iso)}</label>`)}
+    ${panel("between", `<label>${attested ? "Début de période" : "De"}<input class="field" id="journeyDateFrom" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(from)}"></label><label>${attested ? "Fin de période" : "À"}<input class="field" id="journeyDateTo" type="number" min="1" max="9999" inputmode="numeric" pattern="[0-9]*" value="${esc(to)}"></label>`)}
   </div>`;
 }
 
@@ -3213,8 +3236,7 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
     ? `<button class="btn icon-btn attestation-panel-close" type="button" data-journey-panel-close aria-label="Annuler la modification de l’information" title="Annuler la modification de l’information">${icon("close")}</button>`
     : '<span class="card-meta" id="collectedSummaryText" aria-live="polite"></span>'}
           </header>
-          ${contextualMode ? `<p class="attestation-contextual-prompt" id="contextualJustificationPrompt">${esc(journeyContextualJustificationPrompt())}</p>` : ""}
-           <div class="attestation-form-panel${contextualMode ? " attestation-contextual-content" : ""}">
+            <div class="attestation-form-panel${contextualMode ? " attestation-contextual-content" : ""}">
            <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
           <div class="collected-action-panel" data-collection-action-panel="record"${!contextualMode && journeyAttestationDraft.collectionAction === "record" ? "" : " hidden"}>
            <div data-collected-composer-host>
@@ -3228,9 +3250,10 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
             })}
            </div>
          </div>
-          <div class="collected-action-panel" data-collection-action-panel="justify"${contextualMode || journeyAttestationDraft.collectionAction === "justify" ? "" : " hidden"}>
-           <div id="journeyAssociationPanelHost">${journeyAssociationPanelsMarkup(item)}</div>
-         </div>
+           <div class="collected-action-panel" data-collection-action-panel="justify"${contextualMode || journeyAttestationDraft.collectionAction === "justify" ? "" : " hidden"}>
+            <div id="journeyAssociationPanelHost">${journeyAssociationPanelsMarkup(item)}</div>
+          </div>
+          <div id="journeyExistingProofGroups"></div>
            ${contextualMode ? "" : `<div class="collected-prepared-items" aria-labelledby="collectedPreparedItemsTitle"${collectedPreparedCount() ? "" : " hidden"}>
             <h5 id="collectedPreparedItemsTitle">Informations et justificatifs ajoutés <span class="attestation-badge" id="collectedPreparedItemsCount">${collectedPreparedCount()}</span></h5>
             <div class="collected-items-list" data-collected-items-list>
@@ -3313,26 +3336,6 @@ function journeyAttestationTitle() {
   return subject ? `${action} un justificatif ${subject}` : `${action} un justificatif`;
 }
 
-function journeyContextualJustificationPrompt() {
-  const target = journeyComposerTargets().find(value =>
-    proofFactIdForTarget(value) === journeyAttestationDraft.composerFactId);
-  const fact = journeyContextualFactLabel();
-  const documentItem = documents.find(value => value.id === journeyAttestationDraft.composerDocumentId);
-  const documentName = documentItem ? ` « ${documentDisplayLabel(documentItem)} »` : "";
-  const normalizedLabel = String(fact || "").trim();
-  const subject = normalizedLabel
-    .replace(/^(date|période|lieu)\s+(de\s+)?/i, "")
-    .toLocaleLowerCase("fr-FR") || "information";
-  const phrase = target?.valueType === "date" || /date|période/i.test(normalizedLabel)
-    ? `la date ou période de ${subject} telle qu’elle figure`
-    : target?.valueType === "place" || /lieu/i.test(normalizedLabel)
-      ? `le lieu de ${subject} tel qu’il figure`
-      : /profession/i.test(normalizedLabel)
-        ? "la profession telle qu’elle figure"
-      : `l’information « ${normalizedLabel.toLocaleLowerCase("fr-FR")} » telle qu’elle figure`;
-  return `Renseignez ${phrase} dans le document${documentName}.`;
-}
-
 function applyContextualJustificationPresentation() {
   const form = $("personAttestationDialogBody")?.querySelector(".attestation-form");
   if (!form) return;
@@ -3353,15 +3356,7 @@ function applyContextualJustificationPresentation() {
   const section = $("collectionInformations")?.querySelector(":scope > .collection-functional-block");
   const panel = section?.querySelector(".attestation-form-panel");
   if (panel) panel.classList.add("attestation-contextual-content");
-  const prompt = $("contextualJustificationPrompt") || (() => {
-    const node = document.createElement("p");
-    node.className = "attestation-contextual-prompt";
-    node.id = "contextualJustificationPrompt";
-    panel?.before(node);
-    return node;
-  })();
-  if (prompt && panel && prompt.parentElement !== panel.parentElement) panel.parentElement.insertBefore(prompt, panel);
-  if (prompt) prompt.textContent = journeyContextualJustificationPrompt();
+  $("contextualJustificationPrompt")?.remove();
 }
 
 /* ------------------------------------------------------------------
@@ -3398,6 +3393,8 @@ const journeyAttestationDraft = {
   composerInterpretation: "",
   composerSourceDateInfo: null,
   composerSourcePlaceInfo: null,
+  composerAttestedPlace: "",
+  composerAttestedPlaceInfo: null,
   composerReferenceDateInfo: null,
   editingAssociationKey: "",
   editingAssociationSnapshot: null,
@@ -3570,6 +3567,7 @@ function openAssertionRevisionInCollection({ button, head, headData, data, stage
     freeLabel: data.infoLabel || "",
     literalValue: data.literalValue || "",
     normalizedValue: data.normalizedValue || "",
+    normalizedValueEditable: true,
     translation: data.translation || "",
     interpretation: data.interpretation || "",
     comments: data.comments || "",
@@ -4761,6 +4759,8 @@ function resetJourneyAttestationDraft(source = {}) {
   draft.composerInterpretation = typeof source.composerInterpretation === "string" ? source.composerInterpretation : "";
   draft.composerSourceDateInfo = source.composerSourceDateInfo && typeof source.composerSourceDateInfo === "object" ? { ...source.composerSourceDateInfo } : null;
   draft.composerSourcePlaceInfo = source.composerSourcePlaceInfo && typeof source.composerSourcePlaceInfo === "object" ? { ...source.composerSourcePlaceInfo } : null;
+  draft.composerAttestedPlace = typeof source.composerAttestedPlace === "string" ? source.composerAttestedPlace : "";
+  draft.composerAttestedPlaceInfo = source.composerAttestedPlaceInfo && typeof source.composerAttestedPlaceInfo === "object" ? { ...source.composerAttestedPlaceInfo } : null;
   draft.composerReferenceDateInfo = source.composerReferenceDateInfo && typeof source.composerReferenceDateInfo === "object" ? { ...source.composerReferenceDateInfo } : null;
   draft.editingAssociationKey = source.editingAssociationKey || "";
   draft.editingAssociationSnapshot = source.editingAssociationSnapshot && typeof source.editingAssociationSnapshot === "object" ? { ...source.editingAssociationSnapshot } : null;
@@ -5077,6 +5077,8 @@ function documentaryFactLabel(factType = "") {
 function documentaryValueParts(sourceValue, referenceDateInfo = null) {
   let value = "";
   let dateInfo = null;
+  let attestedPlace = "";
+  let attestedPlaceInfo = null;
   let valueType = null;
   if (typeof sourceValue === "string" || typeof sourceValue === "number") value = String(sourceValue).trim();
   else if (sourceValue && typeof sourceValue === "object" && !Array.isArray(sourceValue)) {
@@ -5090,19 +5092,23 @@ function documentaryValueParts(sourceValue, referenceDateInfo = null) {
         value = sourceValue.placeInfo && text ? formatCompactPlace(text, sourceValue.placeInfo) : text;
       }
       dateInfo = sourceValue.dateInfo && typeof sourceValue.dateInfo === "object" ? sourceValue.dateInfo : null;
+      attestedPlace = String(sourceValue.attestedPlace || "").trim();
+      attestedPlaceInfo = sourceValue.attestedPlaceInfo && typeof sourceValue.attestedPlaceInfo === "object"
+        ? sourceValue.attestedPlaceInfo : null;
     }
   }
   let temporal = "";
   let referenceDate = "";
   if (dateInfo) {
     const formatted = formatLifeDate(dateInfo);
-    if (formatted && formatted !== "—") temporal = formatted;
+    if (formatted && formatted !== "—" && formatted !== value) temporal = formatted;
   }
   if (referenceDateInfo && typeof referenceDateInfo === "object") {
     const formatted = formatLifeDate(referenceDateInfo);
     if (formatted && formatted !== "—") referenceDate = formatted;
   }
-  return { value, temporal, referenceDate, valueType };
+  if (attestedPlace && attestedPlaceInfo) attestedPlace = formatCompactPlace(attestedPlace, attestedPlaceInfo);
+  return { value, temporal, referenceDate, attestedPlace, valueType };
 }
 
 function documentaryTemporalConnector(value, temporal, valueType) {
@@ -5126,28 +5132,32 @@ function documentaryValueSummary(sourceValue, referenceDateInfo = null) {
   const connector = documentaryTemporalConnector(parts.value, parts.temporal, parts.valueType);
   const temporal = temporalText ? `${connector}${temporalText}` : "";
   const reference = parts.referenceDate ? ` — Date de référence : ${parts.referenceDate}` : "";
-  return `${parts.value || ""}${temporal}${reference}`;
+  const place = parts.attestedPlace ? ` · ${parts.attestedPlace}` : "";
+  return `${parts.value || ""}${temporal}${place}${reference}`.trim();
 }
 
 function documentaryValueMarkup(factLabel, sourceValue, referenceDateInfo = null) {
   const parts = documentaryValueParts(sourceValue, referenceDateInfo);
-  if (!parts.value) return esc(factLabel);
+  if (!parts.value && !parts.temporal && !parts.attestedPlace && !parts.referenceDate) return esc(factLabel);
   const temporalText = documentaryTemporalText(parts.temporal);
   const connector = documentaryTemporalConnector(parts.value, parts.temporal, parts.valueType);
   const temporal = temporalText ? `${connector}${esc(temporalText)}` : "";
+  const place = parts.attestedPlace ? ` · ${esc(parts.attestedPlace)}` : "";
   const reference = parts.referenceDate ? ` — Date de référence : ${esc(parts.referenceDate)}` : "";
   /* Espace insécable avant les deux-points : la ponctuation reste attachée à
      la catégorie même sur une carte étroite, jamais seule sur une ligne. */
-  return `<span class="documentary-fact-label">${esc(factLabel)}</span>&nbsp;: <strong class="documentary-fact-value">${esc(parts.value)}${temporal}${reference}</strong>`;
+  return `<span class="documentary-fact-label">${esc(factLabel)}</span>&nbsp;: <strong class="documentary-fact-value">${esc(parts.value)}${temporal}${place}${reference}</strong>`;
 }
 
-function journeyAssociationListMarkup() {
-  const list = journeyAttestationDraft.associations;
+function journeyAssociationListMarkup(list = journeyAttestationDraft.associations.filter(item => !item.existing)) {
   if (!list.length) return "";
   const rows = list.map(item => {
     const documentItem = documents.find(value => value.id === item.documentId);
     const docLabel = documentItem ? documentDisplayLabel(documentItem) : "Document retiré de l’arbre";
-    const factLabel = documentaryFactLabel(item.factType);
+    const genericFactLabel = documentaryFactLabel(item.factType);
+    const normalizedLabel = value => String(value || "").replace(/\s*\/\s*/g, " / ").replace(/\s+/g, " ").trim();
+    const factLabel = item.factLabel && normalizedLabel(item.factLabel) !== normalizedLabel(genericFactLabel)
+      ? item.factLabel : genericFactLabel;
     const valueParts = documentaryValueParts(item.sourceValue, item.referenceDateInfo);
     const actionLabel = valueParts.value || factLabel;
     const valueSummary = documentaryValueSummary(item.sourceValue, item.referenceDateInfo);
@@ -5165,6 +5175,37 @@ function journeyAssociationListMarkup() {
      </article>`;
   }).join("");
   return `<div class="collected-items-list" aria-label="Justificatifs préparés">${rows}</div>`;
+}
+
+function journeyCurrentFactId() {
+  const value = journeyAttestationDraft.composerFactId;
+  const relationKind = journeyRelationFactKind(value);
+  const targetId = value.includes("|") ? value.slice(value.indexOf("|") + 1) : "";
+  const target = targetId
+    ? journeyComposerTargets().find(item => item.id === targetId)
+    : journeyComposerTargets().find(item => item.id === value);
+  if (target) return proofFactIdForTarget(target);
+  if (relationKind) {
+    const secondId = journeyAttestationDraft.composerSecondId;
+    const subject = journeyParseSubjectKey(journeyAttestationDraft.composerSubject);
+    const resolved = journeyResolveRelationTarget(relationKind, subject, secondId);
+    return resolved ? proofFactIdForTarget(resolved) : "";
+  }
+  return "";
+}
+
+function journeyExistingProofGroupsMarkup() {
+  const factId = journeyCurrentFactId();
+  const existing = journeyAttestationDraft.associations.filter(item => item.existing);
+  const selectedIds = new Set(journeyAttestationDraft.documentIds);
+  const selected = existing.filter(item => selectedIds.has(item.documentId));
+  const others = factId
+    ? existing.filter(item => item.factId === factId && !selectedIds.has(item.documentId))
+    : [];
+  const group = (title, items, key) => items.length
+    ? `<section class="journey-existing-proof-group" aria-labelledby="${key}-title"><h5 id="${key}-title">${title}</h5>${journeyAssociationListMarkup(items)}</section>`
+    : "";
+  return `${group("Justificatifs des documents sélectionnés", selected, "selectedProofs")}${group("Autres justificatifs du fait", others, "otherProofs")}`;
 }
 
 function journeySubjectResultsMarkup(item) {
@@ -5206,16 +5247,13 @@ function journeyAssociationFactOptionsMarkup() {
   const subject = journeyParseSubjectKey(draft.composerSubject);
   const subjectPerson = subject?.kind === "person" ? person(subject.id) : null;
   const groups = new Map();
-  const relationKinds = new Set();
   for (const target of targets) {
     const category = justificationTargetCategory(target.targetType);
     if (!groups.has(category)) groups.set(category, []);
     if (JOURNEY_RELATION_FACT_KINDS.includes(target.targetType)) {
-      if (relationKinds.has(target.targetType)) continue;
-      relationKinds.add(target.targetType);
       groups.get(category).push({
-        value: `relation:${target.targetType}`,
-        label: journeyRelationKindLabel(target.targetType, subjectPerson)
+        value: `relation:${target.targetType}|${target.id}`,
+        label: target.label || journeyRelationKindLabel(target.targetType, subjectPerson)
       });
       continue;
     }
@@ -5290,8 +5328,24 @@ function journeyInfoPanelMarkup(item) {
   const isRelation = journeyIsRelationFact(factValue);
   const selectedTarget = journeyComposerTargets().find(target => target.id === factValue) || null;
   const needsReferenceDate = journeyVitalStatusTarget(selectedTarget);
-  const sourceDate = selectedTarget?.valueType === "date" || ["person.profession.label", "person.residence.place", "person.profession.place"].includes(selectedTarget?.targetType);
+  const sourceDate = Boolean(isRelation || selectedTarget && !needsReferenceDate);
   const phrase = journeyRelationPhrase();
+  const sourceValueField = !selectedTarget ? ""
+    : selectedTarget.valueType === "date" ? ""
+    : selectedTarget.valueType === "place"
+      ? `<label class="attestation-field-label" for="journeySourceValue">Lieu attesté</label><input class="field" id="journeySourceValue" data-journey-source-place value="${esc(draft.composerSourceText)}" autocomplete="off" placeholder="Ville, localité ou lieu historique">`
+      : `<label class="attestation-field-label" for="journeySourceValue">${esc(journeySourceValueLabel(selectedTarget))}</label><input class="field" id="journeySourceValue" data-journey-source-value value="${esc(draft.composerSourceText)}" autocomplete="off" placeholder="Valeur relevée dans le document">`;
+  const attestedDateField = sourceDate
+    ? `<div class="attestation-source-date" data-journey-attested-date>
+        ${journeyDateFormMarkup(draft.composerSourceDateInfo, { nativeDateVisual: true, attested: true })}
+      </div>`
+    : "";
+  const attestedPlaceField = isRelation || selectedTarget && selectedTarget.valueType !== "place"
+    ? `<div class="attestation-source-date" data-journey-attested-place-field>
+        <label class="attestation-field-label" for="journeyAttestedPlace">Lieu attesté</label>
+        <input class="field" id="journeyAttestedPlace" data-journey-attested-place value="${esc(draft.composerAttestedPlace || "")}" autocomplete="off" placeholder="Ville, localité ou lieu historique">
+      </div>`
+    : "";
   return `<div class="attestation-panel" data-journey-attestation-panel="info" id="journeyInfoPanel">
       ${contextualMode ? "" : `<div class="collection-form-head">
         <h5 class="collection-form-title">Justifier une information existante</h5>
@@ -5300,8 +5354,7 @@ function journeyInfoPanelMarkup(item) {
       ${contextualMode ? "" : `<div class="attestation-field" data-attestation-field="subject">
         <div class="attestation-field-body collection-person-picker">
           <label class="attestation-field-label" for="journeyAssociationSubjectSearch">Qui est concerné ?</label>
-          <p class="attestation-section-desc">Recherchez une personne dans l'arbre.</p>
-          <input class="field" id="journeyAssociationSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="journeySubjectResults" aria-expanded="${draft.subjectSearchOpen}" data-journey-subject-search placeholder="Recherchez une personne dans l'arbre" value="${esc(draft.subjectSearchOpen ? draft.subjectQuery : draft.composerSubject ? journeySubjectLabel(draft.composerSubject) : "")}" autocomplete="off">
+           <input class="field" id="journeyAssociationSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="journeySubjectResults" aria-expanded="${draft.subjectSearchOpen}" data-journey-subject-search placeholder="Recherchez une personne dans l'arbre" value="${esc(draft.subjectSearchOpen ? draft.subjectQuery : draft.composerSubject ? journeySubjectLabel(draft.composerSubject) : "")}" autocomplete="off">
           <div class="attestation-association-list attestation-search-results" id="journeySubjectResults" role="listbox">${journeySubjectResultsMarkup(item)}</div>
         </div>
       </div>`}
@@ -5325,7 +5378,11 @@ function journeyInfoPanelMarkup(item) {
         <div class="attestation-association-list attestation-search-results" id="journeySecondResults" role="listbox">${journeySecondPersonResultsMarkup(item)}</div>
         <p class="attestation-relation-phrase" id="journeyRelationPhrase"${phrase ? "" : " hidden"}>${esc(phrase)}</p>
       </div>
-      ${selectedTarget && !isRelation && !needsReferenceDate ? `<div class="attestation-source-value-fields"><label class="attestation-field-label"${["date", "reference-date"].includes(selectedTarget.valueType) ? "" : " for=\"journeySourceValue\""}>${esc(journeySourceValueLabel(selectedTarget))}</label>${selectedTarget.valueType === "date" ? journeyDateFormMarkup(draft.composerSourceDateInfo, { nativeDateVisual: true }) : selectedTarget.valueType === "place" ? `<input class="field" id="journeySourceValue" data-journey-source-place value="${esc(draft.composerSourceText)}" autocomplete="off" placeholder="Ville, localité ou lieu historique">` : `<input class="field" id="journeySourceValue" data-journey-source-value value="${esc(draft.composerSourceText)}" autocomplete="off" placeholder="Valeur relevée dans le document">`}${sourceDate && selectedTarget.valueType !== "date" ? `<div class="attestation-source-date"><label class="attestation-field-label">Date ou période (facultative)</label>${journeyDateFormMarkup(draft.composerSourceDateInfo, { nativeDateVisual: true })}</div>` : ""}</div>` : ""}
+      ${selectedTarget || isRelation ? `<div class="attestation-source-value-fields">
+        ${sourceValueField}
+        ${attestedDateField}
+        ${attestedPlaceField}
+      </div>` : ""}
       ${needsReferenceDate ? `<div class="attestation-context-field attestation-reference-date" data-journey-reference-date>
         <label class="attestation-field-label">Date de référence</label>
         ${journeyDateFormMarkup(draft.composerReferenceDateInfo, { nativeDateVisual: true })}
@@ -5379,7 +5436,12 @@ function journeyIsRelationFact(value) {
 }
 
 function journeyRelationFactKind(value) {
-  return journeyIsRelationFact(value) ? value.slice("relation:".length) : "";
+  return journeyIsRelationFact(value) ? value.slice("relation:".length).split("|")[0] : "";
+}
+
+function journeyRelationTargetId(value) {
+  if (!journeyIsRelationFact(value) || !value.includes("|")) return "";
+  return value.slice(value.indexOf("|") + 1);
 }
 
 function journeyRelationKindLabel(kind, subjectPerson) {
@@ -5544,6 +5606,8 @@ function renderJourneyLibraryResults() {
 function renderJourneyAssociationList() {
   const host = $("journeyAssociationList");
   if (host) host.innerHTML = journeyAssociationListMarkup();
+  const existingHost = $("journeyExistingProofGroups");
+  if (existingHost) existingHost.innerHTML = journeyExistingProofGroupsMarkup();
   refreshPreparedCollectionEmptyState();
 }
 
@@ -5553,13 +5617,13 @@ function renderJourneyAssociationPanels(item = journeyProofCurrentItem()) {
   if (journeyEditor?.contextualMode) {
     const input = $("journeyAssociationDocument");
     if (input) input.value = journeyAttestationDraft.composerDocumentId;
-    const prompt = $("contextualJustificationPrompt");
-    if (prompt) prompt.textContent = journeyContextualJustificationPrompt();
   }
   synchronizeJourneyNativeDateVisuals(host || document);
   revealActiveJourneyDateOptions(host || document);
   journeySourcePlaceControl?.destroy();
   journeySourcePlaceControl = null;
+  journeyAttestedPlaceControl?.destroy();
+  journeyAttestedPlaceControl = null;
   const placeInput = $("journeyInfoPanel")?.querySelector("[data-journey-source-place]");
   if (placeInput) {
     journeySourcePlaceControl = createLocationAutocomplete({
@@ -5568,6 +5632,15 @@ function renderJourneyAssociationPanels(item = journeyProofCurrentItem()) {
       endpoint: geoNamesEndpointFromDocument()
     });
     journeySourcePlaceControl.setValue(journeyAttestationDraft.composerSourceText, journeyAttestationDraft.composerSourcePlaceInfo);
+  }
+  const attestedPlaceInput = $("journeyInfoPanel")?.querySelector("[data-journey-attested-place]");
+  if (attestedPlaceInput) {
+    journeyAttestedPlaceControl = createLocationAutocomplete({
+      input: attestedPlaceInput,
+      username: geoNamesUsernameFromDocument(),
+      endpoint: geoNamesEndpointFromDocument()
+    });
+    journeyAttestedPlaceControl.setValue(journeyAttestationDraft.composerAttestedPlace, journeyAttestationDraft.composerAttestedPlaceInfo);
   }
   renderJourneyPanelActions();
   renderJourneyAssociationList();
@@ -5629,6 +5702,19 @@ function renderJourneySubjectResults(item = journeyProofCurrentItem()) {
   const host = $("journeySubjectResults");
   if (host) host.innerHTML = journeySubjectResultsMarkup(item);
   $("journeyAssociationSubjectSearch")?.setAttribute("aria-expanded", String(journeyAttestationDraft.subjectSearchOpen));
+  if (host && journeyAttestationDraft.subjectSearchOpen && host.childElementCount) {
+    const body = host.closest(".person-attestation-modal-body");
+    const footer = $("personAttestationDialog")?.querySelector(".modal-actions");
+    if (body && footer) {
+      const listBottom = host.getBoundingClientRect().bottom;
+      const visibleBottom = Math.min(body.getBoundingClientRect().bottom, footer.getBoundingClientRect().top, window.innerHeight);
+      const overflow = listBottom - visibleBottom;
+      const maxScroll = body.scrollHeight - body.clientHeight;
+      if (overflow > 0 && body.scrollTop < maxScroll) {
+        body.scrollTop = Math.min(maxScroll, body.scrollTop + Math.ceil(overflow) + 4);
+      }
+    }
+  }
 }
 
 function renderJourneySecondResults(item = journeyProofCurrentItem()) {
@@ -5679,26 +5765,27 @@ function renderJourneyRelationBlockVisibility() {
     sont affichées telles quelles, jamais recréées ni dupliquées. */
 function journeyExistingAssociations(documentIds) {
   const wanted = new Set(documentIds);
-  const seen = new Set();
   const found = [];
   for (const record of genealogyRecords.genealogyProofs) {
     const data = genealogyRecordData(record);
     if (!data || typeof data !== "object" || typeof data.documentId !== "string") continue;
     if (data.technicalStatus === "historical") continue;
-    if (!wanted.has(data.documentId) || typeof data.factId !== "string" || !data.factId) continue;
-    const key = `${data.factId}|${data.documentId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if ((!wanted.has(data.documentId) && data.factId !== journeyCurrentFactId())
+      || typeof data.factId !== "string" || !data.factId) continue;
+    const associationId = record.id || data.id || "";
+    const key = `${data.factId}|${data.documentId}|proof:${associationId}`;
     const familyId = typeof data.familyId === "string" && data.familyId ? data.familyId : null;
     const persons = Array.isArray(data.personIds) ? data.personIds.filter(id => typeof id === "string" && id) : [];
     const subjectId = familyId || persons[0] || "";
     if (!subjectId) continue;
+    const targetLabel = journeyComposerTargets().find(target => proofFactIdForTarget(target) === data.factId)?.label;
     found.push({
       key,
       documentId: data.documentId,
       factId: data.factId,
+      associationId,
       factType: typeof data.factType === "string" && data.factType ? data.factType : data.factId,
-      factLabel: proofFactLabel(data.factType) || data.factType || data.factId,
+      factLabel: targetLabel || proofFactLabel(data.factType) || data.factType || data.factId,
       subjectKind: familyId ? "family" : "person",
       subjectId,
       personIds: persons,
@@ -5715,6 +5802,14 @@ function journeyExistingAssociations(documentIds) {
     });
   }
   return found;
+}
+
+function journeyLoadExistingProofsForCurrentFact() {
+  const factId = journeyCurrentFactId();
+  if (!factId) return;
+  const known = new Set(journeyAttestationDraft.associations.filter(item => item.existing).map(item => item.proofId));
+  const loaded = journeyExistingAssociations([]).filter(item => item.factId === factId && !known.has(item.proofId));
+  journeyAttestationDraft.associations.push(...loaded);
 }
 
 function journeyLoadDraftForAttestation(attestation) {
@@ -5846,9 +5941,11 @@ function removeJourneyDocumentFromSelection(documentId) {
   }
   const related = draft.associations.filter(item => item.documentId === documentId);
   draft.documentIds.splice(index, 1);
-  stageJourneyAssociationRemoval(related);
+  /* Retirer un document de la sélection courante ne détache pas ses preuves
+     déjà persistées; elles restent accessibles dans « Autres justificatifs ». */
+  draft.associations = draft.associations.filter(item => item.existing || item.documentId !== documentId);
   syncJourneyComposerAfterDocumentChange();
-  if (related.length) toast(`${related.length} association${related.length > 1 ? "s" : ""} retirée${related.length > 1 ? "s" : ""} du brouillon.`, "info");
+  if (related.some(item => !item.existing)) toast("Les justificatifs préparés pour ce document ont été retirés du brouillon.", "info");
 }
 
 function editJourneyAssociation(key) {
@@ -5890,6 +5987,10 @@ function editJourneyAssociation(key) {
   draft.composerSourceDateInfo = sourceValue && typeof sourceValue === "object" && !LIFE_DATE_TYPES.includes(sourceValue.type)
     ? sourceValue.dateInfo || null
     : sourceValue && typeof sourceValue === "object" && LIFE_DATE_TYPES.includes(sourceValue.type) ? sourceValue : null;
+  draft.composerAttestedPlace = sourceValue && typeof sourceValue === "object"
+    ? String(sourceValue.attestedPlace ?? "") : "";
+  draft.composerAttestedPlaceInfo = sourceValue && typeof sourceValue === "object"
+    ? sourceValue.attestedPlaceInfo || null : null;
   const selectedTarget = journeyComposerTargets().find(value => value.id === draft.composerFactId);
   if (selectedTarget?.valueType === "date" && !draft.composerSourceDateInfo) {
     const legacyText = typeof sourceValue === "string" ? sourceValue.trim()
@@ -5983,17 +6084,17 @@ function addJourneyAssociation() {
   let sourceValue = null;
   let sourceDateInfo = null;
   let sourcePlaceInfo = null;
-  if (!relationKind && !journeyVitalStatusTarget(target)) {
+  let attestedPlaceValue = null;
+  let attestedPlaceInfo = null;
+  if (target) {
     const placeValue = target.valueType === "place" ? journeySourcePlaceControl?.getValue() : null;
     const sourceText = String(placeValue?.text ?? $("journeySourceValue")?.value ?? draft.composerSourceText).trim();
     sourcePlaceInfo = placeValue?.placeInfo || draft.composerSourcePlaceInfo || null;
+    const attestedPlace = target.valueType === "place" ? null : journeyAttestedPlaceControl?.getValue();
+    attestedPlaceValue = String(attestedPlace?.text ?? draft.composerAttestedPlace ?? "").trim() || null;
+    attestedPlaceInfo = attestedPlace?.placeInfo || draft.composerAttestedPlaceInfo || null;
     const preserveUnknownLegacyValue = Boolean(draft.editingAssociationSnapshot?.existing && draft.editingAssociationSnapshot.sourceValue == null);
-    const dateApplies = target.valueType === "date" || ["person.profession.label", "person.residence.place", "person.profession.place"].includes(target.targetType);
-    if (target.valueType !== "date" && !sourceText && !preserveUnknownLegacyValue) {
-      showJourneyError("association", `Indiquez la valeur documentaire : ${journeySourceValueLabel(target).toLowerCase()}.`);
-      journeyFocusError("association");
-      return false;
-    }
+    const dateApplies = true;
     if (dateApplies) {
       const built = buildLifeDate(readJourneyDateRaw($("journeyInfoPanel") || document));
       if (!built.ok) {
@@ -6002,16 +6103,22 @@ function addJourneyAssociation() {
         return false;
       }
       sourceDateInfo = built.date || null;
-      if (target.valueType === "date" && !sourceDateInfo && !preserveUnknownLegacyValue) {
-        showJourneyError("association", "Indiquez la date attestée dans le document.");
-        journeyFocusError("association");
-        return false;
-      }
     }
-    sourceValue = preserveUnknownLegacyValue && !sourceText && !sourceDateInfo ? null
-      : target.valueType === "date" ? sourceDateInfo
-      : dateApplies || sourcePlaceInfo ? { value: sourceText, ...(sourcePlaceInfo ? { placeInfo: sourcePlaceInfo } : {}), ...(dateApplies ? { dateInfo: sourceDateInfo } : {}) }
-        : sourceText;
+    const dateText = target.valueType === "date" && sourceDateInfo
+      ? formatLifeDate(sourceDateInfo) : "";
+    const value = target.valueType === "date" ? dateText : sourceText;
+    if (!relationKind && !value && !sourceDateInfo && !attestedPlaceValue && !preserveUnknownLegacyValue) {
+      showJourneyError("association", "Indiquez au moins une valeur, une date ou un lieu attesté.");
+      journeyFocusError("association");
+      return false;
+    }
+    sourceValue = !value && !sourceDateInfo && !attestedPlaceValue ? null : {
+      ...(value ? { value } : {}),
+      ...(sourceDateInfo ? { dateInfo: sourceDateInfo } : {}),
+      ...(sourcePlaceInfo ? { placeInfo: sourcePlaceInfo } : {}),
+      ...(attestedPlaceValue ? { attestedPlace: attestedPlaceValue } : {}),
+      ...(attestedPlaceInfo ? { attestedPlaceInfo } : {})
+    };
   }
   /* 6. Qualification : appartient à l'association, jamais aux autres. */
   if (!PROOF_RELATION_LABELS[draft.composerRelation]) {
@@ -6021,7 +6128,12 @@ function addJourneyAssociation() {
   }
   let association;
   try {
+    const existingAssociation = draft.editingAssociationSnapshot;
+    const associationId = existingAssociation?.existing
+      ? existingAssociation.associationId || existingAssociation.proofId
+      : (existingAssociation?.associationId || createGenealogyId(refs.genealogyProofs));
     association = createJustificationAssociation({
+      associationId,
       documentId: draft.composerDocumentId,
       subjectKind: subject.kind,
       subjectId: subject.id,
@@ -6042,7 +6154,7 @@ function addJourneyAssociation() {
     return false;
   }
   /* 7. Doublon */
-  const key = justificationAssociationKey(association);
+    const key = justificationAssociationKey(association);
   const editingKey = draft.editingAssociationKey;
   if (draft.associations.some(item => item.key === key && item.key !== editingKey)) {
     showJourneyError("association", "Cette information existe déjà pour ce document.");
@@ -6098,6 +6210,8 @@ function addJourneyAssociation() {
   draft.composerInterpretation = "";
   draft.composerSourceDateInfo = null;
   draft.composerSourcePlaceInfo = null;
+  draft.composerAttestedPlace = "";
+  draft.composerAttestedPlaceInfo = null;
   draft.composerReferenceDateInfo = null;
   draft.editingAssociationKey = "";
   draft.editingAssociationSnapshot = null;
@@ -6148,9 +6262,11 @@ function consultJourneyAttestationDocument(documentId) {
     composerRelation: journeyAttestationDraft.composerRelation,
     composerSourceText: journeyAttestationDraft.composerSourceText,
     composerInterpretation: journeyAttestationDraft.composerInterpretation,
-    composerSourceDateInfo: journeyAttestationDraft.composerSourceDateInfo,
-    composerSourcePlaceInfo: journeyAttestationDraft.composerSourcePlaceInfo,
-    composerReferenceDateInfo: journeyAttestationDraft.composerReferenceDateInfo,
+      composerSourceDateInfo: journeyAttestationDraft.composerSourceDateInfo,
+      composerSourcePlaceInfo: journeyAttestationDraft.composerSourcePlaceInfo,
+      composerAttestedPlace: journeyAttestationDraft.composerAttestedPlace,
+      composerAttestedPlaceInfo: journeyAttestationDraft.composerAttestedPlaceInfo,
+      composerReferenceDateInfo: journeyAttestationDraft.composerReferenceDateInfo,
     editingAssociationKey: journeyAttestationDraft.editingAssociationKey,
     editingAssociationSnapshot: journeyAttestationDraft.editingAssociationSnapshot
   };
@@ -6213,8 +6329,16 @@ function restorePersonPageScroll(snapshot) {
 function journeyAttestationDialogContext() {
   const editor = journeyEditor;
   if (!editor) return "";
-  const labels = { birth: "Naissance", death: "Décès", marriage: "Union", residence: "Résidence", profession: "Profession", event: "Événement de vie" };
+  const labels = { birth: "Naissance", death: "Décès", marriage: "Mariage", residence: "Résidence", profession: "Profession", event: "Événement de vie" };
   const category = labels[editor.entryKind] || "Parcours de vie";
+  const contextDate = (info, legacy) => {
+    const date = normalizeGenealogyDate(info || legacy);
+    if (date.type === "exact") {
+      const match = String(date.value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (match) return `${match[3]}/${match[2]}/${match[1]}`;
+    }
+    return formatGenealogyDate(info, legacy) === "—" ? "" : formatGenealogyDate(info, legacy);
+  };
   let context = "";
   if (editor.pendingRelation) context = "Union familiale à création de relation";
   else if (editor.pendingEntry) {
@@ -6228,25 +6352,42 @@ function journeyAttestationDialogContext() {
       const dateInfo = editor.entryKind === "birth" ? item?.birthDateInfo : item?.deathDateInfo;
       const legacyDate = editor.entryKind === "birth" ? item?.birthDate : item?.deathDate;
       const place = editor.entryKind === "birth" ? item?.place : item?.deathPlace;
-      const date = formatGenealogyDate(dateInfo, legacyDate);
-      context = [category, date !== "—" ? date : "", place || ""].filter(Boolean).join(" · ");
-    } else {
-      const family = families.find(value => value.id === editor.entryId)
-        || families.find(value => (value.partnerIds || []).includes(item?.id));
-      const date = family ? formatGenealogyDate(family.unionDateInfo, family.marriageDate) : "—";
-      context = [category, date !== "—" ? date : "", family?.unionPlace || family?.marriagePlace || ""].filter(Boolean).join(" · ");
+       const date = contextDate(dateInfo, legacyDate);
+       context = [category, date, place || ""].filter(Boolean).join(" · ");
+     } else {
+       const family = families.find(value => value.id === editor.entryId)
+         || families.find(value => (value.partnerIds || []).includes(item?.id));
+       const date = family ? contextDate(family.unionDateInfo, family.marriageDate || family.unionDate) : "";
+       const spouses = (family?.partnerIds || []).filter(id => id !== item?.id).map(nameOf).filter(Boolean);
+       context = [spouses.length ? `${journeyPersonPrincipalName(item)} et ${spouses.join(" et ")}` : "", date, family?.unionPlace || family?.marriagePlace || ""].filter(Boolean).join(" · ");
     }
   }
   else {
     const item = activePersonPageItem;
     const entry = item && personLifeList(item, journeyFieldFor(editor.entryKind)).find(value => value.id === editor.entryId);
-    context = entry ? journeyEntrySummary(editor.entryKind, entry) : category;
+    if (!entry) context = category;
+    else {
+      const date = contextDate(entry.dateInfo, null);
+      const eventLabel = editor.entryKind === "event"
+        ? [lifeEventKindLabel(entry.kind) || "", String(entry.label || "").trim()]
+          .filter((value, index, list) => value && (index === 0 || value.toLocaleLowerCase("fr-FR") !== list[0].toLocaleLowerCase("fr-FR"))).join(" · ")
+        : "";
+      const place = editor.entryKind === "event" ? compactJourneyEventPlace(entry)
+        : editor.entryKind === "residence" ? [entry.place, entry.region, entry.country].filter(Boolean).join(", ")
+          : entry.place || "";
+      const specific = editor.entryKind === "profession" ? entry.label || ""
+        : editor.entryKind === "residence" ? ""
+          : eventLabel;
+      context = [category, specific, date, place].filter(value => typeof value === "string" && value.trim()).join(" · ");
+    }
   }
   /* Le sous-titre nomme toujours la personne concernée ; le contexte réel de
      l'attestation (événement, union, résumé) reste visible à côté. */
   const personItem = activePersonPageItem || person($("personId")?.value || "");
   const personName = personItem ? journeyPersonPrincipalName(personItem) : "";
-   return [personName, context].filter(Boolean).join(" · ");
+    return editor.entryKind === "marriage"
+      ? context
+      : [personName, context].filter(Boolean).join(" · ");
 }
 function journeyAttestationDialogFocusSelector() {
   const editor = journeyEditor;
@@ -6310,8 +6451,6 @@ function openJourneyAttestationDialog(returnFocus = null, scrollSnapshot = null)
       journeyPrefillComposerFactForEntry(journeyEditor.entryKind, journeyEditor.entryId);
      journeyEditor.contextualFactId = journeyAttestationDraft.composerFactId;
      renderJourneyAssociationPanels();
-      const prompt = $("personAttestationDialogBody")?.querySelector("#contextualJustificationPrompt");
-      if (prompt) prompt.textContent = journeyContextualJustificationPrompt();
    }
    renderJourneyDocumentSelection();
   refreshCollectionNavigation();
@@ -6496,6 +6635,8 @@ function closeJourneyAttestationDialog() {
   journeyAttestationDraftToken = "";
   journeySourcePlaceControl?.destroy();
   journeySourcePlaceControl = null;
+  journeyAttestedPlaceControl?.destroy();
+  journeyAttestedPlaceControl = null;
   const dialogSaveButton = document.querySelector("#personAttestationDialogActions [data-journey-attestation-save]");
   if (dialogSaveButton) dialogSaveButton.textContent = "Enregistrer";
   const dialog = $("personAttestationDialog");
@@ -6866,6 +7007,7 @@ function personPageCollectionDraftSignature(state) {
 
 function personPageEditHasPendingDocumentChanges() {
   if (!personPageEditSession) return false;
+  if (personPageEditSession.mentionDrafts?.size) return true;
   if (personPageEditSession.pendingDocuments?.size) return true;
   if (personPageEditSession.pendingAssociationIds.size) return true;
   if (journeyDraftAssociations.size !== personPageEditSession.associationBaseline.size) return true;
@@ -6900,6 +7042,7 @@ function discardPersonPageEditDocumentDrafts() {
     documents = documents.filter(item => item.id !== id);
   }
   personPageEditSession.pendingDocuments?.clear();
+  personPageEditSession.mentionDrafts?.clear();
   journeyClearPendingEntryAttestations();
   for (const kind of Object.keys(pendingRelationAttestations)) journeyClearPendingRelationAttestations(kind);
   for (const id of activeDocumentCollectionStates.keys()) {
@@ -6961,7 +7104,7 @@ function setPersonPageResearchCollectionButtonEditing(editing) {
         ariaLabel: button.getAttribute("aria-label")
       };
     }
-    label.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span><span class="person-document-add-label-compact">Ajouter</span>`;
+    label.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span><span class="person-document-add-label-compact">Ajouter une collecte</span>`;
     button.setAttribute("aria-label", "Ajouter une collecte documentaire");
     return;
   }
@@ -7054,7 +7197,14 @@ function finishPersonPageInlineEdit({ refresh = true, discardDrafts = true } = {
   personPageEditSession = null;
   closePersonPageMenus();
   close("personDialog");
-  if (refresh) refreshOpenPersonPage();
+  if (refresh) {
+    renderGenealogyWorkspace();
+    if (activeViewerDocumentId) {
+      const activeDocument = documents.find(item => item.id === activeViewerDocumentId);
+      if (activeDocument) renderUnifiedDocumentDetails(activeDocument);
+    }
+    refreshOpenPersonPage();
+  }
 }
 
 function requestPersonPageInlineExit() {
@@ -7091,6 +7241,7 @@ function enterPersonPageInlineEdit() {
     assertionDrafts: new Map(),
     pendingAssociationIds: new Set(),
     pendingDocuments: new Map(),
+    mentionDrafts: new Map(),
     documentWorkPending: false,
     persistedPartially: false,
     collectionBaseline: new Map([...activeDocumentCollectionStates].map(([id, state]) => [id, clonePersonSessionValue(state)])),
@@ -7120,14 +7271,14 @@ function enterPersonPageInlineEdit() {
     const documentsUnavailable = $("personDocumentsUnavailable");
     const documentsSection = $("personDocumentsSection");
     const evidenceSection = $("personGenealogyEvidenceSection");
-    const linkDocumentButton = $("linkDocumentBtn");
+  const linkDocumentButton = $("linkDocumentBtn");
     const proposeProofButton = $("genealogyProposeProofForPersonBtn");
     const proofEntryPointLabel = $("proofEntryPointLabel");
     const linkDocumentMarkup = linkDocumentButton.innerHTML;
     const linkDocumentAriaLabel = linkDocumentButton.getAttribute("aria-label");
     const proofEntryPointText = proofEntryPointLabel.textContent;
     const proofEntryPointAriaLabel = proposeProofButton.getAttribute("aria-label");
-    linkDocumentButton.innerHTML = `${icon("plus")}<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter un document</span>`;
+    linkDocumentButton.innerHTML = `${icon("plus")}<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter un document</span><span class="person-document-add-label-compact">Ajouter un document</span>`;
     linkDocumentButton.setAttribute("aria-label", "Ajouter un document");
     proofEntryPointLabel.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span><span class="person-document-add-label-compact">Ajouter</span>`;
     proposeProofButton.setAttribute("aria-label", "Ajouter une collecte documentaire");
@@ -7952,7 +8103,13 @@ $("personAttestationDialog").addEventListener("input", event => {
     journeyAttestationDraft.composerSourceText = place.text;
     journeyAttestationDraft.composerSourcePlaceInfo = place.placeInfo || null;
   }
-  if (sourceValueInput || sourcePlaceInput) refreshCollectionNavigation();
+  const attestedPlaceInput = event.target.closest("[data-journey-attested-place]");
+  if (attestedPlaceInput) {
+    const place = journeyAttestedPlaceControl?.getValue() || { text: attestedPlaceInput.value, placeInfo: null };
+    journeyAttestationDraft.composerAttestedPlace = place.text;
+    journeyAttestationDraft.composerAttestedPlaceInfo = place.placeInfo || null;
+  }
+  if (sourceValueInput || sourcePlaceInput || attestedPlaceInput) refreshCollectionNavigation();
 });
 $("personAttestationDialog").addEventListener("focusin", event => {
   const documentSearch = event.target.closest("[data-journey-document-search]");
@@ -8100,6 +8257,8 @@ $("personAttestationDialog").addEventListener("change", event => {
       draft.composerSourceText = "";
       draft.composerSourceDateInfo = null;
       draft.composerSourcePlaceInfo = null;
+      draft.composerAttestedPlace = "";
+      draft.composerAttestedPlaceInfo = null;
       draft.composerReferenceDateInfo = null;
     }
     draft.composerFactId = factSelect.value;
@@ -8113,6 +8272,13 @@ $("personAttestationDialog").addEventListener("change", event => {
     if (kind) {
       const subject = journeyParseSubjectKey(draft.composerSubject);
       const subjectId = subject?.kind === "person" ? subject.id : "";
+      const selectedRelation = journeyComposerTargets().find(target => target.id === journeyRelationTargetId(factSelect.value));
+      const selectedValue = selectedRelation?.value || {};
+      const selectedSecond = kind === "family.parentChild.parent" ? selectedValue.childId
+        : kind === "family.parentChild.child" ? selectedValue.parentId
+          : kind === "family.sibling" ? (selectedValue.personIds || []).find(id => id !== subjectId)
+            : (selectedValue.partnerIds || []).find(id => id !== subjectId);
+      if (selectedSecond) draft.composerSecondId = selectedSecond;
       const stale = !draft.composerSecondId || draft.composerSecondId === subjectId;
       if (stale) {
         const first = journeyComposerTargets().find(target => target.targetType === kind);
@@ -8135,13 +8301,22 @@ $("personAttestationDialog").addEventListener("change", event => {
     renderJourneyReferenceDateVisibility();
     renderJourneyRelationBlockVisibility();
     renderJourneySecondResults();
+    journeyLoadExistingProofsForCurrentFact();
     renderJourneyAssociationPanels();
+    renderJourneyAssociationList();
     return;
   }
   const relationSelect = event.target.closest("[data-journey-association-relation]");
   if (relationSelect) {
     journeyAttestationDraft.composerRelation = relationSelect.value;
     refreshCollectionNavigation();
+    return;
+  }
+  const attestedPlaceInput = event.target.closest("[data-journey-attested-place]");
+  if (attestedPlaceInput) {
+    const place = journeyAttestedPlaceControl?.getValue() || { text: attestedPlaceInput.value, placeInfo: null };
+    journeyAttestationDraft.composerAttestedPlace = place.text;
+    journeyAttestationDraft.composerAttestedPlaceInfo = place.placeInfo || null;
     return;
   }
   const documentSelect = event.target.closest("[data-journey-association-document]");
@@ -11399,8 +11574,20 @@ function renderGenealogyWorkspace() {
     ? ` · Données indisponibles : ${[...genealogyCollectionErrors].map(([name, error]) => `${name} (${error.description}${error.code !== "unknown" ? `, ${error.code}` : ""})`).join(", ")}`
     : "";
   const associationLoadStatus = kind === "unassociated" && !sourceDependencySnapshotComplete() ? " · Vérification des associations en cours ou indisponible" : "";
-  $("genealogyStatus").textContent = genealogyLoaded ? `${loadedStatus}${associationLoadStatus}${unavailableStatus}` : genealogyCollectionErrors.size ? `Chargement incomplet${unavailableStatus}` : "Chargement des recherches…";
-  panel.innerHTML = items.length ? items.map(item => {
+  const mentions = ["main", "legacy-documents"].includes(kind)
+    ? activeDocumentPersonMentions().filter(mention => {
+      const docItem = documents.find(candidate => candidate.id === mention.documentId);
+      const personItem = people.find(candidate => candidate.id === mention.personId);
+      const haystack = searchable([
+        documentDisplayLabel(docItem || { title: "Document indisponible" }),
+        personItem ? directoryPersonName(personItem) : "Personne indisponible",
+        mention.role, mention.context
+      ].join(" "));
+      return !queryText || haystack.includes(queryText);
+    })
+    : [];
+  $("genealogyStatus").textContent = genealogyLoaded ? `${loadedStatus}${mentions.length ? ` · ${mentions.length} personne${mentions.length === 1 ? "" : "s"} mentionnée${mentions.length === 1 ? "" : "s"}` : ""}${associationLoadStatus}${unavailableStatus}` : genealogyCollectionErrors.size ? `Chargement incomplet${unavailableStatus}` : "Chargement des recherches…";
+  const itemMarkup = items.length ? items.map(item => {
     const record = item.record;
     const data = item.data;
     const legacyDetails = item.kind === "legacy-source"
@@ -11470,7 +11657,16 @@ function renderGenealogyWorkspace() {
     const menu = tileContextMenuMarkup("archive-entry", record.id, title, controls);
     const openable = item.kind !== "legacy-source";
     return `<article class="content-card genealogy-entry${legacyDetails ? " genealogy-entry-legacy-document" : ""}"${openable ? ` data-primary-tile data-genealogy-tile-kind="${esc(item.kind)}" data-genealogy-tile-id="${esc(record.id)}" tabindex="0" role="group" aria-label="Consulter ${esc(title)}" aria-keyshortcuts="Enter Space"` : ""}><header class="genealogy-entry-heading">${kindBadge}<span class="genealogy-entry-status-actions">${status ? `<span class="genealogy-status-badge${statusTone ? ` genealogy-status-badge--${statusTone}` : ""}">${esc(status)}</span>` : ""}${menu}</span></header><h3 class="genealogy-entry-title" title="${esc(title)}">${esc(title)}</h3><p class="card-meta genealogy-entry-meta"${subtitle ? ` title="${esc(subtitle)}"` : ""}>${esc(subtitle || " ")}</p><div class="genealogy-entry-metadata">${review}${contradiction}${entryContent}</div></article>`;
-  }).join("") : emptyState({ iconName: "document", title: "Aucun élément trouvé", description: "Modifiez la recherche ou le filtre sélectionné." });
+  }).join("") : "";
+  const mentionMarkup = mentions.length
+    ? `<section class="research-document-mentions" aria-labelledby="researchDocumentMentionsTitle"><h3 id="researchDocumentMentionsTitle">Personnes mentionnées dans des documents</h3>${mentions.map(mention => {
+      const docItem = documents.find(candidate => candidate.id === mention.documentId);
+      const personItem = people.find(candidate => candidate.id === mention.personId);
+      const details = [personItem ? directoryPersonName(personItem) : "Personne indisponible", mention.role, mention.context].filter(Boolean).join(" · ");
+      return `<button class="content-card research-document-mention" type="button" data-view-document="${esc(mention.documentId)}"><strong>${esc(docItem ? documentDisplayLabel(docItem) : "Document indisponible")}</strong><span class="card-meta">${esc(details)}</span><span class="genealogy-status-badge">Mention · sans justificatif</span></button>`;
+    }).join("")}</section>`
+    : "";
+  panel.innerHTML = `${itemMarkup || (mentionMarkup ? "" : emptyState({ iconName: "document", title: "Aucun élément trouvé", description: "Modifiez la recherche ou le filtre sélectionné." }))}${mentionMarkup}`;
   applyResearchDisplayMode(panel);
   $("genealogyOfficialBtn").hidden = !isAdminUser();
   refreshOpenSourcePage();
@@ -17717,7 +17913,7 @@ function backupRecordMarker(record) {
 }
 
 async function readBackupCollectionsFromServer() {
-  const names = ["people", "families", "trees", "documents", "tasks", "sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"];
+  const names = ["people", "families", "trees", "documents", "tasks", "sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "documentPersonMentions", "documentPersonMentionKeys", "genealogyNotifications"];
   const result = {};
   for (const name of names) {
     let target = refs[name];
@@ -18410,6 +18606,17 @@ function renderUnifiedDocumentDetails(item) {
     : relatedPeople.length
       ? `<ul class="document-unified-people">${relatedPeople.map(personItem => `<li><button class="person-chip person-chip-consult" type="button" data-unified-person="${esc(personItem.id)}">${icon("user")}<span>${esc(directoryPersonName(personItem))}</span></button></li>`).join("")}${relatedPeople.length < personIds.length ? `<li><span class="document-unified-notice">Certaines fiches associées sont indisponibles.</span></li>` : ""}</ul>`
       : `<p class="document-unified-notice">Aucune personne n’est associée directement à cette fiche documentaire.</p>`;
+  const mentionedPeople = activeDocumentPersonMentions().filter(mention => mention.documentId === item.id);
+  const mentionsMarkup = !loadedPeople
+    ? ""
+    : mentionedPeople.length
+      ? `<ul class="document-unified-people">${mentionedPeople.map(mention => {
+        const mentionedPerson = people.find(personItem => personItem.id === mention.personId);
+        const label = mentionedPerson ? directoryPersonName(mentionedPerson) : "Personne référencée indisponible";
+        const detail = [mention.role, mention.context].filter(Boolean).join(" · ");
+        return `<li><button class="person-chip person-chip-consult" type="button" data-unified-person="${esc(mention.personId)}">${icon("user")}<span>${esc(label)}</span></button>${detail ? `<span class="document-unified-person-meta">${esc(detail)}</span>` : ""}<span class="document-unified-notice">Mentionnée — sans lien de justificatif</span></li>`;
+      }).join("")}</ul>`
+      : `<p class="document-unified-notice">Aucune autre personne n’est mentionnée dans ce document.</p>`;
   const { sourceState, linkedSources } = documentSourcePresentation(item);
   const transcriptionCard = documentTranscriptionCardMarkup(item, linkedSources, sourceState);
   const sourceMarkup = sourceState === "loading"
@@ -18540,7 +18747,7 @@ function renderUnifiedDocumentDetails(item) {
   const proofSection = proofMarkup
     ? `<div class="document-unified-subblock"><h5>Justificatifs</h5>${proofMarkup}</div>`
     : "";
-  $("viewerDocumentDetailsContent").innerHTML = `${transcriptionCard}${loadingNotice}<section class="document-unified-section"><h4>Personnes concernées</h4>${peopleMarkup}</section><section class="document-unified-section">${collectActions}${assertionBlock}${proofSection}</section><section class="document-unified-section">${sourceHead}${sourceMarkup}</section>${historicalGrid ? `<section class="document-unified-section document-historical-details"><h4>Informations historiques</h4>${historicalGrid}</section>` : ""}${mobileFileDetails}`;
+  $("viewerDocumentDetailsContent").innerHTML = `${transcriptionCard}${loadingNotice}<section class="document-unified-section"><h4>Personnes concernées</h4>${peopleMarkup}</section><section class="document-unified-section"><h4>Autres personnes mentionnées</h4>${mentionsMarkup}</section><section class="document-unified-section">${collectActions}${assertionBlock}${proofSection}</section><section class="document-unified-section">${sourceHead}${sourceMarkup}</section>${historicalGrid ? `<section class="document-unified-section document-historical-details"><h4>Informations historiques</h4>${historicalGrid}</section>` : ""}${mobileFileDetails}`;
   $("viewerFileMetadata").innerHTML = desktopMetadata;
   $("viewerFileMetadata").title = fileMetadata;
   $("viewerFileMetadata").setAttribute("aria-label", fileMetadata);
@@ -19210,7 +19417,7 @@ async function saveDocument(event) {
 async function removeDocument(id = $("documentId").value) {
   const item = documents.find(documentItem => documentItem.id === id);
   if (!item) return toast("Ce document n’est plus disponible.", "error");
-  const requiredCollections = ["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"];
+  const requiredCollections = ["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyProposals", "genealogyEvents", "documentPersonMentions", "documentPersonMentionKeys", "genealogyNotifications"];
   const snapshotComplete = loadedPeople && loadedFamilies && loadedDocuments && loadedTasks
     && requiredCollections.every(name => genealogyCollectionsLoaded.has(name) && !genealogyCollectionErrors.has(name));
   const blockers = documentDeletionBlockers({
@@ -19476,7 +19683,125 @@ function createAppPersonPicker(kind) {
 }
 
 const documentPeoplePicker = createAppPersonPicker("document");
+const documentMentionPicker = createPersonMultiSelect({
+  kind: "document-mention",
+  root: $("documentMentionPicker"),
+  input: $("documentMentionSearch"),
+  chips: $("documentMentionHiddenChips"),
+  results: $("documentMentionResults"),
+  dialog: $("documentMentionDialog"),
+  minQueryLength: PERSON_PICKER_MIN_QUERY_LENGTH,
+  findMatches: (query, selectedIds) => personPickerMatches(query, selectedIds, () =>
+    people.filter(item => item.id !== documentMentionEditor?.personId).slice().sort(comparePeopleBySurname)),
+  suggestionFor: item => {
+    const [label, context] = personSuggestionLabel(item);
+    return { label, context };
+  },
+  nameFor: nameOf,
+  escapeHtml: esc,
+  onChange: () => renderDocumentMentionSelected()
+});
 
+function renderDocumentMentionSelected() {
+  const host = $("documentMentionSelected");
+  if (!host || !documentMentionEditor) return;
+  const selectedIds = documentMentionPicker.getSelected();
+  host.innerHTML = selectedIds.length ? selectedIds.map(personId => {
+    const data = documentMentionEditor.desired.get(personId) || { role: "", context: "" };
+    const name = nameOf(personId);
+    return `<section class="document-mention-selected-item">
+      <button class="document-mention-person-tile" type="button" aria-pressed="true" data-toggle-document-mention-person="${esc(personId)}"><span>${icon("check")}<strong>${esc(name)}</strong></span><span class="card-meta">Cliquer pour retirer</span></button>
+      <label>Rôle documentaire facultatif<input class="field" maxlength="80" data-document-mention-role="${esc(personId)}" value="${esc(data.role || "")}"></label>
+      <label>Contexte facultatif<textarea class="field" rows="2" maxlength="500" data-document-mention-context="${esc(personId)}">${esc(data.context || "")}</textarea></label>
+    </section>`;
+  }).join("") : `<p class="card-meta">Aucune autre personne sélectionnée.</p>`;
+}
+
+function openDocumentMentionEditor(documentId) {
+  if (!personPageInlineEditing || !personPageEditSession) return;
+  const documentItem = documents.find(item => item.id === documentId);
+  if (!documentItem) return;
+  const existing = activeDocumentPersonMentions().filter(item => item.documentId === documentId);
+  const staged = personPageEditSession.mentionDrafts.get(documentId);
+  const desired = staged
+    ? new Map(staged.desired.map(item => [item.personId, { role: item.role || "", context: item.context || "" }]))
+    : new Map(existing.filter(item => item.personId !== personPageEditSession.personId)
+      .map(item => [item.personId, { role: item.role || "", context: item.context || "" }]));
+  documentMentionEditor = {
+    documentId,
+    personId: personPageEditSession.personId,
+    base: existing,
+    desired
+  };
+  $("documentMentionSubtitle").textContent = documentDisplayLabel(documentItem);
+  $("documentMentionError").hidden = true;
+  documentMentionPicker.setSelected([...desired.keys()]);
+  renderDocumentMentionSelected();
+  $("documentMentionDialog").showModal();
+  $("documentMentionSearch").focus();
+}
+
+function updateMentionEditorDetail(event) {
+  const node = event.target;
+  const personId = node.dataset.documentMentionRole || node.dataset.documentMentionContext;
+  if (!personId || !documentMentionEditor) return;
+  const value = documentMentionEditor.desired.get(personId) || { role: "", context: "" };
+  if (node.hasAttribute("data-document-mention-role")) value.role = node.value;
+  else value.context = node.value;
+  documentMentionEditor.desired.set(personId, value);
+}
+
+function stageDocumentMentionChanges() {
+  if (!documentMentionEditor || !personPageEditSession) return;
+  const error = $("documentMentionError");
+  const desiredIds = new Set(documentMentionPicker.getSelected());
+  const desired = [...desiredIds].map(personId => {
+    const detail = documentMentionEditor.desired.get(personId) || {};
+    return { documentId: documentMentionEditor.documentId, personId, role: String(detail.role || "").trim(), context: String(detail.context || "").trim() };
+  });
+  if (desired.some(item => item.role.length > 80 || item.context.length > 500)) {
+    error.textContent = "Le rôle est limité à 80 caractères et le contexte à 500 caractères.";
+    error.hidden = false;
+    return;
+  }
+  const baseByPerson = new Map(documentMentionEditor.base
+    .filter(item => item.personId !== documentMentionEditor.personId)
+    .map(item => [item.personId, item]));
+  const desiredByPerson = new Map(desired.map(item => [item.personId, item]));
+  const operations = [];
+  for (const [personId, original] of baseByPerson) {
+    const next = desiredByPerson.get(personId);
+    if (!next) operations.push({ action: "retract", id: original.id, original });
+    else if ((original.role || "") !== next.role || (original.context || "") !== next.context) {
+      operations.push({ action: "revise", id: original.id, original, data: next });
+    }
+  }
+  for (const [personId, next] of desiredByPerson) {
+    if (!baseByPerson.has(personId)) operations.push({ action: "create", id: doc(refs.documentPersonMentions).id, data: next });
+  }
+  if (operations.length) personPageEditSession.mentionDrafts.set(documentMentionEditor.documentId, { desired, operations });
+  else personPageEditSession.mentionDrafts.delete(documentMentionEditor.documentId);
+  documentMentionEditor = null;
+  $("documentMentionDialog").close();
+  renderPersonDocuments(personPageEditSession.personId);
+  refreshOpenPersonPage();
+}
+
+document.addEventListener("input", event => {
+  if (event.target.matches("[data-document-mention-role], [data-document-mention-context]")) updateMentionEditorDetail(event);
+});
+document.addEventListener("click", event => {
+  const toggle = event.target.closest("[data-toggle-document-mention-person]");
+  if (!toggle || !documentMentionEditor) return;
+  const personId = toggle.dataset.toggleDocumentMentionPerson;
+  const remove = $("documentMentionHiddenChips").querySelector(`[data-remove-document-mention-person="${CSS.escape(personId)}"]`);
+  if (remove) remove.click();
+  else {
+    documentMentionPicker.setSelected([...documentMentionPicker.getSelected(), personId]);
+    renderDocumentMentionSelected();
+  }
+});
+$("documentMentionStageBtn").addEventListener("click", stageDocumentMentionChanges);
 const accessRef = doc(db, "settings", "access");
 const publicAuthRef = doc(db, "publicConfig", "auth");
 const accessLabels = { pending: "Demande en attente", suspended: "Compte suspendu", rejected: "Demande refusée" };
@@ -19538,7 +19863,7 @@ function stopPrivateData() {
   journeyClearPendingRelationAttestations("parent");
   journeyClearPendingRelationAttestations("partner");
   journeyClearPendingRelationAttestations("addParent");
-  genealogyRecords = { sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [], genealogyProofs: [], genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [], genealogyAssertions: [], genealogyAssertionRevisions: [], genealogyFacts: [], genealogyFactRevisions: [], genealogyProposals: [], genealogyEvents: [], genealogyNotifications: [] };
+  genealogyRecords = { sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [], genealogyProofs: [], genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [], genealogyAssertions: [], genealogyAssertionRevisions: [], genealogyFacts: [], genealogyFactRevisions: [], genealogyProposals: [], genealogyEvents: [], documentPersonMentions: [], documentPersonMentionKeys: [], genealogyNotifications: [] };
   genealogyLoaded = false;
   genealogyCollectionErrors = new Map();
   genealogyCollectionsLoaded = new Set();
@@ -20001,7 +20326,7 @@ function startData() {
   updateTreeBranchOptions();
   loadedPeople = loadedFamilies = loadedDocuments = loadedTasks = false;
   genealogyLoaded = false;
-  genealogyRecords = { sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [], genealogyProofs: [], genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [], genealogyAssertions: [], genealogyAssertionRevisions: [], genealogyFacts: [], genealogyFactRevisions: [], genealogyProposals: [], genealogyEvents: [], genealogyNotifications: [] };
+  genealogyRecords = { sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [], genealogyProofs: [], genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [], genealogyAssertions: [], genealogyAssertionRevisions: [], genealogyFacts: [], genealogyFactRevisions: [], genealogyProposals: [], genealogyEvents: [], documentPersonMentions: [], documentPersonMentionKeys: [], genealogyNotifications: [] };
   genealogyCollectionErrors = new Map();
   genealogyCollectionsLoaded = new Set();
   ["treeViewport", "directoryList", "documentsList", "tasksList"].forEach(id => setLoadingSurface(id, true));
@@ -20041,7 +20366,7 @@ function startData() {
     updateReadyViews();
   }, dataError));
   unsubs.push(onSnapshot(refs.trees, acceptTreeCatalog, rejectTreeCatalog));
-  const genealogyCollections = ["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"];
+  const genealogyCollections = ["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "documentPersonMentions", "documentPersonMentionKeys", "genealogyNotifications"];
   for (const collectionName of genealogyCollections) {
     let target = refs[collectionName];
     if (collectionName === "genealogyProposals" && !isAdminUser()) target = query(target, where("authorUid", "==", auth.currentUser?.uid || ""));
@@ -20275,6 +20600,49 @@ async function persistPersonPageDraftDocuments(session) {
   }
 }
 
+async function persistPersonPageMentionDrafts(session) {
+  for (const [documentId, draft] of [...(session.mentionDrafts || [])]) {
+    const operations = [...(draft.operations || [])];
+    for (const operation of operations) {
+      const eventId = doc(refs.genealogyEvents).id;
+      try {
+        let saved;
+        if (operation.action === "create") {
+          saved = await documentPersonMentionStore.create({
+            id: operation.id,
+            eventId,
+            data: operation.data,
+            actorUid: auth.currentUser?.uid || ""
+          });
+        } else if (operation.action === "revise") {
+          saved = await documentPersonMentionStore.revise({
+            id: operation.id,
+            eventId,
+            data: operation.data,
+            actorUid: auth.currentUser?.uid || ""
+          });
+        } else if (operation.action === "retract") {
+          saved = await documentPersonMentionStore.retract({
+            id: operation.id,
+            eventId,
+            actorUid: auth.currentUser?.uid || ""
+          });
+        }
+        genealogyRecords.documentPersonMentions = [
+          ...(genealogyRecords.documentPersonMentions || []).filter(record => record.id !== operation.id),
+          { id: operation.id, ...saved }
+        ];
+        draft.operations = draft.operations.filter(candidate => candidate !== operation);
+        session.persistedPartially = true;
+      } catch (error) {
+        session.documentWorkPending = true;
+        throw new Error(`Les personnes mentionnées dans le document ${documentId} n’ont pas toutes été enregistrées. Les opérations déjà confirmées sont conservées; les autres restent dans le brouillon. ${describeCollectionFailure(error, "Réessayez l’enregistrement.")}`);
+      }
+    }
+    session.mentionDrafts.delete(documentId);
+  }
+}
+
 async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan) {
   const session = personPageEditSession;
   if (!session || session.personId !== id) throw new Error("La session de modification a changé. Rechargez la fiche.");
@@ -20300,6 +20668,7 @@ async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateIn
   }
 
   await persistPersonPageDraftDocuments(session);
+  await persistPersonPageMentionDrafts(session);
 
   for (const [factId, operation] of [...session.factDrafts]) {
     if (operation.action === "revise") {
@@ -20560,6 +20929,8 @@ function journeyFormValues() {
       composerInterpretation: draft.composerInterpretation,
       composerSourceDateInfo: draft.composerSourceDateInfo,
       composerSourcePlaceInfo: draft.composerSourcePlaceInfo,
+      composerAttestedPlace: draft.composerAttestedPlace,
+      composerAttestedPlaceInfo: draft.composerAttestedPlaceInfo,
       composerReferenceDateInfo: draft.composerReferenceDateInfo,
       editingAssociationKey: draft.editingAssociationKey,
       editingAssociationSnapshot: draft.editingAssociationSnapshot
@@ -21347,7 +21718,7 @@ async function journeyPersistAttestationAssociations(draft = journeyAttestationD
   for (const entry of plan.plans) {
     try {
       const proof = createGenealogyProof({
-        id: createGenealogyId(refs.genealogyProofs),
+        id: entry.associationId || createGenealogyId(refs.genealogyProofs),
         factId: entry.factId,
         factType: entry.factType,
         personIds: entry.personIds,
@@ -22255,6 +22626,13 @@ document.addEventListener("click", event => {
   const viewConclusionCard = event.target.closest("[data-view-conclusion]");
   if (viewConclusionCard) {
     openGenealogyItem("conclusion", viewConclusionCard.dataset.viewConclusion);
+    return;
+  }
+  const manageDocumentMentions = event.target.closest("[data-manage-document-mentions]");
+  if (manageDocumentMentions) {
+    event.preventDefault();
+    event.stopPropagation();
+    openDocumentMentionEditor(manageDocumentMentions.dataset.manageDocumentMentions);
     return;
   }
   const miniDocument = event.target.closest("[data-view-document]");

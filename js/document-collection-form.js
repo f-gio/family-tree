@@ -237,11 +237,27 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
         <label class="field-label" for="collectedComposerFreeLabel">Intitulé de l’information</label>
         <input class="field" id="collectedComposerFreeLabel" type="text" data-collected-field="freeLabel" placeholder="Ex. Forme du visage, Signes particuliers…" value="${escapeHtml(composer.freeLabel || "")}" maxlength="120">
       </div>
-      <div class="collected-field collected-field--value">
-        <label class="field-label" for="collectedComposerValue">${escapeHtml(valueLabel)}</label>
-        <input class="field" id="collectedComposerValue" type="text" data-collected-field="literalValue" placeholder="${escapeHtml(valuePlaceholder)}" value="${escapeHtml(composer.literalValue || "")}" maxlength="5000">
-      </div>
-       ${composer.kind === "date" ? dateField(primaryDateKey, descriptor ? `Date indiquée — ${descriptor.label.toLowerCase()}` : "Date indiquée dans le document") : ""}
+       <div class="collected-field collected-field--value">
+          <label class="field-label" for="collectedComposerValue">${escapeHtml(valueLabel)}</label>
+          <input class="field" id="collectedComposerValue" type="text" data-collected-field="literalValue" placeholder="${escapeHtml(valuePlaceholder)}" value="${escapeHtml(composer.literalValue || "")}" maxlength="5000">
+       </div>
+       ${composer.normalizedValueEditable === true ? `<div class="collected-field collected-field--normalized-value">
+          <label class="field-label" for="collectedComposerNormalizedValue">Valeur normalisée</label>
+          <input class="field" id="collectedComposerNormalizedValue" type="text" data-collected-field="normalizedValue" value="${escapeHtml(composer.normalizedValue || "")}" maxlength="1000">
+        </div>
+        <div class="collected-field collected-field--translation">
+          <label class="field-label" for="collectedComposerTranslation">Traduction</label>
+          <textarea class="field" id="collectedComposerTranslation" data-collected-field="translation" rows="2" maxlength="5000">${escapeHtml(composer.translation || "")}</textarea>
+        </div>
+        <div class="collected-field collected-field--interpretation">
+          <label class="field-label" for="collectedComposerInterpretation">Interprétation</label>
+          <textarea class="field" id="collectedComposerInterpretation" data-collected-field="interpretation" rows="2" maxlength="5000">${escapeHtml(composer.interpretation || "")}</textarea>
+        </div>
+        <div class="collected-field collected-field--comments">
+          <label class="field-label" for="collectedComposerComments">Commentaire</label>
+          <textarea class="field" id="collectedComposerComments" data-collected-field="comments" rows="2" maxlength="4000">${escapeHtml(composer.comments || "")}</textarea>
+        </div>` : ""}
+        ${composer.kind === "date" ? dateField(primaryDateKey, descriptor ? `Date indiquée — ${descriptor.label.toLowerCase()}` : "Date indiquée dans le document") : ""}
       ${documentSelect}
     </div>
       <fieldset class="collected-subjects collection-person-picker">

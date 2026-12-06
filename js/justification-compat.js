@@ -557,7 +557,10 @@ export function justificationAssociationKey(association) {
   if (!isRecord(association)) throw new TypeError("L'association doit être un objet");
   if (!isValidId(association.factId)) throw new TypeError("L'association doit porter un fait.");
   if (!isValidId(association.documentId)) throw new TypeError("L'association doit porter un document.");
-  return proofPlanKey(association.factId.trim(), association.documentId.trim());
+  const pair = proofPlanKey(association.factId.trim(), association.documentId.trim());
+  return isValidId(association.associationId)
+    ? `${pair}|association:${association.associationId.trim()}`
+    : pair;
 }
 
 /**
@@ -612,6 +615,7 @@ export function createJustificationAssociation(input = {}) {
     documentId: documentId,
     factId: factId,
     factType: factType,
+    ...(isValidId(input.associationId) ? { associationId: input.associationId.trim() } : {}),
     subjectKind: subjectKind,
     subjectId: subjectId,
     personIds: personIds,
@@ -667,7 +671,10 @@ export function planAssociationProofs({ associations = [], existingProofs = [] }
       continue;
     }
     seen.add(key);
-    if (known.has(key)) {
+    /* Une paire fait/document peut porter plusieurs affirmations distinctes.
+       Seule une association sans identité de brouillon bénéficie du repli
+       historique d'idempotence sur la paire. */
+    if (known.has(key) && !association.associationId) {
       existing.push({ ...association, key: key, proofId: known.get(key) });
       continue;
     }

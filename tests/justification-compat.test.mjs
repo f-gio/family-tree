@@ -539,6 +539,26 @@ test("les associations déjà portées, répétées ou invalides sont écartées
   assert.throws(() => planAssociationProofs({ associations: [], existingProofs: {} }), /tableau/);
 });
 
+test("plusieurs affirmations explicites d’un même document et d’un même fait gardent leurs identités", () => {
+  const factId = buildFactIdentityId("person", "personne-1", "birth.date");
+  const base = {
+    documentId: "doc-1", subjectKind: "person", subjectId: "personne-1",
+    factId, factType: "person.birth.date", relation: "supports"
+  };
+  const plan = planAssociationProofs({
+    associations: [
+      { ...base, associationId: "proof-draft-1", sourceValue: { dateInfo: { type: "year", year: 1901 } } },
+      { ...base, associationId: "proof-draft-2", relation: "contradicts", sourceValue: { dateInfo: { type: "year", year: 1902 } } }
+    ],
+    existingProofs: [{ ...proofFixture(), factId, documentId: "doc-1" }]
+  });
+  assert.equal(plan.plans.length, 2, "les ajouts distincts ne sont pas supprimés au seul motif du couple fait/document");
+  assert.deepEqual(plan.plans.map(item => item.associationId), ["proof-draft-1", "proof-draft-2"]);
+  assert.deepEqual(plan.plans.map(item => item.relation), ["supports", "contradicts"]);
+  assert.equal(plan.summary.existing, 0, "une preuve existante ne remplace jamais un nouvel élément identifié");
+  assert.equal(plan.summary.duplicates, 0, "deux IDs de brouillon distincts représentent deux affirmations, même contradictoires");
+});
+
 test("l’identifiant et le type de fait d’une Preuve ciblée suivent le registre R1", () => {
   const graph = fixtureGraph();
   const target = enumerateJustificationTargets({ people: [graph.people[0]] }).targets

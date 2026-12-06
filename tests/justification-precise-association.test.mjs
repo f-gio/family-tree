@@ -85,7 +85,8 @@ window.__preciseProofTest = {
   associations() {
     return journeyAttestationDraft.associations.map(item => ({
       key: item.key, existing: item.existing, pendingRevision: item.pendingRevision,
-      sourceValue: item.sourceValue, proofId: item.proofId, factType: item.factType
+      sourceValue: item.sourceValue, proofId: item.proofId, factType: item.factType,
+      associationId: item.associationId, documentId: item.documentId, factId: item.factId, relation: item.relation
     }));
   },
   placeValue() {
@@ -227,6 +228,10 @@ test("collecte globale en trois onglets : associations documentaires et relation
   });
 
   const page = await context.newPage();
+  const preparedAssociationRows = () => page.locator("#journeyAssociationList [data-journey-association]");
+  const persistedAssociationRows = () => page.locator("#journeyExistingProofGroups [data-journey-association]");
+  const allAssociationRows = () => page.locator("#journeyAssociationList [data-journey-association], #journeyExistingProofGroups [data-journey-association]");
+  const allAssociationText = async () => (await page.locator("#journeyAssociationList, #journeyExistingProofGroups").allTextContents()).join("\n");
   page.on("pageerror", error => errors.push(error.message));
   const nativeDialogs = [];
   page.on("dialog", dialog => { nativeDialogs.push(dialog.message()); dialog.accept().catch(() => {}); });
@@ -325,7 +330,10 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.equal(await page.locator('[data-collected-action="justify"]').isDisabled(), false, "ajout possible");
 
     /* Liste et panneau unique. */
-    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 1, "association existante chargée");
+    assert.equal(await preparedAssociationRows().count(), 0,
+      "les associations persistées ne sont pas mélangées aux éléments préparés");
+    assert.equal(await persistedAssociationRows().count(), 1,
+      "association existante chargée sous son groupe documentaire");
     await page.locator('[data-collected-action="justify"]').click();
     assert.equal(await page.locator("#journeyInfoPanel").count(), 1, "panneau intégré ouvert");
     assert.equal(await page.locator("#journeyPersonPanel").count(), 0, "aucune modale ni panneau secondaire pour ajouter une personne");
@@ -336,7 +344,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
       "Par quel document ?"
     ], "la personne, l’information puis le document restent dans l’ordre métier");
     assert.ok(labels.includes("Comment le document se rapporte-t-il au fait ?"), "qualification du rapprochement conservée");
-    assert.match(await page.locator("#journeyInfoPanel").innerText(), /Recherchez une personne dans l'arbre/, "aide de recherche globale");
+    assert.equal(await page.locator("#journeyInfoPanel").locator(".attestation-section-desc").count(), 0,
+      "R41 : l’aide répétant exactement le placeholder n’est pas affichée");
     assert.equal(await page.locator("#journeyInfoPanel [data-journey-panel-close]").count(), 1, "une seule croix annule la saisie interne");
 
     /* Champ 1 : personne présélectionnée, suggestions réelles, recherche globale. */
@@ -366,6 +375,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
         const bounds = node.getBoundingClientRect();
         const body = node.closest(".person-attestation-modal-body").getBoundingClientRect();
         const footer = document.querySelector("#personAttestationDialog .modal-actions").getBoundingClientRect();
+        const bodyNode = node.closest(".person-attestation-modal-body");
+        const anchor = document.querySelector("#journeyAssociationSubjectSearch").getBoundingClientRect();
         const visibleTop = Math.max(bounds.top, body.top, 0);
         const visibleBottom = Math.min(bounds.bottom, body.bottom, footer.top, window.innerHeight);
         const rows = [...node.querySelectorAll("[data-journey-subject-pick]")];
@@ -383,6 +394,9 @@ test("collecte globale en trois onglets : associations documentaires et relation
             return rect.top >= visibleTop && rect.bottom <= visibleBottom;
           }).length,
           visibleHeight: visibleBottom - visibleTop,
+          bodyTop: body.top, bodyBottom: body.bottom, bodyHeight: body.height,
+          bodyScrollHeight: bodyNode.scrollHeight, bodyClientHeight: bodyNode.clientHeight, bodyScrollTop: bodyNode.scrollTop,
+          anchorTop: anchor.top, anchorBottom: anchor.bottom, listTop: bounds.top, listBottom: bounds.bottom,
           viewportOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
         };
       });
@@ -451,7 +465,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.ok(groups.includes("Profession"), "catégorie Profession");
     assert.ok(groups.includes("Parcours"), "catégorie Parcours");
     const factLabels = await page.locator("#journeyAssociationFact option").allTextContents();
-    assert.ok(factLabels.some(label => label.includes("Est la mère de…")), "relation présentée en langage naturel");
+    assert.ok(factLabels.some(label => label.includes("Est la mère de Carlo Benati")), "relation présentée en langage naturel et contextualisée");
     assert.ok(factLabels.every(label => !label.includes("~")), "aucun identifiant technique affiché");
 
     /* Champ 3 : uniquement les documents sélectionnés, sans préremplissage
@@ -464,7 +478,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.selectOption("#journeyAssociationDocument", "precise-doc-1");
 
     /* Relation familiale : deuxième personne et phrase de confirmation. */
-    await page.locator("#journeyAssociationFact").selectOption({ label: "Est la mère de…" });
+    await page.locator("#journeyAssociationFact").selectOption({ label: "Est la mère de Carlo Benati" });
     assert.equal(await page.locator("[data-journey-relation-block]").evaluate(node => node.hidden), false, "bloc relation affiché");
     const closedSecondResults = await page.locator("#journeySecondResults").evaluate(node => ({
       display: getComputedStyle(node).display, height: node.getBoundingClientRect().height
@@ -482,13 +496,17 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.match(await page.locator("#journeyRelationPhrase").innerText(), /Ada Rossi est la mère de Bruno Bianchi/, "phrase affichée pour la combinaison choisie");
     await page.locator("[data-collection-next]").click();
     assert.match(await page.locator("#journeyError-association").innerText(), /pas enregistré dans l’arbre/, "relation non enregistrée bloquée");
-    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 1, "aucune ligne fabriquée");
+    assert.equal(await preparedAssociationRows().count(), 0, "aucune nouvelle ligne fabriquée");
+    assert.equal(await persistedAssociationRows().count(), 1,
+      "le justificatif existant du document sélectionné reste distinct du fait en cours");
     await page.fill("#journeySecondSearch", "Carlo");
     await page.locator('[data-journey-second-pick="precise-c"]').click();
     await page.locator("[data-collection-next]").click();
     assert.equal(await page.locator("#journeyInfoPanel").count(), 0, "panneau refermé après validation");
-    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 2, "relation enregistrée ajoutée au tableau");
-    assert.match(await page.locator("#journeyAssociationList").innerText(), /Ada Rossi est la mère de Carlo Benati\./, "l’association relationnelle restitue ses deux personnes");
+    assert.equal(await preparedAssociationRows().count(), 1, "nouveau justificatif ajouté au brouillon");
+    assert.equal(await persistedAssociationRows().count(), 1,
+      "le justificatif déjà enregistré reste affiché dans son groupe documentaire");
+    assert.match(await allAssociationText(), /Ada Rossi est la mère de Carlo Benati\./, "l’association relationnelle restitue ses deux personnes");
 
     /* État de vie à une date avec date de référence. */
     await page.locator('[data-collected-action="justify"]').click();
@@ -518,10 +536,11 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.locator("#journeyDateYear").first().fill("1890");
     await page.selectOption("#journeyAssociationRelation", "contradicts");
     await page.locator("[data-collection-next]").click();
-    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 4, "troisième association ajoutée");
-    const qualifications = await page.locator("#journeyAssociationList").allTextContents();
-    assert.ok(qualifications.some(text => text.includes("Contredit")), "qualification propre à la nouvelle ligne");
-    assert.ok(qualifications.some(text => text.includes("Confirme")), "qualifications des autres lignes inchangées");
+    assert.equal(await preparedAssociationRows().count(), 3, "troisième association ajoutée au brouillon");
+    assert.equal(await persistedAssociationRows().count(), 1, "le justificatif existant reste hors des éléments préparés");
+    const qualifications = await allAssociationText();
+    assert.match(qualifications, /Contredit/, "qualification propre à la nouvelle ligne");
+    assert.match(qualifications, /Confirme/, "qualifications des autres lignes inchangées");
 
     /* Une personne sans entrée professionnelle conserve la même catégorie et
        reçoit une cible documentaire sans faux événement généalogique. */
@@ -586,7 +605,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     const referencedDraftSource = await page.evaluate(() => window.__preciseProofTest.associations().find(item => item.sourceValue?.value === "Metz")?.sourceValue ?? null);
     assert.ok(referencedDraftSource?.placeInfo, "lieu référencé conservé avec ses métadonnées géographiques");
 
-    /* Doublon refusé. */
+    /* Deux affirmations distinctes d’un même document et d’un même fait. */
     await page.locator('[data-collected-action="justify"]').click();
     await page.fill("#journeyAssociationSubjectSearch", "Ada");
     await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
@@ -594,25 +613,30 @@ test("collecte globale en trois onglets : associations documentaires et relation
     const stillBirth = (await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.map(node => ({ value: node.value, label: node.textContent })))).find(option => option.label === "Date de naissance");
     await page.locator("#journeyAssociationFact").selectOption(stillBirth.value);
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
-    await page.locator("#journeyDateYear").first().fill("1890");
+    await page.locator("#journeyDateYear").first().fill("1891");
+    await page.selectOption("#journeyAssociationRelation", "supports");
     await page.locator("[data-collection-next]").click();
-    assert.match(await page.locator("#journeyError-association").innerText(), /existe déjà/, "doublon refusé");
-    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 8, "aucune ligne supplémentaire");
-    await page.locator("[data-journey-panel-close]").first().click();
-
+    assert.equal(await page.locator("#journeyError-association").isVisible(), false, "une affirmation distincte du même fait et document est acceptée");
+    assert.equal(await preparedAssociationRows().count(), 8, "huitième affirmation préparée séparément");
+    assert.equal(await persistedAssociationRows().count(), 1, "le justificatif existant reste dans son groupe documentaire");
+    const sameFactDocument = await page.evaluate(() => window.__preciseProofTest.associations()
+      .filter(item => item.factId === "fact~person~precise-a~birth.date" && item.documentId === "precise-doc-2" && !item.existing));
+    assert.equal(sameFactDocument.length, 2, "les deux affirmations du couple fait/document sont conservées");
+    assert.equal(new Set(sameFactDocument.map(item => item.associationId)).size, 2, "les affirmations gardent deux identifiants distincts");
     /* Une preuve existante se corrige dans le même panneau et devient une
        révision; son historique n'est pas supprimé. */
-    await page.locator("#journeyAssociationList [data-journey-association-edit]").first().click();
+    const seedProofRow = page.locator("#journeyExistingProofGroups [data-journey-association]", { hasText: "Date de naissance" });
+    await seedProofRow.locator("[data-journey-association-edit]").click();
     assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Ada Rossi", "édition préremplie avec la personne concernée");
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").first().fill("1892");
     await page.locator("[data-journey-panel-close]").first().click();
-    assert.doesNotMatch(await page.locator('#journeyAssociationList [data-journey-association]').first().innerText(), /1892/, "annuler l’édition interne restaure l’association initiale");
-    await page.locator("#journeyAssociationList [data-journey-association-edit]").first().click();
+    assert.doesNotMatch(await seedProofRow.innerText(), /1892/, "annuler l’édition interne restaure l’association initiale");
+    await seedProofRow.locator("[data-journey-association-edit]").click();
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").first().fill("1891");
     await page.locator('[data-collection-next]').click();
-    assert.match(await page.locator("#journeyAssociationList").innerText(), /Date de naissance\s*:[\s\S]*1891/, "valeur documentaire modifiée immédiatement dans le brouillon");
+    assert.match(await allAssociationText(), /Date de naissance\s*:[\s\S]*1891/, "valeur documentaire modifiée immédiatement dans le brouillon");
     assert.ok(nativeDialogs.some(message => /réutilisée par une autre attestation/i.test(message)), "la modification partagée demande une décision explicite");
     assert.ok((await page.evaluate(() => window.__preciseProofTest.associations())).some(item => item.pendingRevision && item.proofId === "precise-proof-seed"), "édition persistée conservée comme révision en brouillon");
 
@@ -623,10 +647,10 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.fill("#journeyAttComment", "Registre communal consulté");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
-    assert.equal(await page.evaluate(() => window.__preciseProofTest.createCalls.length), 7,
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.createCalls.length), 8,
       "la collecte globale persiste directement les associations préparées");
     const createCalls = await page.evaluate(() => window.__preciseProofTest.createCalls);
-    assert.equal(createCalls.length, 7, "sept nouvelles associations, pas un produit cartésien");
+    assert.equal(createCalls.length, 8, "huit associations explicites, pas un produit cartésien");
     assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Menuisier" && call.data.sourceValue?.dateInfo?.year === 1925), "sourceValue conserve la profession documentaire et sa période structurée");
     assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Metz" && call.data.sourceValue?.placeInfo), "lieu référencé persisté avec ses métadonnées géographiques");
     assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Village historique libre" && !call.data.sourceValue?.placeInfo), "saisie libre persistée sans métadonnée géographique");
@@ -634,7 +658,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.ok(createCalls.every(call => call.type === "proof"));
     const revisionCalls = await page.evaluate(() => window.__preciseProofTest.reviseCalls);
     assert.equal(revisionCalls.length, 1, "la preuve existante est révisée sans suppression");
-    assert.equal(revisionCalls[0].data.sourceValue.year, 1891, "la nouvelle révision porte la date documentaire corrigée");
+    assert.equal(revisionCalls[0].data.sourceValue.dateInfo.year, 1891, "la nouvelle révision porte la date documentaire structurée corrigée");
     assert.ok(createCalls.some(call => call.data.referenceDateInfo && call.data.referenceDateInfo.year === 1884),
       "date de référence persistée");
 
@@ -645,8 +669,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await pickDocument(page, "precise-doc-3");
     await openCollectionStep(page, "informations");
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 3, "documents restaurés");
-    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 8,
-      "les huit associations réellement persistées sont rechargées, jamais dupliquées");
+    assert.equal(await allAssociationRows().count(), 9,
+      "les neuf associations réellement persistées sont rechargées, jamais dupliquées");
     await openCollectionStep(page, "summary");
     assert.equal(await page.locator("#journeyAttComment").inputValue(), "",
       "une nouvelle collecte globale n’hérite pas du commentaire d’une session précédente");
@@ -654,7 +678,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
 
     /* Lieu attesté : réouverture sans métadonnée obsolète, puis modification
        du texte libre enregistrée comme révision. */
-    const freeRow = page.locator("#journeyAssociationList [data-journey-association]", { hasText: "Village historique libre" });
+    const freeRow = page.locator("#journeyExistingProofGroups [data-journey-association]", { hasText: "Village historique libre" });
     assert.equal(await freeRow.count(), 1, "saisie libre rechargée à la réouverture");
     const persistedFreeAssociation = await page.evaluate(() => window.__preciseProofTest.associations()
       .find(item => item.sourceValue?.value === "Village historique libre"));
@@ -675,8 +699,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.equal(editorPlace.placeInfo ?? null, null, "aucune métadonnée géographique ressuscitée à la réouverture du panneau");
     await page.fill("#journeySourceValue", "Hameau de la Fontaine");
     await page.locator("[data-collection-next]").click();
-    assert.match(await page.locator("#journeyAssociationList").innerText(), /Hameau de la Fontaine/, "lieu libre modifié dans le brouillon");
-    assert.doesNotMatch(await page.locator("#journeyAssociationList").innerText(), /Village historique libre/, "l’ancien texte libre n’est pas conservé côte à côte");
+    assert.match(await allAssociationText(), /Hameau de la Fontaine/, "lieu libre modifié dans le brouillon");
+    assert.doesNotMatch(await allAssociationText(), /Village historique libre/, "l’ancien texte libre n’est pas conservé côte à côte");
     const modifiedFreeSource = await page.evaluate(() => window.__preciseProofTest.associations().find(item => item.sourceValue?.value === "Hameau de la Fontaine")?.sourceValue ?? null);
     const stagedFreeAssociation = await page.evaluate(() => window.__preciseProofTest.associations()
       .find(item => item.sourceValue?.value === "Hameau de la Fontaine"));
@@ -698,12 +722,12 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await pickDocument(page, "precise-doc-2");
     await pickDocument(page, "precise-doc-3");
     await openCollectionStep(page, "informations");
-    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), 8, "associations rechargées après révision sans duplication");
-    assert.match(await page.locator("#journeyAssociationList").innerText(), /Hameau de la Fontaine/, "lieu libre modifié rechargé à la réouverture");
+    assert.equal(await allAssociationRows().count(), 9, "associations rechargées après révision sans duplication");
+    assert.match(await allAssociationText(), /Hameau de la Fontaine/, "lieu libre modifié rechargé à la réouverture");
 
     /* Retrait contrôlé d’une association persistée. */
     await page.evaluate(() => window.__preciseProofTest.reset());
-    await page.locator("#journeyAssociationList [data-journey-association-remove]").first().click();
+    await allAssociationRows().locator("[data-journey-association-remove]").first().click();
     await openCollectionStep(page, "summary");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });

@@ -25,6 +25,7 @@ async function capturePersonAttestation(page, name) {
 const hooks = `
 window.__personPageTest = {
   proofCreates: [],
+  mentionWrites: [],
   contextualDraft() {
     return {
       step: journeyAttestationDraft.step,
@@ -179,6 +180,37 @@ window.__personPageTest = {
   },
   updateFamilyDetails(id, data) {
     families = families.map(item => item.id === id ? { ...item, ...data } : item);
+  },
+  async createMention(payload) {
+    window.__personPageTest.mentionWrites.push({ action: "create", ...structuredClone(payload) });
+    return { id: payload.id, recordType: "mention", mentionId: payload.id, ...structuredClone(payload.data), status: "active", version: 1 };
+  },
+  async reviseMention(payload) {
+    window.__personPageTest.mentionWrites.push({ action: "revise", ...structuredClone(payload) });
+    return { id: payload.id, recordType: "mention", mentionId: payload.id, ...structuredClone(payload.data), status: "active", version: 2 };
+  },
+  async retractMention(payload) {
+    window.__personPageTest.mentionWrites.push({ action: "retract", ...structuredClone(payload) });
+    return { id: payload.id, recordType: "mention", mentionId: payload.id, status: "retracted", version: 2 };
+  },
+  mentionDraftCount() { return personPageEditSession?.mentionDrafts.size || 0; },
+  mentionSyncState() {
+    return {
+      records: (genealogyRecords.documentPersonMentions || []).map(record => ({ ...record })),
+      personId: activePersonPageItem?.id || null,
+      pageVisible: !$("personDetailView").hidden,
+      inlineEditing: personPageInlineEditing,
+      research: $("personPageResearch")?.innerText || ""
+    };
+  },
+  renderResearch() { activeResearchTab = "main"; renderGenealogyWorkspace(); },
+  openPersonPage(id) {
+    const item = people.find(personItem => personItem.id === id);
+    if (item) renderPersonPage(item, { kind: "view", view: "directory" });
+  },
+  renderDocumentDetails(id) {
+    const item = documents.find(documentItem => documentItem.id === id);
+    if (item) renderUnifiedDocumentDetails(item);
   },
   updatePersonIdentity(id, data) {
     this.update(id, data);
@@ -460,6 +492,14 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       const proofRevision = "await genealogyStore.reviseOfficial({";
       assert.ok(source.includes(proofRevision), "la révision des preuves préparées passe par le hook du harnais");
       source = source.split(proofRevision).join("await window.__personPageTest.reviseOfficial({");
+      for (const [needle, replacement] of [
+        ["await documentPersonMentionStore.create({", "await window.__personPageTest.createMention({"],
+        ["await documentPersonMentionStore.revise({", "await window.__personPageTest.reviseMention({"],
+        ["await documentPersonMentionStore.retract({", "await window.__personPageTest.retractMention({"]
+      ]) {
+        assert.ok(source.includes(needle), `le parcours R04 passe par le store de test : ${needle}`);
+        source = source.split(needle).join(replacement);
+      }
       const familyUpdate = 'await withButtonPending(submitButton, () => updateDoc(doc(db, "families", familyId), data));';
       assert.ok(source.includes(familyUpdate), "la sauvegarde des détails de relation reste testable via le harnais");
       source = source.split(familyUpdate).join('await withButtonPending(submitButton, () => window.__personPageTest.updateFamilyDetails(familyId, data));');
@@ -503,6 +543,79 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.match(await page.locator("#personPageContent").innerText(), /Acte de naissance d’Ada/);
     assert.match(await page.locator("#personPageContent").innerText(), /Établie/);
     assert.equal(await page.locator("#personPageContent pre").count(), 0, "aucun JSON technique dans la page Personne");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personDocumentsList [data-manage-document-mentions="person-page-document"]').click();
+    await page.waitForSelector("#documentMentionDialog[open]");
+    await page.locator("#documentMentionSearch").fill("Ada");
+    await page.waitForTimeout(100);
+    assert.equal(await page.locator('#documentMentionResults [data-add-document-mention-person="person-page-a"]').count(), 0,
+      "la personne principale est exclue des suggestions");
+    await page.locator("#documentMentionSearch").fill("Carlo");
+    await page.locator('#documentMentionResults [data-add-document-mention-person="person-page-b"]').click();
+    assert.equal(await page.locator('#documentMentionSelected [data-toggle-document-mention-person="person-page-b"]').getAttribute("aria-pressed"), "true",
+      "la personne sélectionnée apparaît sur une tuile cochée");
+    await page.locator("#documentMentionStageBtn").click();
+    assert.equal(await page.evaluate(() => window.__personPageTest.mentionDraftCount()), 1,
+      "l’association est préparée par document dans le brouillon Personne");
+    assert.equal(await page.evaluate(() => window.__personPageTest.mentionWrites.length), 0,
+      "aucune écriture n’a lieu avant Enregistrer");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__personPageTest.mentionWrites.length), 0,
+      "Annuler abandonne la sélection sans persistance");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personDocumentsList [data-manage-document-mentions="person-page-document"]').click();
+    await page.waitForSelector("#documentMentionDialog[open]");
+    await page.locator("#documentMentionSearch").fill("Carlo");
+    await page.locator('#documentMentionResults [data-add-document-mention-person="person-page-b"]').click();
+    await page.locator("#documentMentionStageBtn").click();
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    const savedMention = await page.evaluate(() => window.__personPageTest.mentionWrites[0]);
+    assert.equal(savedMention.action, "create", "Enregistrer persiste l’ajout de mention");
+    assert.equal(savedMention.data.documentId, "person-page-document");
+    assert.equal(savedMention.data.personId, "person-page-b");
+    await page.waitForFunction(() => window.__personPageTest.mentionSyncState().records.some(record =>
+      record.personId === "person-page-b" && record.status === "active"
+    ));
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-b"));
+    await page.waitForFunction(() => document.getElementById("personPageTitle")?.innerText.includes("Carlo"));
+    const mentionSyncState = await page.evaluate(() => window.__personPageTest.mentionSyncState());
+    assert.match(mentionSyncState.research, /Mention dans un document[\s\S]*Acte de naissance d’Ada/,
+      `la mention doit se synchroniser dans Recherches de la fiche Personne: ${JSON.stringify(mentionSyncState)}`);
+    assert.match(await page.locator("#personPageResearch").innerText(), /Mention dans un document[\s\S]*Acte de naissance d’Ada/,
+      "la mention est synchronisée dans Recherches de la fiche Personne");
+    await page.evaluate(() => window.__personPageTest.renderResearch());
+    assert.match(await page.locator("#genealogyResults").innerText(), /Rossi Carlo[\s\S]*Mention · sans justificatif/,
+      "la mention apparaît dans Recherches général sans devenir un justificatif");
+    await page.evaluate(() => window.__personPageTest.renderDocumentDetails("person-page-document"));
+    assert.match(await page.locator("#viewerDocumentDetailsContent").innerText(), /Autres personnes mentionnées[\s\S]*Rossi Carlo[\s\S]*sans lien de justificatif/,
+      "la fiche Document restitue la mention indépendamment des personnes concernées directement");
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-a"));
+    await page.waitForFunction(() => document.getElementById("personPageTitle")?.innerText.includes("Ada"));
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personDocumentsList [data-manage-document-mentions="person-page-document"]').click();
+    await page.waitForSelector("#documentMentionDialog[open]");
+    await page.locator('[data-document-mention-role="person-page-b"]').fill("Témoin");
+    await page.locator('[data-document-mention-context="person-page-b"]').fill("Mention portée en marge");
+    await page.locator("#documentMentionStageBtn").click();
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal((await page.evaluate(() => window.__personPageTest.mentionWrites[1])).action, "revise",
+      "la modification du rôle/contexte est historisée à Enregistrer");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personDocumentsList [data-manage-document-mentions="person-page-document"]').click();
+    await page.waitForSelector("#documentMentionDialog[open]");
+    await page.locator('[data-toggle-document-mention-person="person-page-b"]').click();
+    await page.locator("#documentMentionStageBtn").click();
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal((await page.evaluate(() => window.__personPageTest.mentionWrites[2])).action, "retract",
+      "le retrait de la personne choisie est historisé à Enregistrer");
     assert.equal(await page.locator("#personPageResearch [data-person-research-collect]").count(), 0,
       "T01 — aucune action d’ajout en consultation");
     assert.ok(await page.locator("#personPageResearch [data-view-proof]").count() > 0,
@@ -1435,18 +1548,17 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       };
       return {
         title: read("#collectedSectionTitle"),
-        prompt: read("#contextualJustificationPrompt"),
+        prompt: document.querySelector("#contextualJustificationPrompt") ? read("#contextualJustificationPrompt") : null,
         panel: read(".attestation-contextual-content"),
         field: read("#journeySourceValue"),
         dateSwitch: read(".date-type-switch button")
       };
     });
     assert.match(await page.locator("#collectedSectionTitle").innerText(), /Information à justifier/);
-    assert.ok(contextualPaint.prompt.height > 0 && contextualPaint.prompt.marginTop === "0px",
-      `UX-R16 : explication distincte et immédiatement sous le titre (${JSON.stringify(contextualPaint)})`);
-    /* V66 (UX-R27) : l'espace de formulaire contextuel utilise la surface N2 #FAF7F1. */
-    assert.equal(contextualPaint.panel.background, "rgb(250, 247, 241)",
-      `UX-R16 : formulaire sur surface intermédiaire (${JSON.stringify(contextualPaint)})`);
+    assert.equal(contextualPaint.prompt, null, "R41 : le texte explicatif redondant est absent");
+    /* V70 R45 : sur mobile, V69 garde le formulaire sans cadre intermédiaire. */
+    assert.equal(contextualPaint.panel.background, "rgba(0, 0, 0, 0)",
+      `R45 : le formulaire mobile garde la présentation V69 sans cadre superflu (${JSON.stringify(contextualPaint)})`);
     assert.equal(contextualPaint.field.background, "rgb(255, 255, 255)",
       `UX-R16 : champs sur fond blanc (${JSON.stringify(contextualPaint)})`);
     assert.ok(contextualPaint.dateSwitch.height >= 44,
@@ -1493,8 +1605,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       title: getComputedStyle(container.querySelector(".collection-summary-block h5")).fontFamily
     }));
     assert.equal(commentPaint.cards.length, 2, "UX-R15 : une carte par document sélectionné");
-    /* V66 (UX-R27 et retouche UX-R35) : chaque carte de commentaire est un conteneur N2 #FAF7F1. */
-    assert.ok(commentPaint.cards.every(card => card.background === "rgb(250, 247, 241)"
+    /* V70 R45 : les cartes documentaires gardent le rendu mobile V69 non encadré. */
+    assert.ok(commentPaint.cards.every(card => card.background === "rgba(0, 0, 0, 0)"
       && card.titleFontWeight >= 600
       && Number.parseFloat(card.titleFontSize) >= 12
       && Number.parseFloat(card.titleFontSize) <= 14
@@ -2974,19 +3086,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const contextualClose = page.locator("#collectionInformations .collected-step-heading [data-journey-panel-close]");
     assert.equal(await contextualClose.count(), 1, "UX06 : l’action d’annulation de la justification reste disponible dans l’en-tête");
     assert.equal(await contextualClose.locator("svg use").count(), 1, "UX06 : l’icône d’annulation conserve son rendu");
-    assert.equal(await page.locator("#contextualJustificationPrompt").innerText(), "Renseignez la date ou période de naissance telle qu’elle figure dans le document « Acte de naissance d’Ada ».",
-      "UX06 : mention dynamique précise la valeur attendue et le document");
-    const infoPromptLayout = await page.evaluate(() => {
-      const prompt = document.querySelector("#contextualJustificationPrompt");
-      const panel = document.querySelector("#collectionInformations .attestation-form-panel");
-      return {
-        promptBeforePanel: prompt.parentElement === panel.parentElement && prompt.nextElementSibling === panel,
-        gap: Math.round(panel.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom),
-        panelBackground: getComputedStyle(panel).backgroundColor
-      };
-    });
-    assert.equal(infoPromptLayout.promptBeforePanel, true, `UX-R03 : mention entre titre et cadre du formulaire (${JSON.stringify(infoPromptLayout)})`);
-    assert.ok(infoPromptLayout.gap <= 16, `UX-R03 : espacement titre/mention/formulaire resserré (${infoPromptLayout.gap}px)`);
+    assert.equal(await page.locator("#contextualJustificationPrompt").count(), 0,
+      "R41 : aucune phrase explicative redondante ne subsiste sous Information à justifier");
     assert.equal(await page.locator("#journeyInfoPanel").getByText("Justifier une information existante").count(), 0,
       "UX06 : le titre d'action redondant est supprimé");
     assert.equal(await page.locator("#journeyInfoPanel .attestation-panel-head").count(), 0,

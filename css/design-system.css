@@ -1275,6 +1275,36 @@ body:has(.person-modal-form .person-actions) .toast { bottom: 5.5rem; }
   grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), min(18rem, 100%)));
   gap: var(--space-3);
 }
+.person-document-mention-manage { display: flex; flex-direction: column; min-width: 0; }
+.person-document-mention-manage > .person-doc-card { width: 100%; }
+.document-mention-manage-button { width: 100%; min-height: var(--control-touch); margin-top: var(--space-1); }
+.document-mention-picker { position: relative; }
+.document-mention-selected { display: grid; gap: var(--space-2); margin-top: var(--space-3); }
+.document-mention-selected-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, .7fr) minmax(12rem, 1fr);
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2);
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-soft);
+}
+.document-mention-person-tile {
+  min-height: var(--control-touch);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-brand);
+  border-radius: var(--radius-md);
+  background: var(--color-selection);
+  color: var(--color-text);
+  cursor: pointer;
+  text-align: left;
+}
+.document-mention-person-tile > span:first-child { display: flex; align-items: center; gap: var(--space-2); }
+.document-mention-person-tile .ui-icon { color: var(--color-success); }
+.document-mention-selected-item label { display: grid; gap: var(--space-1); font-size: var(--text-sm); }
+.document-mention-selected-item .field { min-width: 0; }
+.document-mention-picker .person-multiselect-results { z-index: 20; }
 .person-doc-card {
   display: flex;
   flex-direction: column;
@@ -7724,8 +7754,11 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   .person-page-edit-host .person-section-panel[hidden] { padding: var(--space-3); }
   .person-page-edit-host .person-modal-form .field { min-height: 44px; font-size: 16px; }
   .person-page-edit-host .person-actions { bottom: env(safe-area-inset-bottom); padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom)); }
+  .document-mention-selected-item { grid-template-columns: minmax(0, 1fr); }
+  .document-mention-selected-item .field { font-size: 16px; }
   .person-detail-documents-carousel { display: flex; gap: var(--space-2); width: 100%; overflow-x: auto; padding-bottom: var(--space-2); scroll-snap-type: x mandatory; overscroll-behavior-inline: contain; }
-  .person-detail-documents-carousel .person-doc-card { flex: 0 0 min(78vw, 18rem); scroll-snap-align: start; }
+  .person-detail-documents-carousel .person-document-mention-manage { flex: 0 0 min(78vw, 18rem); scroll-snap-align: start; }
+  .person-detail-documents-carousel .person-doc-card { flex: 1 1 auto; }
   .person-detail-documents-carousel .person-doc-thumb { aspect-ratio: 16 / 9; }
 .person-detail-documents-carousel .person-doc-card.is-no-thumbnail .person-doc-thumb { height: 3.25rem; aspect-ratio: auto; }
   .person-detail-documents-carousel .person-doc-card.is-no-thumbnail .person-doc-tile { place-items: center start; padding-inline: var(--space-3); }
@@ -8683,8 +8716,8 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .person-attestation-dialog .attestation-document-open .attestation-association-copy { flex: 1 1 auto; }
 .person-attestation-dialog .attestation-document-open strong { overflow-wrap: anywhere; }
 .person-attestation-dialog .attestation-document-chip > [data-journey-document-remove] { flex: 0 0 var(--control-touch); margin-left: auto; }
-.person-attestation-dialog .attestation-source-value-fields { display: grid; gap: var(--space-2); min-width: 0; }
-.person-attestation-dialog .attestation-source-date { display: grid; gap: var(--space-2); min-width: 0; margin-top: var(--space-2); }
+.person-attestation-dialog .attestation-source-value-fields { display: grid; gap: var(--space-4); min-width: 0; }
+.person-attestation-dialog .attestation-source-date { display: grid; gap: 6px; min-width: 0; margin-top: 0; }
 .person-attestation-dialog .attestation-source-value { display: block; margin-top: var(--space-1); color: var(--color-text-muted); }
 .person-attestation-dialog .attestation-fact-value { display: block; color: var(--color-text); font-size: var(--text-md); font-weight: var(--weight-semibold); line-height: 1.35; }
 .person-attestation-dialog .attestation-fact-category,
@@ -9812,10 +9845,6 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   min-height: 5.5rem;
   background: var(--color-surface-raised);
 }
-#personAttestationDialog .attestation-contextual-prompt {
-  margin: calc(-1 * var(--space-2)) 0 0;
-  color: var(--color-text-muted);
-}
 #personAttestationDialog .attestation-contextual-content {
   gap: var(--space-3);
   padding: var(--space-3);
@@ -10043,12 +10072,6 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   border-radius: var(--radius-md);
   background: var(--color-surface);
 }
-#personAttestationDialog .attestation-contextual-prompt {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
 #personAttestationDialog .attestation-contextual-content .attestation-panel {
   padding: 0;
   border: 0;
@@ -10087,11 +10110,27 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #personAttestationDialog .attestation-selected-docs .attestation-document-chip {
   background-color: var(--color-surface-raised);
 }
-#personAttestationDialog .attestation-contextual-prompt {
-  margin: 0 0 var(--space-2);
-}
 #personAttestationDialog .attestation-form--contextual #collectionInformations > .collection-functional-block {
+  gap: var(--space-4);
+}
+#personAttestationDialog .attestation-contextual-content {
+  gap: var(--space-4);
+}
+#personAttestationDialog #journeyExistingProofGroups {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+  margin-top: var(--space-4);
+}
+#personAttestationDialog .journey-existing-proof-group {
+  display: grid;
   gap: var(--space-2);
+  min-width: 0;
+}
+#personAttestationDialog .journey-existing-proof-group > h5 {
+  margin: 0;
+  color: var(--color-brand);
+  font: var(--weight-semibold) var(--text-md)/1.3 var(--font-ui);
 }
 #personAttestationDialog #personAttestationDialogContext {
   max-width: 100%;

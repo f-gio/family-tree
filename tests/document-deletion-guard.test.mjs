@@ -32,6 +32,18 @@ test("les associations personne, source, preuve, transcription et autres donnée
   ]);
 });
 
+test("une mention active est une référence de document indépendante et bloque la suppression", () => {
+  const documentItem = { id: "document-mention", personIds: [] };
+  const records = emptyRecords();
+  records.documentPersonMentions = [{
+    id: "mention-1", recordType: "mention", mentionId: "mention-1",
+    documentId: documentItem.id, personId: "person-mention", status: "active"
+  }];
+  const blockers = documentDeletionBlockers({ documentItem, records, snapshotComplete: true });
+  assert.ok(blockers.includes("d’autres données ou historiques"));
+  assert.match(blockers.at(-1), /suppression physique est suspendue/);
+});
+
 test("les attestations imbriquées et les collections auxiliaires ne sont pas ignorées", () => {
   const documentItem = { id: "document-attestation", personIds: [] };
   const records = emptyRecords();

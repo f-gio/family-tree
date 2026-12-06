@@ -108,11 +108,17 @@ test("les résidences, professions et événements répétés gardent leur ident
   }
   assert.notEqual(target(before, "person.residence.date", "p-1", "res-a").id,
     target(before, "person.residence.date", "p-1", "res-b").id);
+  assert.match(target(before, "person.residence.date", "p-1", "res-a").label, /Résidence à Varese · 1935/,
+    "chaque résidence est contextualisée dans le menu");
+  assert.match(target(before, "person.lifeEvent.date", "p-1", "event-1").label, /Recensement · 1935 · Varese/,
+    "l’événement répété expose son intitulé, sa date et son lieu");
   assert.equal(target(before, "person.lifeEvent.date", "p-1", "event-1").id,
     target(after, "person.lifeEvent.date", "p-1", "event-1").id);
 
   const profession = enumerateJustificationTargets({ people: [{ id: "p-1", professions: [{ id: "job-1", label: "Maçon", dateInfo: { type: "between", from: 1930, to: 1938 } }] }] });
   assert.ok(target(profession, "person.profession.label", "p-1", "job-1"));
+  assert.match(target(profession, "person.profession.label", "p-1", "job-1").label, /Profession : Maçon · entre 1930 et 1938/,
+    "chaque profession est contextualisée par son activité et sa période");
   assert.equal(target(profession, "person.profession.date", "p-1", "job-1").valueState, "present");
 });
 

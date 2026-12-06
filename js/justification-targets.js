@@ -7,6 +7,7 @@
 import { buildFactIdentityId, buildLegacyParentChildIdentityId } from "./genealogy-identities.js";
 import { normalizedParentChildLinks } from "./family-relations.js";
 import { NAME_VARIANT_KINDS, nameVariantLabel } from "./person-name-variants.js";
+import { formatGenealogyDate } from "./genealogy-date.js";
 
 export const JUSTIFICATION_TARGETS_SCHEMA_VERSION = 1;
 
@@ -319,6 +320,24 @@ function repeatedTargetId(ownerKind, ownerId, collection, memberId, targetType) 
   return buildFactIdentityId(`${ownerKind}.${collection}`, stableMember, targetType);
 }
 
+function repeatedContextLabel(collection, entry, targetType) {
+  const date = formatGenealogyDate(entry.dateInfo || entry.date || entry.periodInfo || null);
+  const place = [entry.place, entry.region, entry.country].filter(value => typeof value === "string" && value.trim()).join(", ");
+  if (collection === "residences") return `Résidence${place ? ` à ${place}` : ""}${date && date !== "—" ? ` · ${date}` : ""}`;
+  if (collection === "professions") {
+    const activity = String(entry.label || entry.profession || "Activité").trim();
+    return `Profession : ${activity}${date && date !== "—" ? ` · ${date}` : ""}${place ? ` · ${place}` : ""}`;
+  }
+  if (collection === "lifeEvents") {
+    const kind = ({
+      baptism: "Baptême", military: "Service militaire", mobilization: "Mobilisation",
+      demobilization: "Démobilisation", census: "Recensement", naturalization: "Naturalisation"
+    })[entry.kind] || entry.label || "Événement";
+    return `${kind}${date && date !== "—" ? ` · ${date}` : ""}${place ? ` · ${place}` : ""}`;
+  }
+  return "";
+}
+
 function addRepeatedField(targets, exclusions, { owner, ownerCollection, collection, entry, targetType, label, valueType, key, companion = null }) {
   const id = repeatedTargetId(owner.kind, owner.id, collection, entry.id, targetType);
   const path = { collection: ownerCollection, documentId: owner.id, fields: [collection, entry.id, key] };
@@ -342,7 +361,7 @@ function addRepeatedField(targets, exclusions, { owner, ownerCollection, collect
     state = valueState(value, { unknownString: valueType === "enum" });
   }
   targets.push({
-    id, targetType, label, valueType, owner, path, value, valueState: state,
+    id, targetType, label: repeatedContextLabel(collection, entry, targetType) || label, valueType, owner, path, value, valueState: state,
     factId: null,
     factIdentityCompatibility: "no-exact-existing-type",
     legacyFactCandidates: [],

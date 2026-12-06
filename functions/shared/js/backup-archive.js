@@ -15,7 +15,7 @@ export const BACKUP_COLLECTION_NAMES = Object.freeze([
   "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions",
   "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions",
   "genealogyFacts", "genealogyFactRevisions",
-  "genealogyProposals", "genealogyEvents", "genealogyNotifications"
+  "genealogyProposals", "genealogyEvents", "documentPersonMentions", "documentPersonMentionKeys", "genealogyNotifications"
 ]);
 
 export function compareBackupCaptureMarkers(before, after) {
@@ -37,7 +37,7 @@ const REQUIRED_COLLECTIONS = Object.freeze([
   "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions",
   "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions",
   "genealogyFacts", "genealogyFactRevisions",
-  "genealogyProposals", "genealogyEvents", "genealogyNotifications"
+  "genealogyProposals", "genealogyEvents", "documentPersonMentions", "documentPersonMentionKeys", "genealogyNotifications"
 ]);
 const HASH_PATTERN = /^[a-f0-9]{64}$/;
 const BASE_V4_FIELDS = ["format", "version", "exportedAt", "people", "families", "trees", "tasks", "documents"];
@@ -96,6 +96,13 @@ function inventoryFor(collections) {
   }]));
 }
 
+function canonicalMentionKeyId(data) {
+  const values = [data?.documentId, data?.personId, data?.role, data?.context];
+  if (!values.every(value => typeof value === "string" && !value.includes("/") && !value.includes("~"))) return null;
+  const keyId = `key_${values.join("~")}`;
+  return new TextEncoder().encode(keyId).byteLength <= 1500 ? keyId : null;
+}
+
 function collectReferences(collections, assets) {
   const errors = [];
   const warnings = [];
@@ -109,6 +116,7 @@ function collectReferences(collections, assets) {
   const assertions = new Map((collections.genealogyAssertions || []).map(item => [item.id, item]));
   const facts = new Map((collections.genealogyFacts || []).map(item => [item.id, item]));
   const events = new Map((collections.genealogyEvents || []).map(item => [item.id, item]));
+  const mentionKeys = new Map((collections.documentPersonMentionKeys || []).map(item => [item.id, item]));
   const peopleIds = new Set((collections.people || []).map(item => item.id));
   const relationIds = new Set();
   for (const family of collections.families || []) {
@@ -162,6 +170,45 @@ function collectReferences(collections, assets) {
     if (typeof proof.factId === "string" && proof.factType && Array.isArray(proof.personIds)
       && !proof.personIds.some(personId => buildFactIdentityId("person", personId, proof.factType) === proof.factId)) {
       warnings.push({ code: "FACT_REFERENCE_UNVERIFIED", objectId: proof.id, reference: proof.factId, message: `Le fait ${proof.factId} de la preuve ${proof.id} ne correspond pas aux identités déterministes des personnes associées` });
+    }
+  }
+
+  const mentions = new Map((collections.documentPersonMentions || []).map(item => [item.id, item]));
+  for (const mention of collections.documentPersonMentions || []) {
+    if (mention.recordType !== "mention" || mention.mentionId !== mention.id) {
+      errors.push({ code: "MENTION_SCHEMA_INVALID", objectId: mention.id, message: `La mention ${mention.id} n’a pas une identité d’archive cohérente` });
+      continue;
+    }
+    if (mention.duplicateKeyId !== canonicalMentionKeyId(mention)) {
+      errors.push({ code: "MENTION_KEY_INVALID", objectId: mention.id, reference: mention.duplicateKeyId, message: `La clé d’unicité de la mention ${mention.id} n’est pas canonique` });
+    }
+    if (!documents.has(mention.documentId)) errors.push({ code: "REFERENCE_MISSING", objectId: mention.id, reference: mention.documentId, message: `La mention ${mention.id} référence un document absent` });
+    if (!peopleIds.has(mention.personId)) errors.push({ code: "REFERENCE_MISSING", objectId: mention.id, reference: mention.personId, message: `La mention ${mention.id} référence une personne absente` });
+    const event = events.get(mention.eventId);
+    const eventType = mention.status === "retracted" ? "documentPersonMention.retracted"
+      : mention.version === 1 ? "documentPersonMention.created" : "documentPersonMention.revised";
+    if (!event || event.objectType !== "documentPersonMention" || event.objectId !== mention.id
+      || event.eventType !== eventType || event.newVersionId !== mention.eventId
+      || !event.mentionAfter || event.mentionAfter.mentionId !== mention.id
+      || event.mentionAfter.version !== mention.version || event.mentionAfter.status !== mention.status) {
+      errors.push({ code: "EVENT_MISSING", objectId: mention.id, reference: mention.eventId, message: `L’événement courant de la mention ${mention.id} est absent ou incohérent` });
+    }
+    const key = mentionKeys.get(mention.duplicateKeyId);
+    if (mention.status === "active") {
+      if (!key || key.recordType !== "uniqueKey" || key.mentionId !== mention.id
+        || key.documentId !== mention.documentId || key.personId !== mention.personId
+        || key.role !== mention.role || key.context !== mention.context) {
+        errors.push({ code: "MENTION_KEY_MISSING", objectId: mention.id, reference: mention.duplicateKeyId, message: `La clé d’unicité de la mention ${mention.id} est absente ou incohérente` });
+      }
+    } else if (key?.mentionId === mention.id) {
+      errors.push({ code: "MENTION_KEY_RETAINED", objectId: mention.id, reference: mention.duplicateKeyId, message: `La mention retirée ${mention.id} conserve une clé d’unicité active` });
+    }
+  }
+  for (const key of collections.documentPersonMentionKeys || []) {
+    const mention = mentions.get(key.mentionId);
+    if (!mention || mention.status !== "active" || mention.duplicateKeyId !== key.id
+      || key.keyId !== key.id || key.id !== canonicalMentionKeyId(key)) {
+      errors.push({ code: "MENTION_KEY_ORPHAN", objectId: key.id, reference: key.mentionId, message: `La clé d’unicité ${key.id} ne correspond pas à une mention active` });
     }
   }
 
