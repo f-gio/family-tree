@@ -92,6 +92,10 @@ window.__preciseProofTest = {
   placeValue() {
     return journeySourcePlaceControl?.getValue() || null;
   },
+  targetId(targetType, ownerId = "precise-a", collection = "", entryId = "") {
+    return journeyComposerTargets().find(item => item.targetType === targetType && item.owner?.id === ownerId
+      && (!collection || (item.path?.fields?.[0] === collection && item.path.fields[1] === entryId)))?.id || "";
+  },
   reset() {
     window.__preciseProofTest.createCalls = [];
     window.__preciseProofTest.deleteCalls = [];
@@ -106,7 +110,8 @@ window.__preciseProofTest = {
         id: "precise-a", firstName: "Ada", lastName: "Rossi", gender: "F", inTree: true,
         birthDateInfo: { type: "year", year: 1890 }, branch: "Ramo Rossi",
         birthAttestations: [{ id: "attestation-shared-proof", documentIds: ["precise-doc-1"], proofIds: ["precise-proof-seed"] }],
-        residences: [{ id: "precise-res", place: "Palermo", dateInfo: { type: "year", year: 1910 }, attestations: [] }],
+        residences: [{ id: "precise-res", place: "Palermo", region: "Sicilia", country: "Italia", countryCode: "IT",
+          dateInfo: { type: "year", year: 1910 }, attestations: [] }],
         professions: [{ id: "precise-job", label: "Cartographe", dateInfo: { type: "year", year: 1912 }, attestations: [] }],
         lifeEvents: [{ id: "precise-event", kind: "census", label: "Recensement", dateInfo: { type: "year", year: 1911 }, attestations: [] }]
       },
@@ -468,6 +473,33 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.ok(factLabels.some(label => label.includes("Est la mère de Carlo Benati")), "relation présentée en langage naturel et contextualisée");
     assert.ok(factLabels.every(label => !label.includes("~")), "aucun identifiant technique affiché");
 
+    /* R52 : un fait répété fournit au formulaire la copie initiale structurée
+       du lieu et de la date, sans toucher à la valeur officielle. */
+    const preciseResidence = await page.evaluate(() => window.__preciseProofTest.targetId(
+      "person.residence.place", "precise-a", "residences", "precise-res"
+    ));
+    assert.ok(preciseResidence, "résidence précise d’Ada disponible dans Recherches");
+    await page.locator("#journeyAssociationFact").selectOption(preciseResidence);
+    assert.equal(await page.locator("#journeyInfoPanel #journeySourceValue").inputValue(), "Palermo — Sicilia, Italia",
+      "R52 : le lieu structuré de la résidence est prérempli sans perte de région ni de pays");
+    assert.deepEqual(await page.evaluate(() => window.__preciseProofTest.placeValue()),
+      { text: "Palermo", placeInfo: { name: "Palermo", region: "Sicilia", country: "Italia", countryCode: "IT", geonamesId: null } },
+      "R52 : les métadonnées géographiques existantes sont conservées dans le contrôle");
+    assert.equal(await page.locator("#journeyInfoPanel #journeyDateYear").inputValue(), "1910",
+      "R52 : la date structurée de la résidence conserve sa précision annuelle");
+    assert.deepEqual((await page.evaluate(() => window.__preciseProofTest.residences("precise-a")))[0],
+      { id: "precise-res", place: "Palermo", region: "Sicilia", country: "Italia", countryCode: "IT",
+        dateInfo: { type: "year", year: 1910 }, attestations: [] },
+      "R52 : le préremplissage n’altère pas la résidence officielle");
+    const birthTargetId = await page.evaluate(() => window.__preciseProofTest.targetId("person.birth.date"));
+    await page.locator("#journeyInfoPanel #journeySourceValue").fill("Palermo modifié");
+    await page.locator("#journeyAssociationFact").selectOption(birthTargetId);
+    assert.ok(nativeDialogs.some(message => /Changer de fait remplacera les valeurs attestées/i.test(message)),
+      "R52 : le changement de cible avertit avant de remplacer une saisie déjà engagée");
+    await page.locator("#journeyAssociationFact").selectOption(preciseResidence);
+    assert.equal(await page.locator("#journeyInfoPanel #journeySourceValue").inputValue(), "Palermo — Sicilia, Italia",
+      "R52 : après confirmation, le nouveau fait recharge uniquement ses propres valeurs");
+
     /* Champ 3 : uniquement les documents sélectionnés, sans préremplissage
        quand plusieurs sont retenus. */
     assert.equal(await page.locator("#journeyAssociationDocument option").count(), 2, "deux documents retenus, l’un prérempli");
@@ -628,6 +660,10 @@ test("collecte globale en trois onglets : associations documentaires et relation
     const seedProofRow = page.locator("#journeyExistingProofGroups [data-journey-association]", { hasText: "Date de naissance" });
     await seedProofRow.locator("[data-journey-association-edit]").click();
     assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "Ada Rossi", "édition préremplie avec la personne concernée");
+    assert.equal(await page.locator("#journeyInfoPanel #journeyDateValue").inputValue(), "",
+      "R52 : l’édition d’un justificatif historiquement vide ne reprend pas la date officielle actuelle");
+    assert.equal(await page.locator("#journeyInfoPanel #journeyAttestedPlace").inputValue(), "",
+      "R52 : l’édition conserve le lieu attesté volontairement vide");
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").first().fill("1892");
     await page.locator("[data-journey-panel-close]").first().click();

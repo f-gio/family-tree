@@ -35,7 +35,7 @@ window.__personPageTest = {
       contextualFactId: journeyEditor?.contextualFactId || "",
       entryKind: journeyEditor?.entryKind || "",
       factId: journeyAttestationDraft.composerFactId,
-      associations: journeyAttestationDraft.associations.map(item => ({ documentId: item.documentId, sourceValue: item.sourceValue, key: item.key, interpretation: item.interpretation })),
+      associations: journeyAttestationDraft.associations.map(item => ({ documentId: item.documentId, sourceValue: item.sourceValue, relation: item.relation, key: item.key, interpretation: item.interpretation })),
       toast: document.getElementById("toastMessage")?.textContent || ""
     };
   },
@@ -1508,7 +1508,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       await page.locator('[data-journey-document-pick="person-page-pdf"]').click();
       await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
       await page.locator("#journeySourceValue").fill("Orino");
-      await page.locator("#journeyAssociationRelation").selectOption("supports");
+      assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : Confirme est la valeur contextuelle par défaut");
+      assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : le statut contextuel reste visible et inactif");
       await page.waitForTimeout(350);
       await capturePersonAttestation(page, "attestation-1280-person-informations.png");
       await page.locator("#personAttestationDialog [data-collection-next]").click();
@@ -1566,12 +1567,14 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForTimeout(350);
     await capturePersonAttestation(page, "attestation-390-person-informations.png");
     await page.locator("#journeySourceValue").fill("Orino");
-    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : Confirme est la valeur contextuelle par défaut");
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : la relation reste visible et verrouillée");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     assert.equal(await page.locator("#journeyAssociationDocument").inputValue(), "person-page-image",
       "le document suivant est déterminé par la sélection, sans second sélecteur");
     await page.locator("#journeySourceValue").fill("Varese");
-    await page.locator("#journeyAssociationRelation").selectOption("mentions");
+    assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : chaque document contextuel conserve Confirme");
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : la relation de la seconde provenance n’est pas modifiable");
     await page.locator("#journeyAssociationInterpretation").fill("Lecture incertaine, à vérifier sur l’original.");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.waitForFunction(() => document.querySelector('#personAttestationDialog [data-collection-step="summary"]')?.getAttribute("aria-current") === "step");
@@ -1628,6 +1631,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const pendingContext = await page.evaluate(() => window.__personPageTest.pendingAssociations());
     assert.deepEqual(pendingContext.map(item => item.documentId).sort(), ["person-page-image", "person-page-pdf"],
       "la provenance documentaire individuelle rejoint le brouillon Personne");
+    assert.ok(pendingContext.every(item => item.relation === "supports"),
+      "R55 : les associations contextuelles préparées conservent Confirme");
     assert.ok(pendingContext.some(item => item.interpretation?.includes("Registre consulté")),
       "le commentaire propre au registre est conservé dans le brouillon");
     assert.ok(pendingContext.some(item => item.interpretation?.includes("Lecture incertaine")),
@@ -1640,6 +1645,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       window.__personPageTest.createdProofs().filter(proof => ["person-page-pdf", "person-page-image"].includes(proof.documentId)));
     assert.deepEqual(persistedResidenceProofs.map(proof => proof.documentId).sort(),
       ["person-page-image", "person-page-pdf"], "les deux provenances individuelles sont écrites après Enregistrer Personne");
+    assert.ok(persistedResidenceProofs.every(proof => proof.relation === "supports"),
+      "R55 : Confirme est effectivement persisté pour chaque justificatif contextuel");
     assert.ok(persistedResidenceProofs.some(proof => proof.interpretation?.includes("Registre consulté")),
       "le commentaire propre au registre est conservé après écriture");
     assert.ok(persistedResidenceProofs.some(proof => proof.interpretation?.includes("Lecture incertaine à contrôler")),
@@ -1669,7 +1676,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(journey.residences[0].address || "", "", "la saisie détaillée non enregistrée n’est pas sauvegardée implicitement");
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-add], #personPageDetailedJourney [data-journey-edit], #personPageDetailedJourney [data-journey-delete], #personPageDetailedJourney [data-journey-attestation-add], #personPageDetailedJourney [data-journey-attestation-edit], #personPageDetailedJourney [data-journey-attestation-delete]').count(), 0, "actions et attestations en lecture seule masquées");
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-open-source]').count(), 0, "les attestations du nouveau formulaire ne portent plus de référence de source");
-    assert.equal(await page.locator('#personPageDetailedJourney [data-view-proof]').count(), 0, "les attestations du nouveau formulaire ne portent plus de référence de preuve");
+    assert.equal(await page.locator('#personPageDetailedJourney [data-view-proof]').count(), 2,
+      "R53/R54 : les deux justificatifs historiques du fait répété restent consultables depuis le parcours détaillé");
     assert.equal(await page.locator('#personPageResearch [data-view-proof]').count(), 3,
       "preuve historique et deux nouvelles provenances consultables depuis la fiche Personne");
     const titleColors = await page.evaluate(() => {
@@ -3095,9 +3103,10 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("#contextualDocumentLabel").count(), 0,
       "UX06 : le libellé isolé Document concerné est supprimé");
     if (attestationCaptureDir) await capturePersonAttestation(page, "attestation-1280-naissance-informations.png");
+    assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : Confirme est sélectionné en ajout contextuel");
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : la qualification contextuelle n’est pas modifiable");
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").fill("1890");
-    await page.locator("#journeyAssociationRelation").selectOption("supports");
     await page.locator("#journeyAssociationInterpretation").fill("Mention d’état civil vérifiée dans l’acte.");
     await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
     assert.equal(await page.locator('#journeyDocumentSelection [data-journey-document-remove="person-page-document"]').count(), 1,
@@ -3303,7 +3312,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").fill("1931");
-    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : décès contextuel proposé comme Confirme");
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : qualification du décès non modifiable");
     await page.locator("#journeyAssociationInterpretation").fill("Mention de décès portée sur l’acte.");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
@@ -3368,7 +3378,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").fill("1888");
-    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : union contextuelle proposée comme Confirme");
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : qualification de l’union non modifiable");
     await page.locator("#journeyAssociationInterpretation").fill("Date de l’union lue sur l’acte.");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
@@ -4116,7 +4127,8 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       throw new Error(`champ de valeur documentaire absent pour ${kind}: ${JSON.stringify(state)}`);
     }
     await page.locator("#journeySourceValue").fill(kind === "residence" ? "Orino" : kind === "profession" ? "Agricultrice" : "Baptême");
-    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", `R55 : ${kind} contextuel proposé comme Confirme`);
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, `R55 : qualification ${kind} contextuelle non modifiable`);
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
     await page.locator(`[data-contextual-document-comment="${documentId}"]`).fill(comment);
@@ -4514,11 +4526,18 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       const mobileFundamental = await page.evaluate(() => ({
         openIsBirth: document.querySelector("#personPageTimeline .timeline-jalon.is-open [data-life-event]")?.dataset.lifeEvent === "birth",
         detailedOpen: document.querySelectorAll("#personPageTimeline .timeline-jalon.is-open [data-journey-event-id]").length > 0,
-        text: document.querySelector("#personPageTimeline .timeline-jalon.is-open .timeline-accordion-content")?.innerText || ""
+        proofCount: document.querySelectorAll("#personPageTimeline .timeline-jalon.is-open .timeline-accordion-content [data-view-proof]").length,
+        text: document.querySelector("#personPageTimeline .timeline-jalon.is-open .timeline-accordion-content")?.innerText || "",
+        nonProofText: (() => {
+          const content = document.querySelector("#personPageTimeline .timeline-jalon.is-open .timeline-accordion-content")?.cloneNode(true);
+          content?.querySelectorAll("[data-view-proof]").forEach(node => node.remove());
+          return content?.innerText || "";
+        })()
       }));
       assert.equal(mobileFundamental.openIsBirth, true, `${width}px : Naissance ouverte`);
       assert.equal(mobileFundamental.detailedOpen, false, `${width}px : seul un événement ouvert`);
-      assert.doesNotMatch(mobileFundamental.text, /Naissance/, `${width}px : titre non répété dans le panneau`);
+      assert.doesNotMatch(mobileFundamental.nonProofText, /Naissance/, `${width}px : titre non répété dans le texte descriptif du panneau`);
+      assert.ok(mobileFundamental.proofCount >= 1, `${width}px : justificatif exact consultable depuis l’événement (${mobileFundamental.text})`);
       assert.match(mobileFundamental.text, /naissance/, `${width}px : document de Naissance accessible dans le panneau`);
       await page.locator('#personPageTimeline [data-life-event="birth"]').evaluate(button => button.click());
       await page.waitForFunction(() => document.querySelectorAll("#personPageTimeline .timeline-jalon.is-open").length === 0);

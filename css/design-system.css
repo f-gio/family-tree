@@ -10230,6 +10230,70 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #personAttestationDialog .attestation-contextual-content .attestation-reference-date {
   background: var(--collection-n3);
 }
+#personAttestationDialog .attestation-form--contextual #collectionInformations > .collection-functional-block {
+  gap: var(--space-4);
+}
+#personAttestationDialog .attestation-form--contextual .attestation-contextual-content {
+  padding: var(--space-4);
+}
+#personAttestationDialog .attestation-clearable-field {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+#personAttestationDialog .attestation-clearable-field > input.field {
+  box-sizing: border-box;
+  width: 100%;
+  padding-inline-end: calc(var(--control-touch) + var(--space-2));
+}
+#personAttestationDialog .attestation-clearable-field > .person-native-date-control {
+  display: block;
+  width: 100%;
+}
+#personAttestationDialog .attestation-field-clear {
+  position: absolute;
+  inset-inline-end: 2px;
+  top: 50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-touch);
+  min-width: var(--control-touch);
+  height: var(--control-touch);
+  min-height: var(--control-touch);
+  padding: 0;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font: var(--weight-medium) 22px/1 var(--font-ui);
+  cursor: pointer;
+}
+#personAttestationDialog .attestation-field-clear[hidden] {
+  display: none;
+}
+#personAttestationDialog .attestation-field-clear:hover {
+  background: var(--color-surface-muted);
+}
+#personAttestationDialog .attestation-field-clear:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: -2px;
+}
+#personAttestationDialog .attestation-date-clear-unknown {
+  position: static;
+  transform: none;
+  margin-inline-start: auto;
+}
+@media (max-width: 760px) {
+  #personAttestationDialog .attestation-form--contextual .attestation-contextual-content {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+}
 #personAttestationDialog .attestation-doc-panel,
 #personAttestationDialog .attestation-selected-docs {
   background: var(--collection-n2);

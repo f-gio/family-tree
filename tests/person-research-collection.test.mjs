@@ -44,7 +44,11 @@ window.__mission001 = {
   },
   seed() {
     people = [{ id: "mission-person", firstName: "Ada", lastName: "Rossi", gender: "F",
-      birthDateInfo: { type: "year", year: 1890 }, place: "Palermo", inTree: true,
+      birthDate: "1890", place: "Palermo", inTree: true,
+      residences: [{ id: "mission-residence", place: "Palermo", dateInfo: { type: "year", year: 1910 },
+        attestations: [{ id: "mission-residence-attestation", proofIds: ["mission-proof-residence"] }] }],
+      lifeEvents: [{ id: "mission-military", kind: "military", dateInfo: { type: "year", year: 1914 },
+        attestations: [{ id: "mission-military-attestation", proofIds: ["mission-proof-military"] }] }],
       updatedByName: "Compte de test" }];
     families = [];
     documents = [
@@ -66,11 +70,21 @@ window.__mission001 = {
       sourceDocuments: [{ id: "mission-source-a", data: {
         title: "Source synthétique", documentIds: ["mission-doc-a"]
       } }], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [],
-      genealogyProofs: [{ id: "mission-proof-a", data: {
-        id: "mission-proof-a", factId: "fact~person~mission-person~birth.date", factType: "person.birth.date",
-        personIds: ["mission-person"], documentId: "mission-doc-a", relation: "supports",
-        technicalStatus: "active", sourceValue: "1890", interpretation: ""
-      } }],
+      genealogyProofs: [
+        { id: "mission-proof-a", data: {
+          id: "mission-proof-a", factId: "fact~person~mission-person~birth.date", factType: "person.birth.date",
+          personIds: ["mission-person"], documentId: "mission-doc-a", relation: "supports",
+          technicalStatus: "active", sourceValue: "1890", interpretation: ""
+        } },
+        { id: "mission-proof-residence", data: {
+          id: "mission-proof-residence", factType: "residence", documentId: "mission-doc-b",
+          technicalStatus: "active", sourceValue: { value: "Palermo" }
+        } },
+        { id: "mission-proof-military", data: {
+          id: "mission-proof-military", factType: "military", documentId: "mission-doc-b",
+          technicalStatus: "active", sourceValue: { value: "Service militaire" }
+        } }
+      ],
       genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [],
       genealogyAssertions: [{ id: "mission-assertion-a", documentId: "mission-doc-a", sourceId: "mission-source-a",
         subjectPersonIds: ["mission-person"], revisionId: "mission-assertion-revision-1", version: 1, state: "active" }],
@@ -138,7 +152,7 @@ window.__mission001 = {
       documentIds: [...journeyAttestationDraft.documentIds],
       associationDrafts: journeyAttestationDraft.associations.map(item => ({
         key: item.key, documentId: item.documentId, factId: item.factId,
-        sourceValue: structuredClone(item.sourceValue), existing: item.existing,
+        sourceValue: structuredClone(item.sourceValue), relation: item.relation, existing: item.existing,
         pendingRevision: item.pendingRevision, proofId: item.proofId
       })),
       targets: journeyComposerTargets().map(item => ({ id: item.id, factId: item.factId, targetType: item.targetType })),
@@ -317,10 +331,15 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.screenshot({ path: join(captureDir, "T01-consultation-desktop.png"), animations: "disabled" });
 
     assert.equal(await page.locator("#personPageResearch [data-person-research-collect]").count(), 0, "T01 : pas d’ajout en consultation");
-    assert.equal(await page.locator("#personPageResearch [data-view-proof]").count(), 1, "T02 : justificatif existant consultable");
+    assert.equal(await page.locator("#personPageResearch [data-view-proof]").count(), 3,
+      "R53 : preuve récente et justificatifs historiques de résidence et service militaire consultables sans duplication");
+    assert.equal(await page.locator('#personPageResearch [data-view-proof="mission-proof-residence"]').count(), 1,
+      "R53 : le justificatif historique de résidence référencé dans son attestation est visible");
+    assert.equal(await page.locator('#personPageResearch [data-view-proof="mission-proof-military"]').count(), 1,
+      "R53 : le justificatif historique de service militaire référencé dans son attestation est visible");
     assert.equal(await page.locator("#personPageResearch button[data-edit-genealogy-proof]").count(), 0,
       "D20 : aucune action de modification ambiguë en mode Consultation");
-    await page.locator("#personPageResearch [data-view-proof]").click();
+    await page.locator('#personPageResearch [data-view-proof="mission-proof-a"]').click();
     await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
     await page.locator("#proofPageBackBtn").click();
     await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
@@ -336,6 +355,103 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.equal(contextualCaseA.subject, "person:mission-person", "D08 : la personne du fait reste présélectionnée");
     assert.equal(contextualCaseA.editor.contextualFactId, "fact~person~mission-person~birth.date",
       "D08 : le fait de naissance reste précisément ciblé");
+    assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports",
+      "R55 : l’ajout contextuel sélectionne Confirme");
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true,
+      "R55 : Confirme reste visible mais non modifiable dans le parcours contextuel");
+    assert.equal(await page.locator("#journeyDateYear").inputValue(), "1890",
+      "R52 : la date officielle est copiée en conservant sa précision Année");
+    assert.equal(await page.locator("#journeyAttestedPlace").inputValue(), "Palermo",
+      "R52 : le lieu officiel disponible est prérempli comme valeur attestée modifiable");
+    await page.locator('#journeyQuickDocumentList [data-journey-document-pick="mission-doc-a"]').click();
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.waitForFunction(() => !document.querySelector("#personAttestationDialog #collectionInformations").hidden);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const spacingDesktop = await page.evaluate(() => {
+      const dialog = document.querySelector("#personAttestationDialog");
+      const heading = dialog?.querySelector("#collectedSectionTitle")?.closest(".collected-step-heading");
+      const panel = dialog?.querySelector("#collectionInformations .attestation-contextual-content");
+      const firstLabel = dialog?.querySelector("#journeyDateYear")?.closest("label");
+      const innerPanel = panel?.querySelector("#journeyInfoPanel");
+      if (!heading || !panel || !firstLabel || !innerPanel) return null;
+      const headingBox = heading.getBoundingClientRect();
+      const panelBox = panel.getBoundingClientRect();
+      const labelBox = firstLabel.getBoundingClientRect();
+      const innerPanelBox = innerPanel.getBoundingClientRect();
+      const style = getComputedStyle(panel);
+      return {
+        headingToPanel: panelBox.top - headingBox.bottom,
+        panelToContent: innerPanelBox.top - panelBox.top - parseFloat(style.borderTopWidth),
+        labelAfterDateControls: labelBox.top - innerPanelBox.top,
+        innerPanelMarginTop: getComputedStyle(innerPanel).marginTop,
+        paddingTop: style.paddingTop,
+      };
+    });
+    assert.equal(spacingDesktop.headingToPanel, 16, `R51 : écart réellement rendu titre-conteneur (${JSON.stringify(spacingDesktop)})`);
+    assert.equal(spacingDesktop.panelToContent, 16, `R51 : contenu du formulaire à 16 px du conteneur (${JSON.stringify(spacingDesktop)})`);
+    assert.equal(spacingDesktop.innerPanelMarginTop, "0px", "R51 : aucune marge historique ne s’ajoute à l’intérieur du formulaire");
+    assert.equal(spacingDesktop.paddingTop, "16px", "R51 : marge intérieure desktop de 16 px");
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const spacingTablet = await page.evaluate(() => {
+      const dialog = document.querySelector("#personAttestationDialog");
+      const heading = dialog?.querySelector("#collectedSectionTitle")?.closest(".collected-step-heading");
+      const panel = dialog?.querySelector("#collectionInformations .attestation-contextual-content");
+      const innerPanel = panel?.querySelector("#journeyInfoPanel");
+      const label = dialog?.querySelector("#journeyDateYear")?.closest("label");
+      return { heading: heading?.getBoundingClientRect(), panel: panel?.getBoundingClientRect(),
+        innerPanel: innerPanel?.getBoundingClientRect(),
+        label: label?.getBoundingClientRect(), padding: panel && getComputedStyle(panel).paddingTop,
+        borderTop: panel && parseFloat(getComputedStyle(panel).borderTopWidth) };
+    });
+    assert.equal(spacingTablet.panel.top - spacingTablet.heading.bottom, 16, "R51 : écart tablette réellement rendu de 16 px");
+    assert.equal(spacingTablet.innerPanel.top - spacingTablet.panel.top - spacingTablet.borderTop, 16, "R51 : contenu du formulaire à 16 px du conteneur tablette");
+    assert.equal(spacingTablet.padding, "16px", "R51 : marge intérieure tablette de 16 px");
+    await page.setViewportSize({ width: 375, height: 812 });
+    const spacingMobile = await page.locator("#personAttestationDialog #collectionInformations .attestation-contextual-content")
+      .evaluate(panel => ({ padding: getComputedStyle(panel).paddingTop, border: getComputedStyle(panel).borderTopWidth }));
+    assert.equal(spacingMobile.padding, "0px", "R51 : la présentation mobile V69 ne réintroduit pas de padding de conteneur");
+    assert.equal(spacingMobile.border, "0px", "R51 : la présentation mobile V69 ne réintroduit pas de conteneur intermédiaire");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const clearLabels = await page.locator("#journeyInfoPanel .attestation-field-clear:visible")
+      .evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")));
+    assert.ok(clearLabels.includes("Effacer l’année attestée") && clearLabels.includes("Effacer le lieu attesté"),
+      `R52 : les croix ont un nom accessible explicite (${JSON.stringify(clearLabels)})`);
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ width, height: 812 });
+      const responsiveClear = await page.locator("#journeyInfoPanel .attestation-field-clear:visible")
+        .evaluateAll(buttons => buttons.map(button => {
+          const rect = button.getBoundingClientRect();
+          return { width: rect.width, height: rect.height };
+        }));
+      const horizontalOverflow = await page.locator("#personAttestationDialog .person-attestation-modal-body")
+        .evaluate(body => body.scrollWidth - body.clientWidth);
+      assert.equal(responsiveClear.length, 2, `R52 : date et lieu ont une croix visible à ${width}px`);
+      assert.ok(responsiveClear.every(rect => rect.width >= 44 && rect.height >= 44),
+        `R52 : cibles tactiles ≥44 px à ${width}px (${JSON.stringify(responsiveClear)})`);
+      assert.equal(horizontalOverflow, 0, `R52 : aucun débordement horizontal du formulaire à ${width}px`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const dateClear = page.locator('#journeyInfoPanel [data-clear-attested-value="date"]:visible');
+    await dateClear.focus();
+    await page.keyboard.press("Enter");
+    await page.locator('#journeyInfoPanel [data-clear-attested-value="place"]').click();
+    await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    assert.equal(await page.locator("#journeyDateYear").inputValue(), "",
+      "R52 : une date effacée n’est pas réinjectée après le rendu du panneau");
+    assert.equal(await page.locator("#journeyAttestedPlace").inputValue(), "",
+      "R52 : un lieu effacé n’est pas réinjecté après le rendu du panneau");
+    await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
+    await page.locator("#journeyInfoPanel #journeyDateYear").fill("1890");
+    await page.locator("#journeyInfoPanel #journeyAttestedPlace").fill("Palermo");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    const stagedContextualProofs = await page.evaluate(() => window.__mission001.context().associationDrafts);
+    assert.ok(stagedContextualProofs.some(proof => proof.factId === "fact~person~mission-person~birth.date"
+      && proof.relation === "supports"),
+    "R55 : Confirme est conservé comme relation supports dans le justificatif préparé malgré le contrôle désactivé");
+    assert.equal(await page.evaluate(() => window.__mission001.proofWrites.length), 0,
+      "R54/R55 : l’ajout contextuel reste dans le brouillon Personne, sans écriture prématurée");
+    await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
     await page.addStyleTag({ content: `
       #personAttestationDialog .attestation-pick-row {
         height: var(--control-touch) !important;
@@ -497,6 +613,14 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.match(await firstSuggestion.innerText(), /Ada Rossi/, "D04 : la personne actuelle est proposée en premier");
     assert.equal(await firstSuggestion.getAttribute("aria-selected"), "false",
       "D02/D03 : la suggestion est visible mais non sélectionnée");
+    await firstSuggestion.click();
+    await page.locator("#journeyAssociationFact").selectOption("fact~person~mission-person~birth.date");
+    assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), false,
+      "R55 : la qualification reste active depuis Recherches");
+    assert.equal(await page.locator("#journeyDateYear").inputValue(), "1890",
+      "R52 : le fait sélectionné depuis Recherches préremplit sa date officielle");
+    assert.equal(await page.locator("#journeyAttestedPlace").inputValue(), "Palermo",
+      "R52 : le fait sélectionné depuis Recherches préremplit son lieu disponible");
     await page.locator("[data-journey-attestation-cancel]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     const assertionEdit = page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]');

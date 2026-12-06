@@ -93,6 +93,17 @@ Adaptation locale N2, limitée à `#personAttestationDialog` et aux largeurs CSS
 
 **Statut :** adaptation locale mobile; les rendus desktop/tablette sont préservés par le scénario ciblé. Aucun lien REC n’est inventé; les réserves humaines antérieures restent ouvertes.
 
+### Correction locale V71 — formulaire contextuel de justificatif (6 décembre 2026)
+
+Adaptation N2 limitée à `#personAttestationDialog` et au formulaire contextuel existant. Aucun token, couleur, géométrie générale de modale ou composant partagé hors de cette fenêtre n’est modifié.
+
+| Retouche | Règle locale | Périmètre et statut |
+|---|---|---|
+| R51 — espacements | `16 px` entre le titre et le conteneur, `16 px` d’espace intérieur supérieur sur desktop/tablette; présentation simplifiée V69 préservée sous 760 px. Le rendu contextuel n’insère pas le wrapper vide des choix d’action, qui ajoutait un rang/gap sans contenu. | Ajout et modification dans le moteur commun. La mesure porte les rectangles rendus; aucune dimension de modale n’est changée. |
+| R52 — effacement attesté | Croix sombre sans bordure, superposée dans le champ, nom accessible explicite, focus visible et cible `44 × 44 px`; masquée lorsque la valeur est vide. | Dates/périodes, texte et lieux du seul formulaire de justification. La valeur et ses métadonnées sont effacées ensemble, sans action sur le fait officiel. |
+
+**Qualification technique :** les tests Playwright `tests/person-research-collection.test.mjs` et `tests/justification-precise-association.test.mjs` utilisent des données synthétiques et mesurent le rendu à 1440, 768, 390, 375 et 320 px; vérification unitaire ciblée des associations. Résultats et mesures détaillés dans `maintenance-recette/MISSION-001E-V71-ACCEPTANCE.md`. Cette simulation Chromium ne vaut ni essai physique, ni revue exhaustive par lecteur d’écran, ni validation humaine de recette.
+
 ### Correction des non-conformités V68 — UX-R39/R40 (6 décembre 2026)
 
 Adaptation locale à `#personAttestationDialog`, strictement sous 760 px. R38 est conservé; aucun token global, couleur, icône ou style à partir de 760 px n’est modifié.
