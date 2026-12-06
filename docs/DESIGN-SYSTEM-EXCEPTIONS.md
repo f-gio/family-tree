@@ -64,6 +64,21 @@ Cette adaptation est strictement limitée à `#personAttestationDialog`; elle ne
 
 **Statut :** la palette N1/N2/N3 est validée pour cette modale uniquement; elle n’est pas étendue aux autres interfaces et le Design System v2.7 n’est pas modifié. La couverture durable repose sur `tests/document-collection-ui.test.mjs`, qui doit accompagner toute évolution ultérieure de cette modale. Les réserves humaines V64/V65 mentionnées ci-dessus restent ouvertes.
 
+### Adaptation mobile V67 — collecte documentaire et Recherches (6 décembre 2026)
+
+Adaptation locale N2, limitée aux largeurs CSS de **320 à 759 px**; aucune règle globale ni aucun token du Design System n’est modifié. Le seuil 760 px reste celui déjà utilisé par la feuille. La présentation V66 à 760 px et plus est gelée; les variantes tactiles/tablette ne sont pas ciblées.
+
+| Interface | Adaptation V67 | Contenu et cadres conservés |
+|---|---|---|
+| Recherches sur la fiche Personne | Dans le chemin mobile existant, le bouton secondaire pleine largeur conserve son icône plus, adopte le libellé visible « Ajouter » et garde une cible de 44 px minimum et l’écart après les tuiles. | Titre unique, conteneur et tuiles, comportement de collecte et état vide. Les autres CTA et le chemin large ne changent pas. |
+| Documents | Les cadres intermédiaires des trois groupes deviennent des sections sur N1 avec traits séparateurs; la grille s’empile sur mobile. | Groupements, rangées/tuiles, sélection, recherche, création, résultats, documents sélectionnés et leurs contrôles. Les tuiles et champs individuels restent blancs. |
+| Informations, Justifier et Relever | Enveloppes décoratives retirées des panneaux de formulaire et des listes; les fieldsets sémantiques sont conservés et présentés avec séparateur. L’aide Justifier exactement redondante avec le placeholder est masquée. | Titres, champs blancs, libellés/labels, actions, suggestions et leurs surfaces, données préparées, état vide, interactions et protections du brouillon. |
+| Commentaires contextuels et Récapitulatif autonome | Titres internes standardisés à 14 px / 600 / couleur marque; les groupes imbriqués deviennent des sections sur N1, séparées par un trait. Le compteur des documents du récapitulatif est visible sur mobile; le compteur supérieur d’informations préparées est masqué lorsqu’une liste le répète. | Champ de commentaire blanc/bordé (min. 96 px), tuiles blanches, miniatures/substitutions, compteurs utiles, actions, espaces déjà validés et groupes sémantiques. Un document ne reçoit pas de séparateur superflu. |
+
+**Qualification technique :** `tests/document-collection-ui.test.mjs` passe en entier (13 tests, 0 échec), avec données synthétiques dans Chromium headless. Contrôles CSS/rendu aux largeurs 320, 375, 390 et 430 px; Recherches également à 759/760, 961, 1024, 1180 et 1440 px; états vides/remplis, commentaire unique/multiple, nom documentaire long, cibles et débordement horizontal sont exercés. Les captures V66 et V67 restent locales sous `C:\Users\François\AppData\Local\Temp\opencode\MISSION-001D-UX-V67`; elles ne sont pas un essai Safari/iOS, une validation clavier/technologies d’assistance ni une recette humaine. Les comparaisons Desktop/tablette et contrôles de livraison sont consignés dans `maintenance-recette/MISSION-001D-UX-V67-ACCEPTANCE.md`.
+
+**Statut :** adaptation mobile uniquement; aucune extension à une autre interface et aucune modification du Design System v2.7. La recette humaine sur smartphone demeure ouverte; les réserves V64, la mission 001E et LOT 01 bis ne sont pas clôturés.
+
 ## Corrections et réserves maintenues ouvertes
 
 Ces éléments sont suivis, non implémentés par la consolidation DS:

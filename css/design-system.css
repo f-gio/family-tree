@@ -7507,6 +7507,7 @@ details.tree-quality-category:not([open]) .tree-quality-scroll { display: none; 
 .person-detail-badges { display: contents; }
 .person-detail-badge.person-detail-status { display: none; }
 .person-document-add-label-mobile { display: none; }
+.person-document-add-label-compact { display: none; }
 .timeline-age { display: none; }
 .person-detail-header-actions { flex-wrap: wrap; max-width: 30rem; }
 .person-detail-header-actions > .btn { min-height: var(--control-touch); white-space: nowrap; }
@@ -10250,5 +10251,169 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 @media (max-width: 760px) {
   #personAttestationDialog .contextual-document-comments .collection-summary-block {
     padding: var(--space-3);
+  }
+}
+
+/* V67 — adaptations strictement limitées au mobile DS (320–759 px).
+   La structure interactive reste commune; seuls les cadres décoratifs N2
+   redondants deviennent des sections sur N1. */
+#personAttestationDialog #collectionSummaryDocumentCount { display: none; }
+@media (max-width: 759px) {
+  .person-page-edit-host #genealogyProposeProofForPersonBtn {
+    width: 100%;
+    min-height: var(--control-touch);
+  }
+  .person-document-add-label-mobile { display: none !important; }
+  .person-document-add-label-compact { display: inline !important; }
+
+  #personAttestationDialog > .person-attestation-modal-body {
+    padding-inline: var(--space-3);
+  }
+  #personAttestationDialog .attestation-panel-title-row h5,
+  #personAttestationDialog .collected-prepared-items > h5,
+  #personAttestationDialog .collection-summary-block > h5 {
+    color: var(--color-brand);
+    font-family: var(--font-ui);
+    font-size: var(--text-md);
+    font-weight: var(--weight-medium);
+  }
+  #personAttestationDialog #collectionSummaryDocumentsTitle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  #personAttestationDialog #collectionSummaryDocumentCount {
+    display: inline-flex;
+  }
+
+  /* Documents : trois groupes sur N1, séparés par des traits; les lignes
+     documentaires restent des unités individuelles. */
+  #personAttestationDialog .attestation-doc-panels {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  #personAttestationDialog .attestation-doc-panel,
+  #personAttestationDialog .attestation-selected-docs {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  #personAttestationDialog .attestation-doc-panel + .attestation-doc-panel,
+  #personAttestationDialog .attestation-selected-docs {
+    margin-top: 0;
+    padding-top: var(--space-4);
+    border-top: var(--border-subtle);
+  }
+  #personAttestationDialog .attestation-association-list,
+  #personAttestationDialog .attestation-document-selection {
+    gap: var(--space-2);
+  }
+  /* Informations et formulaires : retirer uniquement les enveloppes; garder
+     les fieldsets sémantiques et les composants blancs individuellement. */
+  #personAttestationDialog .collection-functional-block,
+  #personAttestationDialog .collection-functional-block > .attestation-form-panel,
+  #personAttestationDialog #journeyPanelActions,
+  #personAttestationDialog .collected-items-list,
+  #personAttestationDialog .collected-prepared-items > .collected-items-list,
+  #personAttestationDialog .attestation-panel[data-journey-attestation-panel] {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  #personAttestationDialog .collection-functional-block {
+    gap: 0;
+  }
+  #personAttestationDialog .collection-functional-block > .attestation-form-panel {
+    gap: 0;
+  }
+  #personAttestationDialog .collected-action-panel:not([hidden]) {
+    margin-top: 0;
+    padding-top: var(--space-4);
+    border-top: var(--border-subtle);
+  }
+  #personAttestationDialog .collected-prepared-items {
+    margin: 0;
+    padding: var(--space-4) 0 0;
+    border-top: var(--border-subtle);
+  }
+  #personAttestationDialog .collected-prepared-items > .collected-items-list {
+    gap: var(--space-2);
+  }
+  #personAttestationDialog #collectionInformations:has(.collected-prepared-items:not([hidden])) #collectedSummaryText {
+    display: none;
+  }
+  #personAttestationDialog #journeyInfoPanel [data-attestation-field="subject"] .attestation-section-desc {
+    display: none;
+  }
+  #personAttestationDialog .collected-subjects {
+    margin-top: var(--space-4);
+    padding: var(--space-4) 0 0;
+    border: 0;
+    border-top: var(--border-subtle);
+    border-radius: 0;
+    background: transparent;
+  }
+  #personAttestationDialog .collected-subjects > legend {
+    padding-inline: 0;
+  }
+  #personAttestationDialog .collected-unknown-person {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  /* Commentaires contextuels et récapitulatif autonome: titres sur N1,
+     séparateurs entre groupes, champs et tuiles restent blancs. */
+  #personAttestationDialog .collection-summary-block {
+    gap: var(--space-3);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  #personAttestationDialog .collection-summary-block ~ .collection-summary-block {
+    margin-top: 0;
+    padding-top: var(--space-4);
+    border-top: var(--border-subtle);
+  }
+  #personAttestationDialog #collectionSummary > .collection-summary-comment {
+    padding-top: var(--space-4);
+    border-top: var(--border-subtle);
+  }
+  #personAttestationDialog .collection-summary-content {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  #personAttestationDialog .collection-summary-documents {
+    gap: var(--space-2);
+  }
+  #personAttestationDialog .collection-summary-documents .attestation-document-chip {
+    background: var(--collection-n3);
+  }
+  #personAttestationDialog .contextual-document-comments {
+    gap: 0;
+  }
+  #personAttestationDialog .contextual-document-comments .collection-document-comment {
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  #personAttestationDialog .contextual-document-comments .collection-document-comment ~ .collection-document-comment {
+    margin-top: var(--space-2);
+    padding-top: var(--space-2);
+    border-top: var(--border-subtle);
   }
 }

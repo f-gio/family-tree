@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { chromium, webkit } from "playwright";
@@ -419,7 +419,7 @@ window.__collectionUiTest = {
       closeHeight: close ? Math.round(close.getBoundingClientRect().height) : 0
     };
   },
-  showContextualCommentPreview() {
+  showContextualCommentPreview(documentCount = 2) {
     const previous = {
       contextualMode: journeyEditor?.contextualMode,
       associations: journeyAttestationDraft.associations,
@@ -428,7 +428,7 @@ window.__collectionUiTest = {
       step: journeyAttestationDraft.step
     };
     journeyEditor.contextualMode = true;
-    journeyAttestationDraft.documentIds = documents.slice(0, 2).map(record => record.id);
+    journeyAttestationDraft.documentIds = documents.slice(0, documentCount).map(record => record.id);
     journeyAttestationDraft.associations = journeyAttestationDraft.documentIds.map(documentId => ({ documentId }));
     journeyAttestationDraft.contextualComments = {};
     journeyAttestationDraft.step = "summary";
@@ -637,6 +637,44 @@ window.__collectionUiTest = {
       visibleSave: (() => { const button = document.querySelector("[data-journey-attestation-save]"); return Boolean(button && !button.hidden); })()
     };
   },
+  showEmptySummaryDocuments() {
+    const previous = {
+      documentIds: [...journeyAttestationDraft.documentIds],
+      associations: journeyAttestationDraft.associations.map(item => ({ ...item })),
+      step: journeyAttestationDraft.step
+    };
+    journeyAttestationDraft.documentIds = [];
+    journeyAttestationDraft.associations = [];
+    journeyAttestationDraft.step = "summary";
+    renderCollectionSummary();
+    refreshCollectionNavigation();
+    return previous;
+  },
+  restoreSummaryDocuments(previous) {
+    journeyAttestationDraft.documentIds = previous.documentIds;
+    journeyAttestationDraft.associations = previous.associations;
+    journeyAttestationDraft.step = previous.step;
+    renderCollectionSummary();
+    refreshCollectionNavigation();
+  },
+  showEmptyInformationPreview() {
+    this.emptyInformationPreview = {
+      associations: journeyAttestationDraft.associations.map(item => ({ ...item })),
+      states: new Map([...activeDocumentCollectionStates].map(([id, state]) => [id, clonePersonSessionValue(state)]))
+    };
+    journeyAttestationDraft.associations = [];
+    activeDocumentCollectionStates.clear();
+    renderCollectedSection();
+    return true;
+  },
+  restoreInformationPreview() {
+    const previous = this.emptyInformationPreview;
+    this.emptyInformationPreview = null;
+    journeyAttestationDraft.associations = previous.associations;
+    activeDocumentCollectionStates.clear();
+    for (const [id, state] of previous.states) activeDocumentCollectionStates.set(id, state);
+    renderCollectedSection();
+  },
   collectionState() {
     return {
       step: journeyAttestationDraft.step,
@@ -774,7 +812,7 @@ window.__collectionUiTest = {
     const style = getComputedStyle(element);
     const rect = element.getBoundingClientRect();
     return {
-      text: element.textContent.trim(),
+      text: element.querySelector(".attestation-badge") ? element.firstChild.textContent.trim() : element.textContent.trim(),
       fontFamily: style.fontFamily,
       fontSize: style.fontSize,
       fontWeight: style.fontWeight,
@@ -820,6 +858,10 @@ window.__collectionUiTest = {
         ...this.boxStyle(block),
         title: this.collectionTitleStyle(block.querySelector(":scope > h5"))
       })),
+      documentCount: (() => {
+        const count = step.querySelector("#collectionSummaryDocumentCount");
+        return count ? { text: count.textContent.trim(), display: getComputedStyle(count).display } : null;
+      })(),
       overflow: Math.max(step.scrollWidth - step.clientWidth, dialog.scrollWidth - dialog.clientWidth)
     };
   },
@@ -851,7 +893,9 @@ window.__collectionUiTest = {
             minHeight: fieldStyle.minHeight,
             height: fieldRect.height
           },
-          gaps: { titleToLabel: labelRect.top - titleRect.bottom, labelToField: fieldRect.top - labelRect.bottom }
+          gaps: { titleToLabel: labelRect.top - titleRect.bottom, labelToField: fieldRect.top - labelRect.bottom },
+          titleTop: titleRect.top,
+          fieldBottom: fieldRect.bottom
         };
       }),
       referenceFieldRadius: referenceField ? getComputedStyle(referenceField).borderTopLeftRadius : "",
@@ -882,6 +926,40 @@ window.__collectionUiTest = {
       editHostVisible: !$("personPageEditHost").hidden,
       attestationAddButtons: document.querySelectorAll("#personPageDetailedJourney [data-journey-attestation-add]").length
     };
+  },
+  personResearchPresentation() {
+    const section = document.getElementById("personGenealogyEvidenceSection");
+    const button = document.getElementById("genealogyProposeProofForPersonBtn");
+    const tiles = [...(section?.querySelectorAll("#personGenealogyEvidenceList > *") || [])];
+    const rect = element => {
+      const box = element?.getBoundingClientRect();
+      return box ? { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) } : null;
+    };
+    return {
+      viewportWidth: window.innerWidth,
+      sectionHeadings: [...document.querySelectorAll("#personPageEditHost h3, #personGenealogyEvidenceSection h4")]
+        .filter(element => element.textContent.trim() === "Recherches").length,
+      sectionHeadingInside: section?.querySelector("h4")?.textContent.trim() || "",
+      buttonLabel: document.getElementById("proofEntryPointLabel")?.innerText.trim() || "",
+      buttonIcon: button?.querySelector("svg use")?.getAttribute("href") || "",
+      buttonAriaLabel: button?.getAttribute("aria-label") || "",
+      buttonBox: rect(button),
+      buttonParentBox: rect(button?.parentElement),
+      buttonDisplay: button ? getComputedStyle(button).display : "",
+      buttonMinHeight: button ? getComputedStyle(button).minHeight : "",
+      buttonWidth: button ? getComputedStyle(button).width : "",
+      gapAfterTiles: tiles.length && button ? Math.round(button.getBoundingClientRect().top - Math.max(...tiles.map(tile => tile.getBoundingClientRect().bottom))) : null,
+      buttonParentClass: button?.parentElement?.className || "",
+      sectionBox: rect(section),
+      sectionContentWidth: section ? section.clientWidth - parseFloat(getComputedStyle(section).paddingLeft) - parseFloat(getComputedStyle(section).paddingRight) : 0,
+      overflow: Math.max(
+        document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        document.body.scrollWidth - document.body.clientWidth
+      )
+    };
+  },
+  closePersonPageEdit() {
+    finishPersonPageInlineEdit({ refresh: false, discardDrafts: true });
   },
   contextualJourneyState() {
     return {
@@ -948,9 +1026,12 @@ showAuthPanel = panel => { if (panel === "app") __realShowAuthPanel(panel); };
 `;
 
 async function captureCollectionPage(page, name) {
+  const v67CaptureDir = process.env.MISSION_001D_V67_CAPTURE_DIR;
   const v66CaptureDir = process.env.MISSION_001D_V66_CAPTURE_DIR;
   const rec24CaptureDir = process.env.LOT01_REC24_CAPTURE_DIR;
-  const captureDir = v66CaptureDir || rec24CaptureDir || process.env.LOT01_R02_CAPTURE_DIR || process.env.LOT01_CAPTURE_DIR;
+  const captureDir = v67CaptureDir || v66CaptureDir || rec24CaptureDir || process.env.LOT01_R02_CAPTURE_DIR || process.env.LOT01_CAPTURE_DIR;
+  const captureName = v67CaptureDir && name.startsWith("V66-") ? name.replace(/^V66-/, "V67-after-") : name;
+  if (v67CaptureDir && !name.startsWith("V67-") && !name.startsWith("V66-")) return;
   if (v66CaptureDir && !name.startsWith("V66-")) return;
   if (rec24CaptureDir && !name.startsWith("REC24-")) return;
   if (!captureDir || (!rec24CaptureDir && process.env.LOT01_R02_CAPTURE_DIR && !name.startsWith("R02-"))) return;
@@ -973,7 +1054,7 @@ async function captureCollectionPage(page, name) {
   if (shown && !name.startsWith("D07-")) {
     await toast.evaluate(element => element.style.setProperty("visibility", "hidden", "important"));
   }
-  await page.screenshot({ path: join(captureDir, name), fullPage: false });
+  await page.screenshot({ path: join(captureDir, captureName), fullPage: false });
   if (shown && !name.startsWith("D07-")) {
     await toast.evaluate(element => element.style.removeProperty("visibility"));
   }
@@ -1101,9 +1182,52 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     if (captureDir) mkdirSync(captureDir, { recursive: true });
     await page.goto(server.baseURL, { waitUntil: "load" });
     await captureHistoricAttestationReference(context);
-    await page.evaluate(() => window.__collectionUiTest.waitForAuthStateReady());
-    await page.evaluate(() => window.__collectionUiTest.openPage());
-    await page.evaluate(() => window.__collectionUiTest.settle());
+     await page.evaluate(() => window.__collectionUiTest.waitForAuthStateReady());
+     await page.evaluate(() => window.__collectionUiTest.openPage());
+     await page.evaluate(() => window.__collectionUiTest.settle());
+
+    await t.test("V67 — référence V66 de Recherches à la frontière responsive", async () => {
+      const observations = [];
+      for (const width of [320, 375, 390, 430, 759, 760, 961, 1024, 1180, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(() => window.__collectionUiTest.openPage());
+        await page.evaluate(() => window.__collectionUiTest.openPersonContextualJourney());
+        await page.locator("#personGenealogyEvidenceSection").scrollIntoViewIfNeeded();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const presentation = await page.evaluate(() => window.__collectionUiTest.personResearchPresentation());
+        observations.push(presentation);
+        if (process.env.MISSION_001D_V67_CAPTURE_DIR && [375, 1024].includes(width)) {
+          mkdirSync(process.env.MISSION_001D_V67_CAPTURE_DIR, { recursive: true });
+          await page.screenshot({
+            path: join(process.env.MISSION_001D_V67_CAPTURE_DIR, `V67-R36-after-${width}x900.png`),
+            fullPage: false
+          });
+        }
+        await page.evaluate(() => window.__collectionUiTest.closePersonPageEdit());
+        await page.evaluate(() => window.__collectionUiTest.settle());
+      }
+      assert.deepEqual(observations.map(item => item.viewportWidth), [320, 375, 390, 430, 759, 760, 961, 1024, 1180, 1440]);
+      assert.ok(observations.every(item => item.overflow === 0), "aucun débordement horizontal sur les largeurs de référence");
+      assert.ok(observations.slice(0, 5).every(item => item.sectionHeadings === 1), "de 320 à 759 px, la section mobile n’a qu’un titre Recherches");
+      assert.ok(observations.slice(0, 5).every(item => item.buttonLabel === "Ajouter"), "le libellé mobile est concis");
+      assert.ok(observations.slice(0, 5).every(item => item.buttonIcon === "#icon-plus"), "le CTA mobile conserve l’icône plus");
+      assert.ok(observations.slice(0, 5).every(item => Number.parseFloat(item.buttonMinHeight) >= 44), "le CTA mobile garde une cible de 44 px");
+      assert.ok(observations.slice(0, 5).every(item => item.buttonBox.width >= item.sectionContentWidth - 1),
+        `le CTA mobile occupe toute la largeur utile du conteneur (${JSON.stringify(observations.slice(0, 5).map(item => [item.viewportWidth, item.buttonBox.width, item.sectionContentWidth]))})`);
+      assert.ok(observations.slice(0, 5).every(item => item.gapAfterTiles >= 16), "le CTA suit les tuiles avec au moins 16 px d’écart");
+      assert.equal(observations[5].buttonLabel, "Ajouter une collecte", "la présentation à 760 px reste identique à V66");
+      assert.equal(observations[6].sectionHeadings, 2, "à 961 px, le chemin large ajouté en V66 réunit l’en-tête et le titre interne");
+      assert.ok(observations[6].buttonBox.y < observations[6].sectionBox.y + observations[6].sectionBox.height,
+        "à 961 px, le CTA est dans l’en-tête du conteneur large");
+      assert.deepEqual(observations.slice(5).map(item => item.buttonLabel), ["Ajouter une collecte", "Ajouter", "Ajouter", "Ajouter", "Ajouter"],
+        "les libellés de tablette/intermédiaire et desktop ne changent pas");
+      if (process.env.MISSION_001D_V67_CAPTURE_DIR) {
+        writeFileSync(
+          join(process.env.MISSION_001D_V67_CAPTURE_DIR, "V67-R36-after-metrics.json"),
+          `${JSON.stringify(observations, null, 2)}\n`
+        );
+      }
+    });
 
     await t.test("le panneau Informations relevées remplace Preuves sans perdre les preuves", async () => {
       const panel = page.evaluate(() => window.__collectionUiTest.panel());
@@ -1343,9 +1467,56 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       `les trois conteneurs Documents sont présents dans le parcours personne : ${JSON.stringify(threeDocumentSurfaces)}`);
     assert.ok(threeDocumentSurfaces.every(background => background === initialStyles.collectionN2));
     await captureCollectionAt(page, 1440, 900, "V66-01-documents-selectionnes-1440x900.png");
-    await page.evaluate(previous => window.__collectionUiTest.restoreDocumentModePreview(previous), previousDocumentMode);
-    await captureCollectionAt(page, 768, 1024, "V66-10-tablette-documents-768x1024.png");
-    assert.equal(initialStyles.activeStepBackground, initialStyles.brandSoftToken,
+      await page.evaluate(previous => window.__collectionUiTest.restoreDocumentModePreview(previous), previousDocumentMode);
+      await captureCollectionAt(page, 768, 1024, "V66-10-tablette-documents-768x1024.png");
+      for (const width of [320, 375, 390, 430]) {
+        await page.setViewportSize({ width, height: width < 360 ? 568 : 812 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const mobileDocumentStyles = await page.evaluate(() => {
+          const dialog = document.getElementById("personAttestationDialog");
+          const details = selector => {
+            const element = dialog.querySelector(selector);
+            if (!element) return null;
+            const style = getComputedStyle(element);
+            return {
+              background: style.backgroundColor,
+              borders: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+              radius: style.borderTopLeftRadius,
+              padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft]
+            };
+          };
+          const tile = dialog.querySelector("#journeyDocumentSelection .attestation-document-chip");
+          const field = dialog.querySelector("#journeyDocumentSearch");
+          return {
+            width: window.innerWidth,
+            panels: [...dialog.querySelectorAll(".attestation-doc-panel")].map(panel => {
+              const style = getComputedStyle(panel);
+              return { background: style.backgroundColor, border: style.borderTopWidth, padding: style.paddingTop };
+            }),
+            selectedGroup: details(".attestation-selected-docs"),
+            tileBackground: tile ? getComputedStyle(tile).backgroundColor : "",
+            fieldBackground: field ? getComputedStyle(field).backgroundColor : "",
+            bodyPadding: getComputedStyle(dialog.querySelector(".person-attestation-modal-body")).paddingLeft,
+            overflow: Math.max(dialog.scrollWidth - dialog.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth)
+          };
+        });
+        assert.ok(mobileDocumentStyles.panels.length >= 1
+          && mobileDocumentStyles.panels.every(panel => panel.background === "rgba(0, 0, 0, 0)" && panel.border === "0px" && panel.padding === "0px"),
+        `${width}px : cadres intermédiaires Documents aplatis sur N1 (${JSON.stringify(mobileDocumentStyles)})`);
+        assert.equal(mobileDocumentStyles.selectedGroup.background, "rgba(0, 0, 0, 0)");
+        assert.equal(mobileDocumentStyles.selectedGroup.borders[0], "1px", `${width}px : séparateur avant Documents sélectionnés`);
+        assert.equal(mobileDocumentStyles.selectedGroup.padding[0], "16px");
+        assert.equal(mobileDocumentStyles.tileBackground, "rgb(255, 255, 255)", `${width}px : tuile individuelle blanche conservée`);
+        assert.equal(mobileDocumentStyles.fieldBackground, "rgb(255, 255, 255)", `${width}px : champ de recherche blanc conservé`);
+        assert.equal(mobileDocumentStyles.bodyPadding, "12px", `${width}px : marge latérale unique de 12 px`);
+        assert.equal(mobileDocumentStyles.overflow, 0, `${width}px : aucun débordement horizontal réel`);
+        if (process.env.MISSION_001D_V67_CAPTURE_DIR && width === 375) {
+          await captureCollectionPage(page, "V67-R37-documents-sections-375x812.png");
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      assert.equal(initialStyles.activeStepBackground, initialStyles.brandSoftToken,
       `l’étape active reprend la teinte de marque douce : ${JSON.stringify(initialStyles)}`);
     assert.equal(initialStyles.dialogWidth < 1280 && initialStyles.dialogHeight < 900, true,
       `la modale s’ajuste au contenu et au viewport desktop : ${JSON.stringify(initialStyles)}`);
@@ -1363,7 +1534,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       `UX-R07 : la liste desktop exploite plus de hauteur avant de défiler (${JSON.stringify(desktopListMetrics)})`);
     await captureCollectionAt(page, 1440, 1000, "R02-documents-titres-longs-1440x1000.png",
       '[data-journey-document-pick="collect-doc-long-fixture"]');
-    const longDocumentRow = await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').evaluate(button => {
+      const longDocumentRow = await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').evaluate(button => {
       const rect = button.getBoundingClientRect();
       const copy = button.querySelector(".attestation-association-copy");
       return {
@@ -1372,9 +1543,30 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         overflow: Math.max(button.scrollWidth - button.clientWidth, copy?.scrollWidth - copy?.clientWidth || 0)
       };
     });
-    assert.ok(longDocumentRow.width > 0 && longDocumentRow.height >= 44 && longDocumentRow.overflow <= 0,
-      `le titre long et ses métadonnées restent dans la ligne documentaire : ${JSON.stringify(longDocumentRow)}`);
-    await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').click();
+      assert.ok(longDocumentRow.width > 0 && longDocumentRow.height >= 44 && longDocumentRow.overflow <= 0,
+        `le titre long et ses métadonnées restent dans la ligne documentaire : ${JSON.stringify(longDocumentRow)}`);
+      for (const width of [320, 375, 390, 430]) {
+        await page.setViewportSize({ width, height: width < 360 ? 568 : 812 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const mobileLongRow = await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').evaluate(button => {
+          const rect = button.getBoundingClientRect();
+          const copy = button.querySelector(".attestation-association-copy");
+          return {
+            width: rect.width,
+            height: rect.height,
+            overflow: Math.max(button.scrollWidth - button.clientWidth, copy.scrollWidth - copy.clientWidth),
+            wrapped: getComputedStyle(copy).whiteSpace === "normal"
+          };
+        });
+        assert.ok(mobileLongRow.width > 0 && mobileLongRow.height >= 44 && mobileLongRow.overflow <= 0 && mobileLongRow.wrapped,
+          `${width}px : le nom long revient à la ligne dans sa tuile (${JSON.stringify(mobileLongRow)})`);
+        if (process.env.MISSION_001D_V67_CAPTURE_DIR && width === 375) {
+          await captureCollectionPage(page, "V67-R37-recherche-nom-long-375x812.png");
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').click();
     const selectedSurface = await page.evaluate(() => window.__collectionUiTest.visualStyles());
     assert.equal(selectedSurface.selectedDocsBackground, selectedSurface.collectionN2,
       "le bloc Documents sélectionnés utilise N2");
@@ -1419,9 +1611,46 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         await page.locator('[data-collection-step="informations"]').click();
         await captureCollectionAt(page, 1440, 900, "V66-02-informations-neutres-1440x900.png");
         await captureCollectionPage(page, "informations-neutre-1280.png");
-       await captureCollectionAt(page, 1440, 900, "D03-informations-neutres-1440x900.png");
-       await captureCollectionAt(page, 390, 844, "M03-informations-neutres-390x844.png");
-       const initialActionStyles = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+        await captureCollectionAt(page, 1440, 900, "D03-informations-neutres-1440x900.png");
+        await captureCollectionAt(page, 390, 844, "M03-informations-neutres-390x844.png");
+        const previousEmptyInformation = await page.evaluate(() => window.__collectionUiTest.showEmptyInformationPreview());
+        for (const width of [375, 430]) {
+          await page.setViewportSize({ width, height: 812 });
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          const emptyInformation = await page.evaluate(() => {
+            const dialog = document.getElementById("personAttestationDialog");
+            const block = dialog.querySelector("#collectionInformations .collection-functional-block");
+            const inner = block.querySelector(":scope > .attestation-form-panel");
+            const prepared = dialog.querySelector(".collected-prepared-items");
+            return {
+              blockBackground: getComputedStyle(block).backgroundColor,
+              blockBorder: getComputedStyle(block).borderTopWidth,
+              blockPadding: getComputedStyle(block).padding,
+              innerBackground: getComputedStyle(inner).backgroundColor,
+              innerBorder: getComputedStyle(inner).borderTopWidth,
+              innerPadding: getComputedStyle(inner).padding,
+              preparedHidden: prepared.hidden,
+              overflow: Math.max(dialog.scrollWidth - dialog.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth)
+            };
+          });
+          assert.deepEqual(emptyInformation, {
+            blockBackground: "rgba(0, 0, 0, 0)",
+            blockBorder: "0px",
+            blockPadding: "0px",
+            innerBackground: "rgba(0, 0, 0, 0)",
+            innerBorder: "0px",
+            innerPadding: "0px",
+            preparedHidden: true,
+            overflow: 0
+          }, `${width}px : informations neutres sur N1, liste vide masquée (${JSON.stringify(emptyInformation)})`);
+          if (process.env.MISSION_001D_V67_CAPTURE_DIR) {
+            await captureCollectionPage(page, `V67-R37-informations-vides-${width}x812.png`);
+          }
+        }
+        await page.evaluate(previous => window.__collectionUiTest.restoreInformationPreview(previous), previousEmptyInformation);
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const initialActionStyles = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
        assert.equal(initialActionStyles.length, 2);
        assert.ok(initialActionStyles.every(item => item.pressed === "false"
          && item.background === "rgb(255, 255, 255)"
@@ -1436,7 +1665,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        assert.ok(initialActionStyles.every(item => item.alignItems === "center" && item.longVisible && !item.shortVisible));
        assert.equal(initialActionStyles.find(item => item.action === "justify")?.longLabel, "Justifier une information existante");
        assert.equal(initialActionStyles.find(item => item.action === "record")?.longLabel, "Relever une information du document");
-       for (const width of [320, 375, 390]) {
+        for (const width of [320, 375, 390, 430]) {
          await page.setViewportSize({ width, height: 812 });
          await page.evaluate(() => window.__collectionUiTest.settle());
          const neutralMobile = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
@@ -1474,11 +1703,40 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        assert.equal(focusStyle?.focusOutlineColor, focusStyle?.focusToken);
        await page.evaluate(() => window.__collectionUiTest.blurFocusedControl());
        await captureCollectionAt(page, 1440, 900, "REC24-justifier-desktop-1440x900.png");
-       for (const width of [320, 375, 390]) {
-         await page.setViewportSize({ width, height: 812 });
-         await page.evaluate(() => window.__collectionUiTest.settle());
-         await page.evaluate(() => window.__collectionUiTest.startJustifying());
-         const compactJustify = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+        for (const width of [320, 375, 390, 430]) {
+          await page.setViewportSize({ width, height: 812 });
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          await page.evaluate(() => window.__collectionUiTest.startJustifying());
+          const justificationStructure = await page.evaluate(() => {
+            const dialog = document.getElementById("personAttestationDialog");
+            const form = dialog.querySelector("#journeyInfoPanel");
+            const subject = form.querySelector('[data-attestation-field="subject"]');
+            const help = subject.querySelector(".attestation-section-desc");
+            const input = subject.querySelector("input");
+            return {
+              background: getComputedStyle(form).backgroundColor,
+              border: getComputedStyle(form).borderTopWidth,
+              padding: getComputedStyle(form).padding,
+              helpDisplay: getComputedStyle(help).display,
+              helpText: help.textContent.trim().replace(/\.$/, ""),
+              placeholder: input.placeholder,
+              fieldBackground: getComputedStyle(input).backgroundColor,
+              fieldFontSize: getComputedStyle(input).fontSize,
+              labelsAssociated: [...form.querySelectorAll("label[for]")].every(label => Boolean(document.getElementById(label.htmlFor))),
+              overflow: Math.max(form.scrollWidth - form.clientWidth, dialog.scrollWidth - dialog.clientWidth)
+            };
+          });
+          assert.equal(justificationStructure.background, "rgba(0, 0, 0, 0)");
+          assert.equal(justificationStructure.border, "0px");
+          assert.equal(justificationStructure.padding, "0px");
+          assert.equal(justificationStructure.helpDisplay, "none");
+          assert.equal(justificationStructure.helpText, justificationStructure.placeholder,
+            "seule l’aide redondante est masquée; le placeholder reste");
+          assert.equal(justificationStructure.fieldBackground, "rgb(255, 255, 255)");
+          assert.equal(justificationStructure.fieldFontSize, "16px");
+          assert.equal(justificationStructure.labelsAssociated, true);
+          assert.equal(justificationStructure.overflow, 0);
+          const compactJustify = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
          const selectedCompactJustify = compactJustify.find(item => item.action === "justify");
          const neutralCompactRecord = compactJustify.find(item => item.action === "record");
          assert.equal(selectedCompactJustify?.pressed, "true");
@@ -1487,11 +1745,56 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
          assert.equal(selectedCompactJustify?.border, selectedCompactJustify?.brandToken);
          assert.ok(selectedCompactJustify?.contrast >= 4.5);
          assert.equal(neutralCompactRecord?.pressed, "false");
-         assert.ok(compactJustify.every(item => item.width >= 44 && item.height >= 44
-           && item.shortVisible && !item.longVisible));
+          assert.ok(compactJustify.every(item => item.width >= 44 && item.height >= 44
+            && item.shortVisible && !item.longVisible));
+          if (process.env.MISSION_001D_V67_CAPTURE_DIR && [375, 430].includes(width)) {
+            await captureCollectionPage(page, `V67-R37-justifier-${width}x812.png`);
+          }
 
-         await page.evaluate(() => window.__collectionUiTest.startRecording());
-         const compactRecord = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
+          await page.evaluate(() => window.__collectionUiTest.startRecording());
+          const recordStructure = await page.evaluate(() => {
+            const dialog = document.getElementById("personAttestationDialog");
+            const subjects = dialog.querySelector(".collected-subjects");
+            const unknown = subjects?.querySelector(".collected-unknown-person");
+            const field = unknown?.querySelector("input");
+            const add = unknown?.querySelector("button");
+            const rect = element => {
+              const box = element?.getBoundingClientRect();
+              return box ? { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height } : null;
+            };
+            const suggestions = dialog.querySelector("details.collected-suggestions");
+            return {
+              subjects: subjects && {
+                legend: subjects.querySelector("legend")?.textContent.trim() || "",
+                background: getComputedStyle(subjects).backgroundColor,
+                borders: [getComputedStyle(subjects).borderTopWidth, getComputedStyle(subjects).borderRightWidth],
+                borderRadius: getComputedStyle(subjects).borderTopLeftRadius
+              },
+              unknownField: rect(field),
+              unknownAdd: rect(add),
+              suggestions: suggestions && {
+                open: suggestions.open,
+                background: getComputedStyle(suggestions).backgroundColor,
+                border: getComputedStyle(suggestions).borderTopWidth,
+                radius: getComputedStyle(suggestions).borderTopLeftRadius
+              },
+              overflow: Math.max(dialog.scrollWidth - dialog.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth)
+            };
+          });
+          assert.ok(recordStructure.subjects?.legend.includes("De qui parle cette information"));
+          assert.equal(recordStructure.subjects.background, "rgba(0, 0, 0, 0)");
+          assert.deepEqual(recordStructure.subjects.borders, ["1px", "0px"], "le fieldset sémantique devient un séparateur horizontal");
+          assert.equal(recordStructure.subjects.borderRadius, "0px");
+          assert.equal(recordStructure.suggestions.open, false, "Suggestions pour cet acte reste repliable et initialement fermé");
+          assert.equal(recordStructure.suggestions.background, "rgb(255, 253, 248)", "la surface distincte V66 des suggestions est conservée");
+          assert.equal(recordStructure.overflow, 0);
+          assert.ok(recordStructure.unknownField && recordStructure.unknownAdd,
+            "personne hors arbre et commande Ajouter sont conservées");
+          assert.ok(recordStructure.unknownField.height >= 44 && recordStructure.unknownAdd.height >= 44,
+            "le champ et le bouton Ajouter conservent leurs cibles tactiles");
+          if (width >= 375) assert.ok(recordStructure.unknownAdd.left >= recordStructure.unknownField.right - 1,
+            `${width}px : le bouton Ajouter reste côte à côte lorsque la largeur le permet`);
+          const compactRecord = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
          const selectedRecord = compactRecord.find(item => item.action === "record");
          const neutralCompactJustify = compactRecord.find(item => item.action === "justify");
          assert.equal(selectedRecord?.pressed, "true");
@@ -1504,10 +1807,13 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
          assert.equal(neutralCompactJustify?.color, neutralCompactJustify?.brandToken);
          assert.equal(new Set(compactRecord.map(item => `${item.width}x${item.height}`)).size, 1,
            `${width}px : les boutons gardent une largeur et une hauteur communes`);
-         assert.ok(compactRecord.every(item => item.width >= 44 && item.height >= 44
-           && item.shortVisible && !item.longVisible),
-         `${width}px : dimensions tactiles et libellés courts (${JSON.stringify(compactRecord)})`);
-         if (width === 375) await captureCollectionAt(page, width, 812, "REC24-relever-mobile-375x812.png");
+          assert.ok(compactRecord.every(item => item.width >= 44 && item.height >= 44
+            && item.shortVisible && !item.longVisible),
+          `${width}px : dimensions tactiles et libellés courts (${JSON.stringify(compactRecord)})`);
+          if (process.env.MISSION_001D_V67_CAPTURE_DIR && [375, 430].includes(width)) {
+            await captureCollectionPage(page, `V67-R37-relever-${width}x812.png`);
+          }
+          if (width === 375) await captureCollectionAt(page, width, 812, "REC24-relever-mobile-375x812.png");
        }
        assert.equal((await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles()))
          .find(item => item.action === "record")?.shortLabel, "Relever");
@@ -1823,9 +2129,60 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         `les éléments préparés utilisent leur disposition compacte : ${JSON.stringify(summaryStyles)}`);
       assert.equal(summaryStyles.itemBorderColor, initialStyles.borderToken,
         `les cartes du récapitulatif réutilisent le token de bordure : ${JSON.stringify(summaryStyles)}`);
-       assert.equal(summaryStyles.itemBackground, initialStyles.collectionN3,
-          `les cartes intérieures utilisent N3 : ${JSON.stringify(summaryStyles)}`);
-       await captureCollectionPage(page, "V66-07-informations-justificatifs-prepares-1440x1200.png");
+        assert.equal(summaryStyles.itemBackground, initialStyles.collectionN3,
+           `les cartes intérieures utilisent N3 : ${JSON.stringify(summaryStyles)}`);
+        await page.locator('[data-collection-step="informations"]').click();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        for (const width of [375, 430]) {
+          await page.setViewportSize({ width, height: 812 });
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          const preparedInformation = await page.evaluate(() => {
+            const dialog = document.getElementById("personAttestationDialog");
+            const block = dialog.querySelector("#collectionInformations .collection-functional-block");
+            const inner = block.querySelector(":scope > .attestation-form-panel");
+            const list = dialog.querySelector(".collected-prepared-items > .collected-items-list");
+            const item = dialog.querySelector(".collected-prepared-items .collected-item");
+            const counter = dialog.querySelector("#collectedSummaryText");
+            const title = dialog.querySelector("#collectedPreparedItemsTitle");
+            return {
+              blockBackground: getComputedStyle(block).backgroundColor,
+              innerBackground: getComputedStyle(inner).backgroundColor,
+              innerPadding: getComputedStyle(inner).padding,
+              listBackground: getComputedStyle(list).backgroundColor,
+              listBorder: getComputedStyle(list).borderTopWidth,
+              listPadding: getComputedStyle(list).padding,
+              listCount: list.children.length,
+              itemBackground: item ? getComputedStyle(item).backgroundColor : "",
+              counterDisplay: counter ? getComputedStyle(counter).display : "",
+              title: title.textContent.trim(),
+              heading: {
+                fontSize: getComputedStyle(title).fontSize,
+                fontWeight: getComputedStyle(title).fontWeight,
+                color: getComputedStyle(title).color
+              },
+              overflow: Math.max(dialog.scrollWidth - dialog.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth)
+            };
+          });
+          assert.equal(preparedInformation.blockBackground, "rgba(0, 0, 0, 0)");
+          assert.equal(preparedInformation.innerBackground, "rgba(0, 0, 0, 0)");
+          assert.equal(preparedInformation.innerPadding, "0px");
+          assert.equal(preparedInformation.listBackground, "rgba(0, 0, 0, 0)");
+          assert.equal(preparedInformation.listBorder, "0px");
+          assert.equal(preparedInformation.listPadding, "0px");
+          assert.ok(preparedInformation.listCount > 0, `${width}px : éléments préparés conservés`);
+          assert.equal(preparedInformation.itemBackground, "rgb(255, 255, 255)", `${width}px : tuile individuelle blanche`);
+          assert.equal(preparedInformation.counterDisplay, "none", `${width}px : compteur supérieur redondant masqué`);
+          assert.deepEqual(preparedInformation.heading, { fontSize: "14px", fontWeight: "600", color: "rgb(40, 75, 63)" });
+          assert.equal(preparedInformation.overflow, 0);
+          if (process.env.MISSION_001D_V67_CAPTURE_DIR) {
+            await captureCollectionPage(page, `V67-R37-informations-preparees-${width}x812.png`);
+          }
+        }
+        await page.setViewportSize({ width: 1440, height: 1200 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        await page.locator('[data-collection-step="summary"]').click();
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        await captureCollectionPage(page, "V66-07-informations-justificatifs-prepares-1440x1200.png");
        await captureCollectionAt(page, 1440, 1200, "R02-recapitulatif-complet-1440x1200.png");
        await captureCollectionAt(page, 375, 812, "R02-recapitulatif-mobile-375x812.png");
        await captureCollectionAt(page, 375, 812, "V66-09-mobile-recapitulatif-375x812.png");
@@ -2222,7 +2579,7 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
       await page.evaluate(() => window.__collectionUiTest.settle());
       const palette = await page.evaluate(() => window.__collectionUiTest.visualStyles());
-      const viewports = [320, 375, 390, 768, 1440];
+      const viewports = [320, 375, 390, 430, 759, 760, 768, 1024, 1180, 1440];
       const internalTitle = (title, tokens, label) => {
         assert.equal(title.fontFamily, tokens.uiFamily, `${label} : police standard de l'application`);
         assert.equal(title.fontSize, "14px", `${label} : taille de 14 px`);
@@ -2279,6 +2636,44 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.deepEqual(summaryThumbs.map(signature), documentsThumbs.map(signature),
         "Documents et Récapitulatif montrent la même miniature ou la même substitution pour chaque document");
 
+      const previousEmptySummary = await page.evaluate(() => window.__collectionUiTest.showEmptySummaryDocuments());
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const emptySummary = await page.evaluate(() => {
+        const dialog = document.getElementById("personAttestationDialog");
+        const title = dialog.querySelector("#collectionSummaryDocumentsTitle");
+        const count = dialog.querySelector("#collectionSummaryDocumentCount");
+        const message = dialog.querySelector("#collectionSummary .collection-summary-documents > p");
+        const summaryBlock = title.closest(".collection-summary-block");
+        const content = summaryBlock.querySelector(".collection-summary-content");
+        return {
+          title: title.getAttribute("aria-label"),
+          count: count?.textContent.trim() || "",
+          countDisplay: count ? getComputedStyle(count).display : "missing",
+          message: message?.textContent.trim() || "",
+          blockBackground: getComputedStyle(summaryBlock).backgroundColor,
+          blockBorder: getComputedStyle(summaryBlock).borderTopWidth,
+          contentBackground: getComputedStyle(content).backgroundColor,
+          overflow: Math.max(dialog.scrollWidth - dialog.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth)
+        };
+      });
+      assert.deepEqual(emptySummary, {
+        title: "Documents sélectionnés",
+        count: "0 documents",
+        countDisplay: "flex",
+        message: "Aucun document sélectionné.",
+        blockBackground: "rgba(0, 0, 0, 0)",
+        blockBorder: "0px",
+        contentBackground: "rgba(0, 0, 0, 0)",
+        overflow: 0
+      }, `R37.2 : état vide sans cadre, compteur conservé et message sur N1 (${JSON.stringify(emptySummary)})`);
+      if (process.env.MISSION_001D_V67_CAPTURE_DIR) {
+        await captureCollectionPage(page, "V67-R37-documents-selectionnes-vide-375x812.png");
+      }
+      await page.evaluate(previous => window.__collectionUiTest.restoreSummaryDocuments(previous), previousEmptySummary);
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+
       /* UX-R32 et UX-R33 : écart de 16 px, titres internes à 14 px semi-gras. */
       const summaryLayouts = [];
       for (const width of viewports) {
@@ -2286,18 +2681,33 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         await page.evaluate(() => window.__collectionUiTest.settle());
         summaryLayouts.push({ width, ...(await page.evaluate(() => window.__collectionUiTest.summaryLayout())) });
       }
+      if (process.env.MISSION_001D_V67_CAPTURE_DIR) {
+        writeFileSync(join(process.env.MISSION_001D_V67_CAPTURE_DIR, "V67-R37-summary-metrics.json"),
+          `${JSON.stringify(summaryLayouts, null, 2)}\n`);
+      }
       for (const layout of summaryLayouts) {
         const { width, blocks, heading, tokens, overflow } = layout;
         assert.equal(blocks.length, 3, `${width} px : les trois regroupements du récapitulatif sont rendus`);
+        assert.deepEqual(layout.documentCount, {
+          text: "3 documents",
+          display: width < 760 ? "flex" : "none"
+        }, `${width} px : compteur du récapitulatif autonome visible uniquement sur mobile`);
         assert.ok(Math.abs(blocks[1].top - blocks[0].bottom - 16) <= 0.5,
           `${width} px : seize pixels entre « Documents sélectionnés » et « Informations et justificatifs préparés » (${blocks[1].top - blocks[0].bottom})`);
-        for (const block of blocks) {
-          assert.equal(block.background, palette.collectionN2, `${width} px : fond N2 conservé`);
-          assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"],
-            `${width} px : chaque regroupement séparé est bordé sur ses quatre côtés`);
-          assert.ok(block.borderColors.every(color => color === palette.standardBorderToken),
-            `${width} px : bordure standard du Design System (${JSON.stringify(block.borderColors)})`);
-          assert.equal(block.radius, "16px", `${width} px : arrondi conservé`);
+        for (const [index, block] of blocks.entries()) {
+          if (width < 760) {
+            assert.equal(block.background, "rgba(0, 0, 0, 0)", `${width} px : le cadre décoratif est retiré sur N1`);
+            assert.deepEqual(block.borders, index === 0 ? ["0px", "0px", "0px", "0px"] : ["1px", "0px", "0px", "0px"],
+              `${width} px : seul le séparateur horizontal ${index > 0 ? "est" : "n’est pas"} présent`);
+            assert.equal(block.radius, "0px", `${width} px : aucun nouvel arrondi de groupe`);
+          } else {
+            assert.equal(block.background, palette.collectionN2, `${width} px : rendu V66 tablette/desktop inchangé`);
+            assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"],
+              `${width} px : chaque regroupement V66 reste bordé sur ses quatre côtés`);
+            assert.ok(block.borderColors.every(color => color === palette.standardBorderToken),
+              `${width} px : bordure standard du Design System (${JSON.stringify(block.borderColors)})`);
+            assert.equal(block.radius, "16px", `${width} px : arrondi V66 conservé`);
+          }
           assert.ok(block.scrollWidth <= block.clientWidth, `${width} px : aucun débordement interne`);
         }
         assert.ok(overflow <= 0, `${width} px : aucun débordement horizontal du récapitulatif`);
@@ -2309,6 +2719,11 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         blocks.map(block => block.title).forEach((title, index) => internalTitle(title, tokens, `${width} px : « ${title.text} »`));
         assert.equal(blocks[0].title.text, "Documents sélectionnés");
         assert.equal(blocks[1].title.text, "Informations et justificatifs préparés");
+        if (process.env.MISSION_001D_V67_CAPTURE_DIR && [375, 430].includes(width)) {
+          await page.setViewportSize({ width, height: 812 });
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          await captureCollectionPage(page, `V67-R37-recapitulatif-autonome-${width}x${width < 600 ? 812 : 1000}.png`);
+        }
       }
       assert.equal(documentsStepTitle.text, "Documents sélectionnés");
       const summaryDocumentsTitle = summaryLayouts.at(-1).blocks[0].title;
@@ -2371,17 +2786,30 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
             `« Commentaires par document » partage le style de « Récapitulatif » pour ${key} (${width} px)`);
         }
         assert.equal(heading.fontFamily, tokens.displayFamily, `${width} px : typographie patrimoniale du titre principal`);
-        assert.equal(hostGap, "16px", `${width} px : écart vertical de 16 px entre les conteneurs`);
-        assert.ok(Math.abs(blocks[1].top - blocks[0].bottom - 16) <= 0.5,
-          `${width} px : seize pixels mesurés entre les deux conteneurs (${blocks[1].top - blocks[0].bottom})`);
-        const padding = width <= 760 ? "12px" : "16px";
-        for (const block of blocks) {
-          assert.equal(block.background, "rgb(250, 247, 241)", `${width} px : conteneur N2 #FAF7F1`);
-          assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"], `${width} px : bordure de 1 px`);
-          assert.ok(block.borderColors.every(color => color === "rgb(214, 204, 187)"), `${width} px : bordure #D6CCBB`);
-          assert.equal(block.radius, "12px", `${width} px : arrondi de 12 px`);
-          assert.deepEqual(block.paddings, [padding, padding, padding, padding],
-            `${width} px : marge intérieure de ${padding} sur les quatre côtés`);
+        assert.equal(hostGap, width < 760 ? "0px" : "16px",
+          `${width} px : gap de sections sans séparation superflue`);
+        assert.ok(Math.abs(blocks[1].top - blocks[0].bottom - (width < 760 ? 8 : 16)) <= 0.5,
+          `${width} px : espacement et séparateur entre documents (${blocks[1].top - blocks[0].bottom})`);
+        if (width < 760) {
+          assert.ok(Math.abs(blocks[1].titleTop - blocks[0].fieldBottom - 17) <= 0.5,
+            `${width} px : 16 px de respiration totale plus le trait séparateur (${blocks[1].titleTop - blocks[0].fieldBottom})`);
+        }
+        const padding = width < 760 ? "0px" : width <= 760 ? "12px" : "16px";
+        for (const [index, block] of blocks.entries()) {
+          if (width < 760) {
+            assert.equal(block.background, "rgba(0, 0, 0, 0)", `${width} px : nom et champ sur N1, sans panneau N2`);
+            assert.deepEqual(block.borders, index === 0 ? ["0px", "0px", "0px", "0px"] : ["1px", "0px", "0px", "0px"],
+              `${width} px : seul le séparateur entre documents est présent`);
+            assert.equal(block.radius, "0px", `${width} px : pas de nouveau cadre`);
+          } else {
+            assert.equal(block.background, "rgb(250, 247, 241)", `${width} px : conteneur V66 N2 inchangé`);
+            assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"], `${width} px : bordure V66 de 1 px`);
+            assert.ok(block.borderColors.every(color => color === "rgb(214, 204, 187)"), `${width} px : bordure #D6CCBB`);
+            assert.equal(block.radius, "12px", `${width} px : arrondi V66 de 12 px`);
+          }
+          const expectedPaddings = width < 760 && index > 0 ? ["8px", "0px", "0px", "0px"] : [padding, padding, padding, padding];
+          assert.deepEqual(block.paddings, expectedPaddings,
+            `${width} px : marge intérieure et respiration du séparateur`);
           internalTitle(block.title, tokens, `${width} px : nom du document « ${block.title.text} »`);
           assert.equal(block.title.overflowWrap, "anywhere", `${width} px : les noms longs reviennent à la ligne naturellement`);
           assert.equal(block.label.text, "Commentaire (facultatif)");
@@ -2396,8 +2824,28 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           assert.ok(block.scrollWidth <= block.clientWidth, `${width} px : aucun débordement interne du conteneur`);
         }
         assert.ok(overflow <= 0, `${width} px : aucun débordement horizontal de l'étape Commentaire`);
+        if (process.env.MISSION_001D_V67_CAPTURE_DIR && [375, 430].includes(width)) {
+          await page.setViewportSize({ width, height: 812 });
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          await captureCollectionPage(page, `V67-R37-commentaires-multi-${width}x812.png`);
+        }
       }
+      const previousSingleComment = await page.evaluate(() => window.__collectionUiTest.showContextualCommentPreview(1));
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const singleComment = await page.evaluate(() => window.__collectionUiTest.commentLayout());
+      assert.equal(singleComment.blocks.length, 1, "un document produit un seul commentaire");
+      assert.deepEqual(singleComment.blocks[0].borders, ["0px", "0px", "0px", "0px"],
+        "aucun séparateur superflu lorsqu’un seul document est sélectionné");
+      assert.equal(singleComment.blocks[0].background, "rgba(0, 0, 0, 0)");
+      assert.equal(singleComment.blocks[0].field.background, "rgb(255, 255, 255)");
+      assert.ok(parseFloat(singleComment.blocks[0].field.minHeight) >= 96);
+      if (process.env.MISSION_001D_V67_CAPTURE_DIR) {
+        await captureCollectionPage(page, "V67-R37-commentaire-unique-375x812.png");
+      }
+      await page.evaluate(previous => window.__collectionUiTest.restoreContextualCommentPreview(previous), previousSingleComment);
       await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
       await page.evaluate(() => window.__collectionUiTest.settle());
       await captureCollectionAt(page, 768, 1024, "V66-13-commentaire-tablette-768x1024.png");
       await captureCollectionAt(page, 375, 812, "V66-14-commentaire-mobile-375x812.png");
@@ -2463,10 +2911,45 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.evaluate(() => window.__collectionUiTest.settle());
       const contextualContent = await page.evaluate(() => ({
         background: getComputedStyle(document.querySelector("#personAttestationDialog .attestation-contextual-content")).backgroundColor,
-        step: document.querySelector("#personAttestationDialog [data-collected-section]:not([hidden])")?.dataset.collectedSection || ""
+        step: document.querySelector("#personAttestationDialog [data-collected-section]:not([hidden])")?.dataset.collectedSection || "",
+        panelBackground: getComputedStyle(document.querySelector("#personAttestationDialog .attestation-contextual-content .attestation-panel[data-journey-attestation-panel]")).backgroundColor,
+        panelBorder: getComputedStyle(document.querySelector("#personAttestationDialog .attestation-contextual-content .attestation-panel[data-journey-attestation-panel]")).borderTopWidth,
+        panelPadding: getComputedStyle(document.querySelector("#personAttestationDialog .attestation-contextual-content .attestation-panel[data-journey-attestation-panel]")).padding,
+        fieldBackground: getComputedStyle(document.querySelector("#journeySourceValue")).backgroundColor
       }));
       assert.equal(contextualContent.step, "informations");
       assert.equal(contextualContent.background, palette.collectionN2, "parcours contextuel : espace de formulaire sur N2");
+      for (const width of [375, 430]) {
+        await page.setViewportSize({ width, height: 812 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        const mobileContextualForm = await page.evaluate(() => {
+          const dialog = document.getElementById("personAttestationDialog");
+          const panel = dialog.querySelector(".attestation-contextual-content .attestation-panel[data-journey-attestation-panel]");
+          const field = dialog.querySelector("#journeySourceValue");
+          const rect = dialog.getBoundingClientRect();
+          return {
+            panelBackground: getComputedStyle(panel).backgroundColor,
+            panelBorder: getComputedStyle(panel).borderTopWidth,
+            panelPadding: getComputedStyle(panel).padding,
+            fieldBackground: getComputedStyle(field).backgroundColor,
+            fieldFontSize: getComputedStyle(field).fontSize,
+            overflow: Math.max(dialog.scrollWidth - dialog.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+            dialogWidth: rect.width
+          };
+        });
+        assert.equal(mobileContextualForm.panelBackground, "rgba(0, 0, 0, 0)");
+        assert.equal(mobileContextualForm.panelBorder, "0px");
+        assert.equal(mobileContextualForm.panelPadding, "0px");
+        assert.equal(mobileContextualForm.fieldBackground, "rgb(255, 255, 255)");
+        assert.equal(mobileContextualForm.fieldFontSize, "16px");
+        assert.equal(mobileContextualForm.overflow, 0);
+        assert.ok(mobileContextualForm.dialogWidth <= width, `${width}px : le formulaire contextuel reste dans la modale`);
+        if (process.env.MISSION_001D_V67_CAPTURE_DIR) {
+          await captureCollectionPage(page, `V67-R37-justifier-contextuel-${width}x812.png`);
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
       await page.locator("#journeySourceValue").fill("Muratore");
       const relation = page.locator("#journeyAssociationRelation");
       if (await relation.count() && await relation.locator('option[value="supports"]').count()) await relation.selectOption("supports");
@@ -2475,10 +2958,13 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         undefined, { timeout: 5000 });
       await page.evaluate(() => window.__collectionUiTest.settle());
       const contextualComments = [];
-      for (const width of [375, 768, 1440]) {
+      for (const width of [320, 375, 390, 430, 768, 1440]) {
         await page.setViewportSize({ width, height: width < 600 ? 812 : 1000 });
         await page.evaluate(() => window.__collectionUiTest.settle());
         contextualComments.push({ width, ...(await page.evaluate(() => window.__collectionUiTest.commentLayout())) });
+        if (process.env.MISSION_001D_V67_CAPTURE_DIR && [375, 430].includes(width)) {
+          await captureCollectionPage(page, `V67-R37-commentaires-contextuels-${width}x812.png`);
+        }
       }
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.evaluate(() => window.__collectionUiTest.settle());
@@ -2489,11 +2975,18 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           assert.equal(layout.heading[key], recapitulatifHeading[key],
             `parcours contextuel, « Commentaires par document » partage le style de « Récapitulatif » pour ${key}`);
         }
-        for (const block of layout.blocks) {
-          assert.equal(block.background, "rgb(250, 247, 241)");
-          assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"]);
-          assert.equal(block.radius, "12px");
-          assert.deepEqual(block.paddings, Array(4).fill(layout.width <= 760 ? "12px" : "16px"));
+        for (const [index, block] of layout.blocks.entries()) {
+          if (layout.width < 760) {
+            assert.equal(block.background, "rgba(0, 0, 0, 0)", `${layout.width}px : commentaire directement sur N1`);
+            assert.deepEqual(block.borders, index === 0 ? ["0px", "0px", "0px", "0px"] : ["1px", "0px", "0px", "0px"]);
+            assert.equal(block.radius, "0px");
+            assert.deepEqual(block.paddings, index === 0 ? Array(4).fill("0px") : ["8px", "0px", "0px", "0px"]);
+          } else {
+            assert.equal(block.background, "rgb(250, 247, 241)");
+            assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"]);
+            assert.equal(block.radius, "12px");
+            assert.deepEqual(block.paddings, Array(4).fill("16px"));
+          }
           internalTitle(block.title, layout.tokens, `parcours contextuel ${layout.width} px : nom du document`);
           assert.equal(block.label.text, "Commentaire (facultatif)");
           assert.equal(block.field.background, "rgb(255, 255, 255)");

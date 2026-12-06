@@ -3890,7 +3890,7 @@ function renderCollectionSummary() {
   })).join("");
   const proofs = journeyAssociationListMarkup();
   host.innerHTML = `<section class="collection-summary-block" aria-labelledby="collectionSummaryDocumentsTitle">
-      <h5 id="collectionSummaryDocumentsTitle">Documents sélectionnés</h5>
+      <h5 id="collectionSummaryDocumentsTitle" aria-label="Documents sélectionnés">Documents sélectionnés <span class="attestation-badge" id="collectionSummaryDocumentCount" aria-hidden="true">${journeyAttestationDraft.documentIds.length} document${journeyAttestationDraft.documentIds.length === 1 ? "" : "s"}</span></h5>
       <div class="collection-summary-content"><div class="collection-summary-documents">${docs || "<p>Aucun document sélectionné.</p>"}</div></div>
     </section>
     <section class="collection-summary-block" aria-labelledby="collectionSummaryPreparedTitle">
@@ -6960,7 +6960,7 @@ function setPersonPageResearchCollectionButtonEditing(editing) {
         ariaLabel: button.getAttribute("aria-label")
       };
     }
-    label.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span>`;
+    label.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span><span class="person-document-add-label-compact">Ajouter</span>`;
     button.setAttribute("aria-label", "Ajouter une collecte documentaire");
     return;
   }
@@ -7128,7 +7128,7 @@ function enterPersonPageInlineEdit() {
     const proofEntryPointAriaLabel = proposeProofButton.getAttribute("aria-label");
     linkDocumentButton.innerHTML = `${icon("plus")}<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter un document</span>`;
     linkDocumentButton.setAttribute("aria-label", "Ajouter un document");
-    proofEntryPointLabel.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span>`;
+    proofEntryPointLabel.innerHTML = `<span class="person-document-add-label-desktop">Ajouter</span><span class="person-document-add-label-mobile">Ajouter une collecte</span><span class="person-document-add-label-compact">Ajouter</span>`;
     proposeProofButton.setAttribute("aria-label", "Ajouter une collecte documentaire");
     const documentsCard = document.createElement("section");
     documentsCard.className = "person-page-inline-card person-page-inline-documents-card";
