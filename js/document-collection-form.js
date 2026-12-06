@@ -249,13 +249,14 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
        <div class="collected-subject-actions">
         <label class="sr-only" for="collectedSubjectSearch">Rechercher une personne</label>
         <input class="field" id="collectedSubjectSearch" type="search" role="combobox" aria-autocomplete="list" aria-controls="collectedSubjectResults" aria-expanded="${composer.subjectSearchOpen === true}" data-collected-subject-search placeholder="Recherchez une personne dans l'arbre" autocomplete="off" value="${escapeHtml(composer.subjectQuery || "")}">
-          <div class="attestation-association-list" data-collected-subject-selected aria-label="Personnes sélectionnées"></div>
+           <div class="attestation-association-list" data-collected-subject-selected aria-label="Personnes de l’arbre sélectionnées"></div>
           <div class="attestation-association-list" id="collectedSubjectResults" role="listbox" data-collected-subject-results></div>
          <div class="collected-unknown-person">
            <label for="collectedUnknownPerson">Mentionner une personne absente de l’arbre</label>
            <input class="field" id="collectedUnknownPerson" data-collected-field="unknownLabel" placeholder="Nom ou description figurant dans le document" value="${escapeHtml(composer.unknownLabel || "")}" maxlength="500">
-           <button class="btn small tertiary" type="button" data-collected-unknown-confirm${(composer.unknownLabel || "").trim() ? "" : " disabled"}>Ajouter</button>
-         </div>
+            <button class="btn small tertiary" type="button" data-collected-unknown-confirm${(composer.unknownLabel || "").trim() ? "" : " disabled"}>Ajouter</button>
+          </div>
+          <div class="attestation-association-list" data-collected-subject-unknown-selected aria-label="Personnes absentes de l’arbre sélectionnées"></div>
       </div>
     </fieldset>
   </div>`;
@@ -303,7 +304,7 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
   const actions = canEdit && !registered
     ? `<div class="collected-item-actions">
         <button class="btn icon-btn" type="button" data-collected-edit="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Modifier ${escapeHtml(title)}" title="Modifier">${icon("edit")}</button>
-        <button class="btn icon-btn life-delete-icon" type="button" data-collected-remove="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Supprimer ${escapeHtml(title)}" title="Supprimer">${icon("trash")}</button>
+         <button class="btn icon-btn collection-draft-remove" type="button" data-collected-remove="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}" aria-label="Retirer ${escapeHtml(title)} des éléments préparés" title="Retirer des éléments préparés">${icon("minus")}</button>
       </div>`
     : "";
   const reconciliation = canReconcile ? collectedReconciliationMarkup(item, { factOptions, relationLabels }) : "";

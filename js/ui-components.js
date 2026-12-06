@@ -1,5 +1,5 @@
 const ICON_NAMES = new Set([
-  "tree", "people", "document", "tasks", "link", "plus", "search", "filter",
+  "tree", "people", "document", "tasks", "link", "plus", "minus", "search", "filter",
   "list", "grid", "chevron-down", "close", "eye", "edit", "trash", "unlink",
   "arrow-right", "download", "upload", "user", "database", "shield", "logout",
   "check", "info", "error", "empty", "zoom-in", "zoom-out", "fit", "center", "file-pdf", "image", "transfer",

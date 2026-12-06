@@ -9441,6 +9441,156 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   border-color: var(--color-border);
   border-radius: var(--radius-md);
 }
+
+/* Expérience V66 strictement locale : l’enveloppe N1 se clarifie vers N2,
+   puis vers les contrôles et tuiles N3 manipulés individuellement. */
+#personAttestationDialog {
+  --collection-n1: #F1ECE3;
+  --collection-n2: #FAF7F1;
+  --collection-n3: var(--color-surface-raised);
+  --collection-disabled-primary: #D8DFD9;
+  /* DS-05 « groupe 12 px » : aucun token global de rayon ne porte cette
+     valeur (md 11 px, lg 16 px) ; elle reste limitée à cette modale. */
+  --collection-group-radius: 0.75rem;
+  background: var(--collection-n1);
+}
+#personAttestationDialog[open],
+dialog#personAttestationDialog.person-attestation-dialog[open] {
+  background: var(--collection-n1);
+}
+#personAttestationDialog > .modal-head,
+#personAttestationDialog > .collected-step-nav,
+#personAttestationDialog > .person-attestation-modal-body,
+#personAttestationDialog > .modal-actions {
+  background: var(--collection-n1);
+}
+#personAttestationDialog .collected-step {
+  background: var(--collection-n1);
+}
+#personAttestationDialog .attestation-doc-panel,
+#personAttestationDialog .attestation-selected-docs,
+#personAttestationDialog .collection-functional-block,
+#personAttestationDialog .collection-functional-block > .attestation-form-panel,
+#personAttestationDialog .attestation-panel[data-journey-attestation-panel],
+#personAttestationDialog .collected-subjects,
+#personAttestationDialog .collection-summary-block,
+#personAttestationDialog .collection-summary-content {
+  background: var(--collection-n2);
+}
+#personAttestationDialog .attestation-doc-panel,
+#personAttestationDialog .attestation-selected-docs,
+#personAttestationDialog .collection-summary-block {
+  border-color: var(--color-border);
+}
+#personAttestationDialog .collection-functional-block {
+  border-color: var(--color-border);
+}
+#personAttestationDialog .collection-functional-block .field:not(:disabled):not([readonly]),
+#personAttestationDialog .collection-summary-block .field:not(:disabled):not([readonly]),
+#personAttestationDialog .attestation-doc-panel .field:not(:disabled):not([readonly]),
+#personAttestationDialog .attestation-selected-docs .field:not(:disabled):not([readonly]) {
+  background: var(--collection-n3);
+}
+#personAttestationDialog .attestation-document-chip,
+#personAttestationDialog .attestation-association-option,
+#personAttestationDialog .collected-item,
+#personAttestationDialog .collection-person-picker .attestation-pick-row:not(.is-selected),
+#personAttestationDialog .collected-suggestion-list .collected-suggestion:not([aria-pressed="true"]),
+#personAttestationDialog .btn:not(.primary):not(.danger):not(.tertiary):not(.collected-action-choice):not(.attestation-panel-close):not(:disabled),
+#personAttestationDialog .btn.icon-btn:not(:disabled):not(.collected-action-choice):not(.attestation-panel-close) {
+  background-color: var(--collection-n3);
+}
+#personAttestationDialog .collection-person-picker .attestation-pick-row.is-selected,
+#personAttestationDialog .collected-suggestion-list .collected-suggestion[aria-pressed="true"],
+#personAttestationDialog .collected-action-choice[aria-pressed="true"] {
+  border-color: var(--color-brand);
+  background-color: var(--color-brand-soft);
+  color: var(--color-brand);
+}
+#personAttestationDialog #journeySelectedCount,
+#personAttestationDialog #collectedPreparedItemsCount {
+  border-color: var(--color-border);
+  background: var(--collection-n1);
+  color: var(--color-text-label);
+}
+#personAttestationDialog .collected-step-nav {
+  gap: var(--space-2);
+  border-bottom: var(--border-subtle);
+  background: var(--collection-n1);
+}
+#personAttestationDialog .collected-step-nav .person-section-tab {
+  position: relative;
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-text-label);
+}
+#personAttestationDialog .collected-step-nav .person-section-tab:not(:first-child)::before {
+  position: absolute;
+  top: 50%;
+  left: calc(-1 * var(--space-2) / 2);
+  width: 1px;
+  height: 24px;
+  background: var(--color-border);
+  content: "";
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+#personAttestationDialog .collected-step-nav .person-section-tab.active {
+  z-index: 1;
+  border-color: var(--color-brand);
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+}
+#personAttestationDialog .collection-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--control-touch);
+  margin-bottom: var(--space-2);
+}
+#personAttestationDialog .collection-form-title {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-label);
+  font: var(--weight-semibold) var(--text-sm)/1.3 var(--font-ui);
+  text-align: left;
+}
+#personAttestationDialog .collection-form-head .attestation-panel-close {
+  flex: 0 0 var(--control-touch);
+  width: var(--control-touch);
+  min-width: var(--control-touch);
+  min-height: var(--control-touch);
+  align-self: center;
+}
+#personAttestationDialog .collection-comment-label {
+  color: var(--color-text-label);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+#personAttestationDialog .collection-document-comment .attestation-comment-field {
+  min-height: 6rem;
+  background: var(--collection-n3);
+}
+#personAttestationDialog .collection-draft-remove {
+  border-color: var(--color-border);
+  background: var(--collection-n3);
+  color: var(--color-brand);
+}
+#personAttestationDialog .collection-draft-remove .ui-icon {
+  color: var(--color-brand);
+}
+#personAttestationDialog .btn.primary:disabled,
+#personAttestationDialog .btn.primary:disabled:hover,
+#personAttestationDialog .btn.primary:disabled:active {
+  background: var(--collection-disabled-primary);
+  color: var(--color-text-muted);
+  opacity: 1;
+  box-shadow: none;
+  transform: none;
+  cursor: not-allowed;
+}
 #personAttestationDialog .collected-item {
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas: "content actions";
@@ -10015,4 +10165,90 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 @media (max-width: 560px) {
   .research-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .research-information-list { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* La couche expérimentale V66 reste après les règles historiques de la modale. */
+#personAttestationDialog .attestation-selected-docs,
+#personAttestationDialog .collected-prepared-items > .collected-items-list,
+#personAttestationDialog .contextual-document-comments .collection-summary-block,
+#personAttestationDialog .attestation-contextual-content {
+  background: var(--collection-n2);
+}
+#personAttestationDialog .attestation-selected-docs,
+#personAttestationDialog .collected-prepared-items > .collected-items-list {
+  border-color: var(--color-border);
+}
+#personAttestationDialog .attestation-selected-docs .attestation-document-chip,
+#personAttestationDialog .collected-prepared-items .collected-item,
+#personAttestationDialog .collection-summary-documents .attestation-document-chip {
+  background: var(--collection-n3);
+}
+#personAttestationDialog .contextual-document-comments .attestation-comment-field,
+#personAttestationDialog .collection-document-comment .attestation-comment-field {
+  min-height: 6rem;
+  background: var(--collection-n3);
+}
+#personAttestationDialog .attestation-contextual-content .field:not(:disabled):not([readonly]),
+#personAttestationDialog .attestation-contextual-content .attestation-reference-date {
+  background: var(--collection-n3);
+}
+#personAttestationDialog .attestation-doc-panel,
+#personAttestationDialog .attestation-selected-docs {
+  background: var(--collection-n2);
+}
+#personAttestationDialog .attestation-doc-panel .attestation-pick-row:not(.is-selected):not(:hover),
+#personAttestationDialog .attestation-doc-panel .field:not(:disabled):not([readonly]),
+#personAttestationDialog .attestation-doc-panel [data-journey-document-create],
+#personAttestationDialog .attestation-selected-docs .attestation-document-chip {
+  background: var(--collection-n3);
+}
+
+/* UX-R31 — miniatures documentaires : l'aperçu réel du document reste affiché
+   tel quel (une image réellement noire n'est pas une miniature invalide); une
+   miniature absente ou dont le chargement échoue laisse place à l'icône
+   documentaire, sur le fond N1, avec les mêmes dimensions et alignements. */
+#personAttestationDialog .attestation-doc-thumb--empty {
+  background: var(--collection-n1);
+}
+/* UX-R32 — seize pixels entre les regroupements du récapitulatif, sur tout
+   support; les fonds, bordures et arrondis de ces blocs ne changent pas. Les
+   blocs n'étant plus accolés, le second retrouve sa bordure haute (une règle
+   antérieure la retirait quand il touchait le bloc Documents). */
+#personAttestationDialog [data-collection-summary] {
+  display: grid;
+  gap: var(--space-4);
+}
+#personAttestationDialog [data-collection-summary] > .collection-summary-block + .collection-summary-block {
+  border-top: var(--border-default);
+}
+/* UX-R33 / UX-R35 — titres internes des regroupements : police standard,
+   14 px semi-gras, couleur de marque, casse naturelle et alignement à gauche.
+   Ils se distinguent ainsi du titre patrimonial de l'étape (UX-R34), qui
+   reste inchangé. */
+#personAttestationDialog .collection-summary-block > h5,
+#personAttestationDialog .contextual-document-comments .collection-summary-block > h5 {
+  margin: 0;
+  color: var(--color-brand);
+  font: var(--weight-medium) var(--text-md)/1.4 var(--font-ui);
+  text-align: left;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+/* UX-R35 — conteneurs de commentaires par document : références DS-05 du
+   groupe (bordure 1 px, arrondi 12 px, padding 16 px, écart 16 px), ramenées
+   à 12 px de padding sur mobile. Le champ conserve le style commun des champs. */
+#personAttestationDialog .contextual-document-comments {
+  gap: var(--space-4);
+}
+#personAttestationDialog .contextual-document-comments .collection-summary-block {
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: var(--border-default);
+  border-radius: var(--collection-group-radius);
+  background: var(--collection-n2);
+}
+@media (max-width: 760px) {
+  #personAttestationDialog .contextual-document-comments .collection-summary-block {
+    padding: var(--space-3);
+  }
 }

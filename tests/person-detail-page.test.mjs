@@ -1444,7 +1444,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.match(await page.locator("#collectedSectionTitle").innerText(), /Information à justifier/);
     assert.ok(contextualPaint.prompt.height > 0 && contextualPaint.prompt.marginTop === "0px",
       `UX-R16 : explication distincte et immédiatement sous le titre (${JSON.stringify(contextualPaint)})`);
-    assert.equal(contextualPaint.panel.background, "rgb(255, 253, 248)",
+    /* V66 (UX-R27) : l'espace de formulaire contextuel utilise la surface N2 #FAF7F1. */
+    assert.equal(contextualPaint.panel.background, "rgb(250, 247, 241)",
       `UX-R16 : formulaire sur surface intermédiaire (${JSON.stringify(contextualPaint)})`);
     assert.equal(contextualPaint.field.background, "rgb(255, 255, 255)",
       `UX-R16 : champs sur fond blanc (${JSON.stringify(contextualPaint)})`);
@@ -1492,7 +1493,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       title: getComputedStyle(container.querySelector(".collection-summary-block h5")).fontFamily
     }));
     assert.equal(commentPaint.cards.length, 2, "UX-R15 : une carte par document sélectionné");
-    assert.ok(commentPaint.cards.every(card => card.background === "rgb(255, 253, 248)"
+    /* V66 (UX-R27 et retouche UX-R35) : chaque carte de commentaire est un conteneur N2 #FAF7F1. */
+    assert.ok(commentPaint.cards.every(card => card.background === "rgb(250, 247, 241)"
       && card.titleFontWeight >= 600
       && Number.parseFloat(card.titleFontSize) >= 12
       && Number.parseFloat(card.titleFontSize) <= 14

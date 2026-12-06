@@ -3218,7 +3218,7 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
            <div id="journeyPanelActions">${journeyPanelActionsMarkup()}</div>
           <div class="collected-action-panel" data-collection-action-panel="record"${!contextualMode && journeyAttestationDraft.collectionAction === "record" ? "" : " hidden"}>
            <div data-collected-composer-host>
-            <div class="collected-record-form-head"><h5>Relever une information du document</h5><button class="btn icon-btn attestation-panel-close" type="button" data-collected-record-close aria-label="Fermer la saisie" title="Fermer la saisie">${icon("close")}</button></div>
+            <div class="collection-form-head"><h5 class="collection-form-title">Relever une information du document</h5><button class="btn icon-btn attestation-panel-close" type="button" data-collected-record-close aria-label="Fermer la saisie" title="Fermer la saisie">${icon("close")}</button></div>
             ${collectedComposerMarkup({
               composer: collectedComposer || defaultCollectedComposer(),
               documentOptions: collectedDocumentOptions(),
@@ -3255,8 +3255,8 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
               const association = journeyAttestationDraft.associations.find(candidate => candidate.documentId === documentId);
               const value = journeyAttestationDraft.contextualComments[documentId]
                 ?? association?.interpretation ?? association?.proofData?.interpretation ?? "";
-              return `<section class="collection-summary-block"><h5>${esc(documentDisplayLabel(record || { title: documentId }))}</h5>
-                <label class="sr-only" for="contextualComment-${esc(documentId)}">Commentaire facultatif — ${esc(documentDisplayLabel(record || { title: documentId }))}</label>
+              return `<section class="collection-summary-block collection-document-comment" aria-labelledby="contextualCommentTitle-${esc(documentId)}"><h5 class="collection-comment-document-title" id="contextualCommentTitle-${esc(documentId)}">${esc(documentDisplayLabel(record || { title: documentId }))}</h5>
+                <label class="collection-comment-label" for="contextualComment-${esc(documentId)}">Commentaire (facultatif)</label>
                 <textarea class="field attestation-comment-field" id="contextualComment-${esc(documentId)}" data-contextual-document-comment="${esc(documentId)}" rows="3" maxlength="1000">${esc(value)}</textarea></section>`;
             }).join("")}</div>` : `<header class="collected-step-heading"><h4>Récapitulatif</h4></header>
          <div data-collection-summary></div>
@@ -3861,6 +3861,15 @@ function collectionComposerValid() {
   return false;
 }
 
+/* UX-R31 — aperçu réel du document quand une miniature exploitable existe,
+   sinon icône documentaire sur le fond N1, avec les mêmes dimensions et
+   alignements. Partagé par les étapes Documents et Récapitulatif. */
+function attestationDocumentThumbMarkup(source) {
+  return source
+    ? `<img class="attestation-doc-thumb" src="${esc(source)}" alt="" loading="lazy">`
+    : `<span class="attestation-doc-thumb attestation-doc-thumb--empty" aria-hidden="true">${icon("document")}</span>`;
+}
+
 function renderCollectionSummary() {
   const host = document.querySelector("[data-collection-summary]");
   if (!host) return;
@@ -3872,7 +3881,7 @@ function renderCollectionSummary() {
     const metadata = [type && type !== label ? type : "", record.fileName || ""].filter(Boolean).join(" · ");
     const thumbnail = personDocThumbSource(record);
     return `<article class="attestation-association-option attestation-document-chip">
-      ${thumbnail ? `<img class="attestation-doc-thumb" src="${esc(thumbnail)}" alt="" loading="lazy">` : `<span class="attestation-doc-thumb attestation-doc-thumb--empty" aria-hidden="true">${icon("document")}</span>`}
+      ${attestationDocumentThumbMarkup(thumbnail)}
       <span class="attestation-association-copy"><strong>${esc(label)}</strong>${metadata ? `<small>${esc(metadata)}</small>` : ""}</span>
     </article>`;
   }).join("");
@@ -3913,8 +3922,8 @@ function refreshCollectionNavigation() {
       const label = documentDisplayLabel(record || { title: documentId });
       const value = draft.contextualComments[documentId]
         ?? association?.interpretation ?? association?.proofData?.interpretation ?? "";
-      return `<section class="collection-summary-block"><h5>${esc(label)}</h5>
-        <label class="sr-only" for="contextualComment-${esc(documentId)}">Commentaire facultatif — ${esc(label)}</label>
+      return `<section class="collection-summary-block collection-document-comment" aria-labelledby="contextualCommentTitle-${esc(documentId)}"><h5 class="collection-comment-document-title" id="contextualCommentTitle-${esc(documentId)}">${esc(label)}</h5>
+        <label class="collection-comment-label" for="contextualComment-${esc(documentId)}">Commentaire (facultatif)</label>
         <textarea class="field attestation-comment-field" id="contextualComment-${esc(documentId)}" data-contextual-document-comment="${esc(documentId)}" rows="3" maxlength="1000">${esc(value)}</textarea></section>`;
     }).join("");
   }
@@ -4340,7 +4349,7 @@ function renderCollectedSection({ rebuildComposer = false } = {}) {
   if (rebuildComposer || !collectedComposer) {
     if (!collectedComposer) collectedComposer = defaultCollectedComposer();
     const host = document.querySelector("[data-collected-composer-host]");
-    if (host) host.innerHTML = `<div class="collected-record-form-head"><h5>Relever une information du document</h5><button class="btn icon-btn attestation-panel-close" type="button" data-collected-record-close aria-label="Fermer la saisie" title="Fermer la saisie">${icon("close")}</button></div>${collectedComposerMarkup({
+    if (host) host.innerHTML = `<div class="collection-form-head"><h5 class="collection-form-title">Relever une information du document</h5><button class="btn icon-btn attestation-panel-close" type="button" data-collected-record-close aria-label="Fermer la saisie" title="Fermer la saisie">${icon("close")}</button></div>${collectedComposerMarkup({
       composer: collectedComposer,
       documentOptions: collectedDocumentOptions(),
       templateId: collectedTemplateId(),
@@ -4627,14 +4636,17 @@ async function persistCollectedInformations(onlyDocumentIds = null) {
 function renderCollectedSubjectResults() {
   const host = document.querySelector("[data-collected-subject-results]");
   const selectedHost = document.querySelector("[data-collected-subject-selected]");
+  const unknownSelectedHost = document.querySelector("[data-collected-subject-unknown-selected]");
+  document.querySelector("[data-collected-subject-search]")
+    ?.setAttribute("aria-expanded", String(collectedComposer?.subjectSearchOpen === true));
   if (!host || !collectedComposer) return;
   const query = (collectedComposer.subjectQuery || "").trim();
   const needle = journeyNormalizeText(query);
-  const matches = query
+  const matches = dedupePeopleById(query
     ? people.filter(record => journeyNormalizeText(journeyPersonLabel(record)).includes(needle)
       || journeyNormalizeText(record.marriedName || "").includes(needle))
     : journeySubjectOptions(journeyProofCurrentItem(), "").filter(option => option.key.startsWith("person:"))
-      .map(option => person(option.key.slice("person:".length))).filter(Boolean);
+      .map(option => person(option.key.slice("person:".length))).filter(Boolean));
   const suggestedContextPerson = !query && collectedComposer.suggestedSubjectId
     ? person(collectedComposer.suggestedSubjectId)
     : null;
@@ -4662,7 +4674,8 @@ function renderCollectedSubjectResults() {
       key: record.id, label: journeyPersonLabel(record), selected: true,
       detail: journeyPersonMeta(record), attribute: "data-collected-subject-pick"
     })).join("");
-  if (selectedHost) selectedHost.innerHTML = `${selectedRows}${unknownRows}`;
+  if (selectedHost) selectedHost.innerHTML = selectedRows;
+  if (unknownSelectedHost) unknownSelectedHost.innerHTML = unknownRows;
   host.innerHTML = collectedComposer.subjectSearchOpen
     ? `${peopleRows || (query ? `<p class="card-meta">Aucune personne connue ne correspond.</p>` : "")}`
     : "";
@@ -4761,6 +4774,16 @@ function journeyPersonLabel(record) {
   return record.id || "";
 }
 
+function dedupePeopleById(records = []) {
+  const seen = new Set();
+  return records.filter(record => {
+    const id = typeof record?.id === "string" ? record.id : "";
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
 function journeyFamilyLabel(family) {
   if (!family || typeof family !== "object") return "Foyer";
   const names = (family.partnerIds || []).map(id => journeyPersonLabel(person(id))).filter(Boolean);
@@ -4843,7 +4866,7 @@ function journeySubjectOptions(item, query) {
   const hintOf = personItem => owner && owner.kind === "person" && owner.id === personItem.id
     ? "Personne actuelle" : kinship.get(personItem.id) || "Personne de l’arbre";
   if (normalized) {
-    const matches = personPickerMatches(query, new Set(), () => people.slice().sort(comparePeopleBySurname));
+    const matches = dedupePeopleById(personPickerMatches(query, new Set(), () => people.slice().sort(comparePeopleBySurname)));
     return matches.map(personItem => ({
       key: journeySubjectKey("person", personItem.id),
       label: journeyPersonLabel(personItem),
@@ -4929,14 +4952,12 @@ function journeyDocumentRowMarkup(id) {
   const desktopMeta = [desktopType, fileName].filter(Boolean).join(" · ");
   const mobileType = type && type !== label ? type : "";
   const thumb = documentItem ? personDocThumbSource(documentItem) : "";
-  const thumbMarkup = thumb
-    ? `<img class="attestation-doc-thumb" src="${esc(thumb)}" alt="" loading="lazy">`
-    : `<span class="attestation-doc-thumb attestation-doc-thumb--empty" aria-hidden="true">${icon("document")}</span>`;
+  const thumbMarkup = attestationDocumentThumbMarkup(thumb);
   return `<div class="attestation-association-option attestation-document-chip">
       <button class="attestation-document-open" type="button" data-journey-document-view="${esc(id)}"${documentItem ? "" : " disabled"} aria-label="Consulter le document : ${esc(label)}">
         ${thumbMarkup}<span class="attestation-association-copy"><strong class="attestation-document-title-desktop">${esc(label)}</strong><strong class="attestation-document-title-mobile">${esc(mobileLabel)}</strong>${desktopMeta ? `<small class="attestation-document-meta">${esc(desktopMeta)}</small>` : ""}${mobileType ? `<small class="attestation-document-type-mobile">${esc(mobileType)}</small>` : ""}</span>
       </button>
-      <button class="btn icon-btn life-delete-icon" type="button" data-journey-document-remove="${esc(id)}" aria-label="Retirer ${esc(label)} de la sélection" title="Retirer de la sélection">${icon("trash")}</button>
+      <button class="btn icon-btn collection-draft-remove" type="button" data-journey-document-remove="${esc(id)}" aria-label="Retirer ${esc(label)} de la sélection" title="Retirer de la sélection">${icon("minus")}</button>
     </div>`;
 }
 
@@ -5139,7 +5160,7 @@ function journeyAssociationListMarkup() {
          ${(item.interpretation || item.proofData?.interpretation) ? `<span class="card-meta">${esc(item.interpretation || item.proofData.interpretation)}</span>` : ""}
         </div>
       </div>
-      <div class="collected-item-actions"><button class="btn icon-btn" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier" title="Modifier">${icon("edit")}</button><button class="btn icon-btn life-delete-icon" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)}" title="Retirer">${icon("trash")}</button></div>
+      <div class="collected-item-actions"><button class="btn icon-btn" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier" title="Modifier">${icon("edit")}</button><button class="btn icon-btn collection-draft-remove" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)} du brouillon" title="Retirer du brouillon">${icon("minus")}</button></div>
     </article>`;
   }).join("");
   return `<div class="collected-items-list" aria-label="Justificatifs préparés">${rows}</div>`;
@@ -5271,8 +5292,8 @@ function journeyInfoPanelMarkup(item) {
   const sourceDate = selectedTarget?.valueType === "date" || ["person.profession.label", "person.residence.place", "person.profession.place"].includes(selectedTarget?.targetType);
   const phrase = journeyRelationPhrase();
   return `<div class="attestation-panel" data-journey-attestation-panel="info" id="journeyInfoPanel">
-      ${contextualMode ? "" : `<div class="attestation-panel-head">
-        <h5>${draft.editingAssociationKey ? "Modifier la justification" : "Justifier une information existante"}</h5>
+      ${contextualMode ? "" : `<div class="collection-form-head">
+        <h5 class="collection-form-title">Justifier une information existante</h5>
         <button class="btn icon-btn attestation-panel-close" type="button" data-journey-panel-close aria-label="Annuler la modification de l’information" title="Annuler la modification de l’information">${icon("close")}</button>
       </div>`}
       ${contextualMode ? "" : `<div class="attestation-field" data-attestation-field="subject">
@@ -5414,7 +5435,7 @@ function journeySecondPersonOptions(item, query) {
     meta: journeyPersonMeta(record)
   });
   if (normalized) {
-    return personPickerMatches(query, new Set(subjectId ? [subjectId] : []), () => people.slice().sort(comparePeopleBySurname))
+    return dedupePeopleById(personPickerMatches(query, new Set(subjectId ? [subjectId] : []), () => people.slice().sort(comparePeopleBySurname)))
       .map(record => toOption(record, "Personne"));
   }
   const pool = [];
@@ -7834,6 +7855,14 @@ $("personAttestationDialog").addEventListener("cancel", event => {
   event.preventDefault();
   journeyCancelEditor();
 });
+/* UX-R31 : une miniature de document dont le chargement échoue laisse place à
+   l'icône documentaire, comme une miniature absente. L'événement « error » ne
+   remonte pas jusqu'à la modale : écoute en capture, commune à toutes les étapes. */
+$("personAttestationDialog").addEventListener("error", event => {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement) || !image.matches(".attestation-doc-thumb")) return;
+  image.outerHTML = attestationDocumentThumbMarkup("");
+}, true);
 /* Recherche des documents et des sujets : seules les listes sont redessinées
    pour que la saisie conserve le focus et la sélection. */
 $("personAttestationDialog").addEventListener("input", event => {
@@ -7933,24 +7962,20 @@ $("personAttestationDialog").addEventListener("focusin", event => {
   const collectedSearch = event.target.closest("[data-collected-subject-search]");
   if (collectedSearch && collectedComposer && !collectedComposer.subjectSearchOpen) {
     collectedComposer.subjectSearchOpen = true;
-    collectedComposer.subjectQuery = "";
-    collectedSearch.value = "";
+    collectedComposer.subjectQuery = collectedSearch.value;
     renderCollectedSubjectResults();
   }
   const subjectSearch = event.target.closest("[data-journey-subject-search]");
-  if (!subjectSearch || journeyAttestationDraft.subjectSearchOpen) return;
-  journeyAttestationDraft.subjectSearchOpen = true;
-  journeyAttestationDraft.subjectQuery = "";
-  subjectSearch.value = "";
-  renderJourneySubjectResults();
-  return;
+  if (subjectSearch && !journeyAttestationDraft.subjectSearchOpen) {
+    journeyAttestationDraft.subjectSearchOpen = true;
+    renderJourneySubjectResults();
+    return;
+  }
 });
 $("personAttestationDialog").addEventListener("focusin", event => {
   const secondSearch = event.target.closest("[data-journey-second-search]");
   if (!secondSearch || journeyAttestationDraft.secondSearchOpen) return;
   journeyAttestationDraft.secondSearchOpen = true;
-  journeyAttestationDraft.secondQuery = "";
-  secondSearch.value = "";
   renderJourneySecondResults();
 });
 $("personAttestationDialog").addEventListener("keydown", event => {
@@ -7976,21 +8001,44 @@ $("personAttestationDialog").addEventListener("keydown", event => {
   }
   if (event.key !== "Escape") return;
   const draft = journeyAttestationDraft;
-  if (!draft.subjectSearchOpen && !draft.secondSearchOpen) return;
+  const collectedSearch = event.target.closest("[data-collected-subject-search]");
+  const journeySubjectSearch = event.target.closest("[data-journey-subject-search]");
+  const journeySecondSearch = event.target.closest("[data-journey-second-search]");
+  const collectedOption = event.target.closest("[data-collected-subject-pick]");
+  const subjectOption = event.target.closest("[data-journey-subject-pick]");
+  const secondOption = event.target.closest("[data-journey-second-pick]");
+  let closed = false;
+  if (collectedComposer?.subjectSearchOpen && (collectedSearch || collectedOption)) {
+    collectedComposer.subjectSearchOpen = false;
+    renderCollectedSubjectResults();
+    if (collectedOption) $("collectedSubjectSearch")?.focus({ preventScroll: true });
+    closed = true;
+  }
+  if (draft.subjectSearchOpen && (journeySubjectSearch || subjectOption)) {
+    draft.subjectSearchOpen = false;
+    renderJourneySubjectResults();
+    if (subjectOption) $("journeyAssociationSubjectSearch")?.focus({ preventScroll: true });
+    closed = true;
+  }
+  if (draft.secondSearchOpen && (journeySecondSearch || secondOption)) {
+    draft.secondSearchOpen = false;
+    renderJourneySecondResults();
+    if (secondOption) $("journeySecondSearch")?.focus({ preventScroll: true });
+    closed = true;
+  }
+  if (!closed) return;
   event.preventDefault();
   event.stopPropagation();
-  draft.subjectSearchOpen = false;
-  draft.subjectQuery = "";
-  draft.secondSearchOpen = false;
-  draft.secondQuery = "";
-  renderJourneySubjectResults();
-  renderJourneySecondResults();
 });
 $("personAttestationDialog").addEventListener("pointerdown", event => {
   const draft = journeyAttestationDraft;
-  if (event.target.closest("[data-journey-subject-search], #journeySubjectResults, [data-journey-second-search], #journeySecondResults")) return;
-  if (draft.subjectSearchOpen) { draft.subjectSearchOpen = false; draft.subjectQuery = ""; renderJourneySubjectResults(); }
-  if (draft.secondSearchOpen) { draft.secondSearchOpen = false; draft.secondQuery = ""; renderJourneySecondResults(); }
+  if (event.target.closest("[data-collected-subject-search], [data-collected-subject-results], [data-journey-subject-search], #journeySubjectResults, [data-journey-second-search], #journeySecondResults")) return;
+  if (collectedComposer?.subjectSearchOpen) {
+    collectedComposer.subjectSearchOpen = false;
+    renderCollectedSubjectResults();
+  }
+  if (draft.subjectSearchOpen) { draft.subjectSearchOpen = false; renderJourneySubjectResults(); }
+  if (draft.secondSearchOpen) { draft.secondSearchOpen = false; renderJourneySecondResults(); }
 });
 $("personAttestationDialog").addEventListener("change", event => {
   if (event.target.closest("#journeyInfoPanel")) journeyAttestationDraft.justificationDirty = true;

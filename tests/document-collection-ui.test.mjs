@@ -29,6 +29,15 @@ window.__collectionUiTest = {
     }))];
     renderCollectedSubjectResults();
   },
+  addDuplicateAndSameNamePeople() {
+    const carlo = people.find(record => record.id === "collect-person-fixture");
+    people = [...people, { ...carlo }, { ...carlo, id: "collect-person-same-name-fixture", birthDate: "1905" }];
+    renderCollectedSubjectResults();
+  },
+  removeDuplicateAndSameNamePeople() {
+    people = people.filter(record => record.id !== "collect-person-same-name-fixture"
+      && !(record.id === "collect-person-fixture" && record !== people.find(candidate => candidate.id === "collect-person-fixture")));
+  },
   seed() {
     const documentItem = {
       id: "collect-doc-fixture", title: "Dossier militaire fictif de Carlo Rossi",
@@ -338,6 +347,14 @@ window.__collectionUiTest = {
       probe.remove();
       return value;
     };
+    const resolveCollectionColor = name => {
+      const probe = document.createElement("span");
+      probe.style.color = "var(" + name + ")";
+      dialog.append(probe);
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    };
     const dialogStyle = getComputedStyle(dialog);
     const bodyStyle = getComputedStyle(body);
     const blockStyle = block ? getComputedStyle(block) : null;
@@ -351,20 +368,120 @@ window.__collectionUiTest = {
       surfaceSoftToken: resolveColor("--color-surface-soft"),
       surfaceMutedToken: resolveColor("--color-surface-muted"),
       surfaceRaisedToken: resolveColor("--color-surface-raised"),
+      collectionN1: resolveCollectionColor("--collection-n1"),
+      collectionN2: resolveCollectionColor("--collection-n2"),
+      collectionN3: resolveCollectionColor("--collection-n3"),
       dialogBorderColor: dialogStyle.borderTopColor,
       borderToken: resolveColor("--color-border-subtle"),
+      standardBorderToken: resolveColor("--color-border"),
       bodyBackground: bodyStyle.backgroundColor,
+      headerBackground: getComputedStyle(dialog.querySelector(".modal-head")).backgroundColor,
+      footerBackground: getComputedStyle(dialog.querySelector(".modal-actions")).backgroundColor,
       functionalBlockBackground: blockStyle?.backgroundColor || "",
       functionalBlockBorder: blockStyle?.borderTopColor || "",
       innerPanelBackground: panelStyle?.backgroundColor || "",
       controlBackground: fieldStyle?.backgroundColor || "",
       selectedDocsBackground: selectedDocs ? getComputedStyle(selectedDocs).backgroundColor : "",
+      documentPanelBackground: dialog.querySelector(".attestation-doc-panel") ? getComputedStyle(dialog.querySelector(".attestation-doc-panel")).backgroundColor : "",
+      documentPanelBackgrounds: [...dialog.querySelectorAll(".attestation-doc-panel")].map(panel => getComputedStyle(panel).backgroundColor),
+      preparedCountBackground: dialog.querySelector("#collectedPreparedItemsCount") ? getComputedStyle(dialog.querySelector("#collectedPreparedItemsCount")).backgroundColor : "",
+      selectedCountBackground: dialog.querySelector("#journeySelectedCount") ? getComputedStyle(dialog.querySelector("#journeySelectedCount")).backgroundColor : "",
       selectedTileBackground: selectedTile ? getComputedStyle(selectedTile).backgroundColor : "",
       activeStepBackground: stepStyle?.backgroundColor || "",
+      navBackground: getComputedStyle(dialog.querySelector(".collected-step-nav")).backgroundColor,
+      navWidths: [...dialog.querySelectorAll(".collected-step-nav .person-section-tab")].map(tab => Math.round(tab.getBoundingClientRect().width)),
+      navDividers: [...dialog.querySelectorAll(".collected-step-nav .person-section-tab:not(:first-child)")].map(tab => getComputedStyle(tab, "::before").backgroundColor),
+      navDividerWidths: [...dialog.querySelectorAll(".collected-step-nav .person-section-tab:not(:first-child)")].map(tab => getComputedStyle(tab, "::before").width),
+      navDividerHeights: [...dialog.querySelectorAll(".collected-step-nav .person-section-tab:not(:first-child)")].map(tab => getComputedStyle(tab, "::before").height),
       brandSoftToken: resolveColor("--color-brand-soft"),
       dialogWidth: Math.round(rect.width),
       dialogHeight: Math.round(rect.height)
     };
+  },
+  collectionFormTitleStyle() {
+    const title = [...document.querySelectorAll("#personAttestationDialog .collection-form-title")]
+      .find(candidate => candidate.getBoundingClientRect().width > 0);
+    const close = title?.parentElement.querySelector(".attestation-panel-close");
+    if (!title) return null;
+    const style = getComputedStyle(title);
+    const closeStyle = close ? getComputedStyle(close) : null;
+    return {
+      text: title.textContent.trim(),
+      fontFamily: style.fontFamily,
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      color: style.color,
+      lineHeight: style.lineHeight,
+      margin: style.margin,
+      textAlign: style.textAlign,
+      closeBackground: closeStyle?.backgroundColor || "",
+      closeBorder: closeStyle?.borderTopColor || "",
+      closeHeight: close ? Math.round(close.getBoundingClientRect().height) : 0
+    };
+  },
+  showContextualCommentPreview() {
+    const previous = {
+      contextualMode: journeyEditor?.contextualMode,
+      associations: journeyAttestationDraft.associations,
+      contextualComments: journeyAttestationDraft.contextualComments,
+      documentIds: journeyAttestationDraft.documentIds,
+      step: journeyAttestationDraft.step
+    };
+    journeyEditor.contextualMode = true;
+    journeyAttestationDraft.documentIds = documents.slice(0, 2).map(record => record.id);
+    journeyAttestationDraft.associations = journeyAttestationDraft.documentIds.map(documentId => ({ documentId }));
+    journeyAttestationDraft.contextualComments = {};
+    journeyAttestationDraft.step = "summary";
+    const formRoot = document.createElement("div");
+    formRoot.innerHTML = journeyAttestationFormMarkup(null, null, null, { documentMode: true });
+    const form = formRoot.firstElementChild;
+    form?.querySelector(".life-journey-form-actions")?.remove();
+    $("personAttestationDialogBody").replaceChildren(form);
+    refreshCollectionNavigation();
+    return previous;
+  },
+  restoreContextualCommentPreview(previous) {
+    journeyEditor.contextualMode = previous.contextualMode;
+    journeyAttestationDraft.associations = previous.associations;
+    journeyAttestationDraft.contextualComments = previous.contextualComments;
+    journeyAttestationDraft.documentIds = previous.documentIds;
+    journeyAttestationDraft.step = previous.step;
+    const formRoot = document.createElement("div");
+    formRoot.innerHTML = journeyAttestationFormMarkup(null, null, null, { documentMode: true });
+    const form = formRoot.firstElementChild;
+    form?.querySelector(".life-journey-form-actions")?.remove();
+    $("personAttestationDialogBody").replaceChildren(form);
+    refreshCollectionNavigation();
+  },
+  contextualCommentValues() {
+    return journeyAttestationDraft.documentIds.map(id => journeyAttestationDraft.contextualComments[id]);
+  },
+  showPersonDocumentsPreview() {
+    const previous = {
+      documentMode: journeyEditor.documentMode,
+      draft: clonePersonSessionValue(journeyAttestationDraft),
+      token: journeyAttestationDraftToken
+    };
+    journeyEditor.documentMode = false;
+    journeyAttestationDraftToken = journeyAttestationDraftTokenFor();
+    const root = document.createElement("div");
+    root.innerHTML = journeyAttestationFormMarkup(person("collect-person-fixture"), null, null);
+    const form = root.firstElementChild;
+    form?.querySelector(".life-journey-form-actions")?.remove();
+    $("personAttestationDialogBody").replaceChildren(form);
+    refreshCollectionNavigation();
+    return previous;
+  },
+  restoreDocumentModePreview(previous) {
+    journeyEditor.documentMode = previous.documentMode;
+    resetJourneyAttestationDraft(previous.draft);
+    journeyAttestationDraftToken = previous.token;
+    const root = document.createElement("div");
+    root.innerHTML = journeyAttestationFormMarkup(null, null, null);
+    const form = root.firstElementChild;
+    form?.querySelector(".life-journey-form-actions")?.remove();
+    $("personAttestationDialogBody").replaceChildren(form);
+    refreshCollectionNavigation();
   },
   summaryVisualStyles() {
     const blocks = [...document.querySelectorAll("#collectionSummary .collection-summary-block")];
@@ -599,6 +716,230 @@ window.__collectionUiTest = {
   clearDrafts() {
     for (const key of this.drafts()) window.localStorage.removeItem(key);
   },
+  /* UX-R31 : deux documents synthétiques supplémentaires — l'un sans aucune
+     miniature, l'autre avec des données d'image illisibles (échec de chargement). */
+  addThumbnailFixtures() {
+    documents = [...documents.filter(record => !["collect-doc-no-thumb-fixture", "collect-doc-broken-thumb-fixture"].includes(record.id)),
+      { id: "collect-doc-no-thumb-fixture", title: "Acte sans miniature", type: "Acte de naissance", personIds: ["collect-person-fixture"], pages: [] },
+      { id: "collect-doc-broken-thumb-fixture", title: "Acte à miniature illisible", type: "Acte de baptême", personIds: ["collect-person-fixture"],
+        fileName: "illisible.jpg", mimeType: "image/jpeg", fileData: "data:image/jpeg;base64,bm90LWFuLWltYWdl", pages: [] }];
+    renderJourneyDocumentSelection();
+  },
+  thumbnailStates(scope) {
+    return [...document.querySelectorAll(scope + " .attestation-document-chip")].map(chip => {
+      const thumb = chip.querySelector(".attestation-doc-thumb");
+      const style = getComputedStyle(thumb);
+      const rect = thumb.getBoundingClientRect();
+      const image = thumb.tagName === "IMG";
+      return {
+        label: chip.querySelector(".attestation-association-copy strong")?.textContent.trim() || "",
+        tag: thumb.tagName,
+        empty: thumb.classList.contains("attestation-doc-thumb--empty"),
+        icon: thumb.querySelector("use")?.getAttribute("href") || "",
+        complete: image ? thumb.complete : null,
+        naturalWidth: image ? thumb.naturalWidth : null,
+        naturalHeight: image ? thumb.naturalHeight : null,
+        background: style.backgroundColor,
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        radius: style.borderTopLeftRadius,
+        offsetTop: Math.round(rect.top - chip.getBoundingClientRect().top)
+      };
+    });
+  },
+  /* Jetons typographiques resolus dans la modale, pour comparer les styles
+     calcules aux references du Design System sans les recopier en dur. */
+  collectionTypographyTokens() {
+    const dialog = document.getElementById("personAttestationDialog");
+    const probe = document.createElement("span");
+    probe.style.fontFamily = "var(--font-ui)";
+    probe.style.fontSize = "var(--text-md)";
+    probe.style.fontWeight = "var(--weight-medium)";
+    probe.style.color = "var(--color-brand)";
+    dialog.append(probe);
+    const ui = getComputedStyle(probe);
+    const tokens = { uiFamily: ui.fontFamily, textSize: ui.fontSize, textWeight: ui.fontWeight, brand: ui.color };
+    probe.style.fontFamily = "var(--font-display)";
+    probe.style.fontSize = "var(--text-lg)";
+    probe.style.fontWeight = "var(--weight-semibold)";
+    const display = getComputedStyle(probe);
+    tokens.displayFamily = display.fontFamily;
+    tokens.headingSize = display.fontSize;
+    tokens.headingWeight = display.fontWeight;
+    probe.remove();
+    return tokens;
+  },
+  collectionTitleStyle(element) {
+    if (!element) return null;
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return {
+      text: element.textContent.trim(),
+      fontFamily: style.fontFamily,
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      color: style.color,
+      lineHeight: style.lineHeight,
+      marginTop: style.marginTop,
+      marginRight: style.marginRight,
+      marginBottom: style.marginBottom,
+      marginLeft: style.marginLeft,
+      textAlign: style.textAlign,
+      textTransform: style.textTransform,
+      overflowWrap: style.overflowWrap,
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      right: rect.right
+    };
+  },
+  boxStyle(element) {
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return {
+      background: style.backgroundColor,
+      borders: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+      borderColors: [style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor],
+      radius: style.borderTopLeftRadius,
+      paddings: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      right: rect.right
+    };
+  },
+  summaryLayout() {
+    const dialog = document.getElementById("personAttestationDialog");
+    const step = dialog.querySelector("#collectionSummary");
+    return {
+      tokens: this.collectionTypographyTokens(),
+      heading: this.collectionTitleStyle(step.querySelector(".collected-step-heading h4")),
+      blocks: [...step.querySelectorAll(".collection-summary-block")].map(block => ({
+        ...this.boxStyle(block),
+        title: this.collectionTitleStyle(block.querySelector(":scope > h5"))
+      })),
+      overflow: Math.max(step.scrollWidth - step.clientWidth, dialog.scrollWidth - dialog.clientWidth)
+    };
+  },
+  commentLayout() {
+    const dialog = document.getElementById("personAttestationDialog");
+    const step = dialog.querySelector("#collectionSummary");
+    const host = step.querySelector(".contextual-document-comments");
+    const referenceField = dialog.querySelector("#collectionInformations .field:not(textarea)");
+    return {
+      tokens: this.collectionTypographyTokens(),
+      heading: this.collectionTitleStyle(step.querySelector(".collected-step-heading h4")),
+      tab: dialog.querySelector('[data-collection-step="summary"]')?.textContent.trim() || "",
+      hostGap: host ? getComputedStyle(host).rowGap : "",
+      blocks: [...step.querySelectorAll(".collection-document-comment")].map(block => {
+        const field = block.querySelector(".attestation-comment-field");
+        const label = block.querySelector(".collection-comment-label");
+        const fieldStyle = getComputedStyle(field);
+        const fieldRect = field.getBoundingClientRect();
+        const labelRect = label.getBoundingClientRect();
+        const titleRect = block.querySelector(":scope > h5").getBoundingClientRect();
+        return {
+          ...this.boxStyle(block),
+          title: this.collectionTitleStyle(block.querySelector(":scope > h5")),
+          label: { text: label?.textContent.trim() || "", for: label?.getAttribute("for") || "", fieldId: field?.id || "" },
+          field: {
+            background: fieldStyle.backgroundColor,
+            borderColors: [fieldStyle.borderTopColor, fieldStyle.borderRightColor, fieldStyle.borderBottomColor, fieldStyle.borderLeftColor],
+            radius: fieldStyle.borderTopLeftRadius,
+            minHeight: fieldStyle.minHeight,
+            height: fieldRect.height
+          },
+          gaps: { titleToLabel: labelRect.top - titleRect.bottom, labelToField: fieldRect.top - labelRect.bottom }
+        };
+      }),
+      referenceFieldRadius: referenceField ? getComputedStyle(referenceField).borderTopLeftRadius : "",
+      overflow: Math.max(step.scrollWidth - step.clientWidth, dialog.scrollWidth - dialog.clientWidth)
+    };
+  },
+  /* Parcours contextuel REEL : fiche Personne en modification, puis le vrai
+     bouton « Ajouter un justificatif » du Parcours détaillé. */
+  async openPersonContextualJourney() {
+    const dialog = document.getElementById("personAttestationDialog");
+    if (dialog.open) dialog.close();
+    this.ensureSeed();
+    journeyEditor = null;
+    document.activeDocumentCollectionStates = new Map();
+    collectedComposer = null;
+    resetJourneyAttestationDraft();
+    $("authScreen").hidden = true;
+    $("topbar").hidden = false;
+    $("appMain").hidden = false;
+    setView("directory");
+    await this.settle();
+    document.querySelector('#directoryList [data-directory-person="collect-person-fixture"]')?.click();
+    await this.settle();
+    $("personPageEditBtn")?.click();
+    await this.settle();
+    return {
+      personPageVisible: !$("personDetailView").hidden,
+      editHostVisible: !$("personPageEditHost").hidden,
+      attestationAddButtons: document.querySelectorAll("#personPageDetailedJourney [data-journey-attestation-add]").length
+    };
+  },
+  contextualJourneyState() {
+    return {
+      contextualMode: journeyEditor?.contextualMode === true,
+      documentMode: journeyEditor?.documentMode === true,
+      personDraftMode: journeyEditor?.personDraftMode === true,
+      open: document.getElementById("personAttestationDialog").open,
+      title: document.getElementById("personAttestationDialogTitle").textContent,
+      comments: Object.values(journeyAttestationDraft.contextualComments || {})
+    };
+  },
+  /* Les couleurs des boutons transitent en 180 ms : attendre la fin de la transition. */
+  async primaryButtonStates() {
+    await new Promise(resolve => setTimeout(resolve, 260));
+    return [...document.querySelectorAll("#personAttestationDialog .btn.primary")].map(button => {
+      const style = getComputedStyle(button);
+      return {
+        text: button.textContent.trim(), hidden: button.hidden, disabled: button.disabled,
+        visible: button.getClientRects().length > 0,
+        background: style.backgroundColor, color: style.color, opacity: style.opacity
+      };
+    });
+  },
+  /* Géométrie des séparateurs verticaux de la navigation : position déduite
+     des styles calculés du pseudo-élément, confrontée aux boîtes des onglets. */
+  navSeparators() {
+    const nav = document.querySelector("#personAttestationDialog .collected-step-nav");
+    const tabs = [...nav.querySelectorAll("[data-collection-step]")];
+    const boxes = tabs.map(tab => tab.getBoundingClientRect());
+    return tabs.flatMap((tab, index) => {
+      const style = getComputedStyle(tab);
+      const before = getComputedStyle(tab, "::before");
+      if (index === 0 || !before.content || before.content === "none" || before.width === "auto") return [];
+      const box = boxes[index];
+      /* Les positions du pseudo-élément sont renvoyées en pixels par le
+         navigateur quand la hauteur de l'onglet est connue, sinon en pourcentage. */
+      const distance = (value, inner) => value.endsWith("%") ? parseFloat(value) / 100 * inner : parseFloat(value) || 0;
+      const innerHeight = box.height - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);
+      const innerWidth = box.width - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
+      const left = box.left + parseFloat(style.borderLeftWidth) + distance(before.left, innerWidth);
+      const middle = box.top + parseFloat(style.borderTopWidth) + distance(before.top, innerHeight);
+      const height = parseFloat(before.height);
+      const separator = { left, right: left + parseFloat(before.width), top: middle - height / 2, bottom: middle + height / 2 };
+      return [{
+        step: tab.dataset.collectionStep,
+        color: before.backgroundColor,
+        width: parseFloat(before.width),
+        height,
+        ...separator,
+        tabBox: { top: box.top, bottom: box.bottom, left: box.left, right: box.right, height: box.height },
+        navBox: (() => { const rect = nav.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom, height: rect.height }; })(),
+        intersectsTab: boxes.some(other => !(separator.right <= other.left || separator.left >= other.right)),
+        insideOwnTab: separator.top >= box.top && separator.bottom <= box.bottom,
+        clearanceFromPrevious: separator.left - boxes[index - 1].right,
+        previousActive: tabs[index - 1].classList.contains("active")
+      }];
+    });
+  },
   waitForAuthStateReady() { return auth.authStateReady(); },
   settle() { return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))); }
 };
@@ -607,8 +948,10 @@ showAuthPanel = panel => { if (panel === "app") __realShowAuthPanel(panel); };
 `;
 
 async function captureCollectionPage(page, name) {
+  const v66CaptureDir = process.env.MISSION_001D_V66_CAPTURE_DIR;
   const rec24CaptureDir = process.env.LOT01_REC24_CAPTURE_DIR;
-  const captureDir = rec24CaptureDir || process.env.LOT01_R02_CAPTURE_DIR || process.env.LOT01_CAPTURE_DIR;
+  const captureDir = v66CaptureDir || rec24CaptureDir || process.env.LOT01_R02_CAPTURE_DIR || process.env.LOT01_CAPTURE_DIR;
+  if (v66CaptureDir && !name.startsWith("V66-")) return;
   if (rec24CaptureDir && !name.startsWith("REC24-")) return;
   if (!captureDir || (!rec24CaptureDir && process.env.LOT01_R02_CAPTURE_DIR && !name.startsWith("R02-"))) return;
   mkdirSync(captureDir, { recursive: true });
@@ -954,26 +1297,54 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
     }
     await page.evaluate(() => window.__collectionUiTest.settle());
     await waitForCollectionVisualState(page);
-    await captureCollectionPage(page, "etape-documents-1280.png");
-    const initialStyles = await page.evaluate(() => window.__collectionUiTest.visualStyles());
-    assert.equal(initialStyles.dialogBackground, initialStyles.surfaceSoftToken,
-      `le fond général ivoire reprend la surface douce du Design System : ${JSON.stringify(initialStyles)}`);
+      await captureCollectionPage(page, "etape-documents-1280.png");
+      const initialStyles = await page.evaluate(() => window.__collectionUiTest.visualStyles());
+    assert.equal(initialStyles.dialogBackground, "rgb(241, 236, 227)",
+      `N1 enveloppe la modale avec la valeur expérimentale exacte : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.collectionN1, "rgb(241, 236, 227)");
+    assert.equal(initialStyles.collectionN2, "rgb(250, 247, 241)");
+    assert.equal(initialStyles.collectionN3, "rgb(255, 255, 255)");
     assert.equal(initialStyles.dialogBorderColor, initialStyles.borderToken,
       `la bordure de modale reprend le token existant : ${JSON.stringify(initialStyles)}`);
-    assert.equal(initialStyles.bodyBackground, initialStyles.surfaceSoftToken,
-      `le corps conserve le fond général ivoire : ${JSON.stringify(initialStyles)}`);
-    assert.equal(initialStyles.functionalBlockBackground, initialStyles.surfaceMutedToken,
-      `le titre est inclus dans un véritable bloc beige englobant : ${JSON.stringify(initialStyles)}`);
-    assert.equal(initialStyles.functionalBlockBorder, initialStyles.borderToken,
+    assert.equal(initialStyles.bodyBackground, initialStyles.collectionN1,
+      `le corps conserve le fond N1 : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.headerBackground, initialStyles.collectionN1);
+    assert.equal(initialStyles.footerBackground, initialStyles.collectionN1);
+    assert.ok(initialStyles.documentPanelBackgrounds.length >= 1
+      && initialStyles.documentPanelBackgrounds.every(background => background === initialStyles.collectionN2),
+    `tous les panneaux Documents utilisent N2 : ${JSON.stringify(initialStyles.documentPanelBackgrounds)}`);
+    assert.ok([initialStyles.preparedCountBackground, initialStyles.selectedCountBackground]
+      .filter(Boolean).every(background => background === initialStyles.collectionN1),
+    "les compteurs neutres restent sur N1");
+    assert.equal(initialStyles.functionalBlockBackground, initialStyles.collectionN2,
+      `le groupe fonctionnel utilise N2 : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.functionalBlockBorder, initialStyles.standardBorderToken,
       `le bloc fonctionnel reprend une bordure du Design System : ${JSON.stringify(initialStyles)}`);
-    assert.equal(initialStyles.innerPanelBackground, initialStyles.surfaceToken,
-      `la surface intérieure est distincte et plus claire que le bloc : ${JSON.stringify(initialStyles)}`);
-    assert.equal(initialStyles.controlBackground, initialStyles.surfaceRaisedToken,
-      `les contrôles forment le quatrième niveau de surface : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.innerPanelBackground, initialStyles.collectionN2,
+      `l’espace de formulaire reste en N2 : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.documentPanelBackground, initialStyles.collectionN2,
+      `les blocs de Documents utilisent N2 : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.controlBackground, initialStyles.collectionN3,
+      `les contrôles individuels utilisent N3 : ${JSON.stringify(initialStyles)}`);
     assert.equal(new Set([
       initialStyles.dialogBackground, initialStyles.functionalBlockBackground,
       initialStyles.innerPanelBackground, initialStyles.controlBackground
-    ]).size, 4, `les quatre niveaux calculés sont réellement distincts : ${JSON.stringify(initialStyles)}`);
+    ]).size, 3, `les trois rôles de surface calculés sont distincts : ${JSON.stringify(initialStyles)}`);
+    assert.equal(initialStyles.navBackground, initialStyles.collectionN1);
+    assert.equal(new Set(initialStyles.navWidths).size, 1, "les trois onglets ont une largeur identique");
+    assert.ok(initialStyles.navDividers.every(color => color === initialStyles.standardBorderToken),
+      `les séparateurs reprennent la bordure discrète : ${JSON.stringify(initialStyles.navDividers)}`);
+    assert.ok(initialStyles.navDividerWidths.every(width => width === "1px"));
+    assert.ok(initialStyles.navDividerHeights.every(height => height === "24px"));
+    const previousDocumentMode = await page.evaluate(() => window.__collectionUiTest.showPersonDocumentsPreview());
+    const threeDocumentSurfaces = await page.locator(".attestation-doc-panel, .attestation-selected-docs").evaluateAll(nodes =>
+      nodes.map(node => getComputedStyle(node).backgroundColor));
+    assert.equal(threeDocumentSurfaces.length, 3,
+      `les trois conteneurs Documents sont présents dans le parcours personne : ${JSON.stringify(threeDocumentSurfaces)}`);
+    assert.ok(threeDocumentSurfaces.every(background => background === initialStyles.collectionN2));
+    await captureCollectionAt(page, 1440, 900, "V66-01-documents-selectionnes-1440x900.png");
+    await page.evaluate(previous => window.__collectionUiTest.restoreDocumentModePreview(previous), previousDocumentMode);
+    await captureCollectionAt(page, 768, 1024, "V66-10-tablette-documents-768x1024.png");
     assert.equal(initialStyles.activeStepBackground, initialStyles.brandSoftToken,
       `l’étape active reprend la teinte de marque douce : ${JSON.stringify(initialStyles)}`);
     assert.equal(initialStyles.dialogWidth < 1280 && initialStyles.dialogHeight < 900, true,
@@ -1005,8 +1376,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       `le titre long et ses métadonnées restent dans la ligne documentaire : ${JSON.stringify(longDocumentRow)}`);
     await page.locator('[data-journey-document-pick="collect-doc-long-fixture"]').click();
     const selectedSurface = await page.evaluate(() => window.__collectionUiTest.visualStyles());
-    assert.equal(selectedSurface.selectedDocsBackground, selectedSurface.surfaceToken,
-      "le bloc Documents sélectionnés utilise la surface intermédiaire");
+    assert.equal(selectedSurface.selectedDocsBackground, selectedSurface.collectionN2,
+      "le bloc Documents sélectionnés utilise N2");
     assert.equal(selectedSurface.selectedTileBackground, selectedSurface.surfaceRaisedToken,
       "chaque tuile sélectionnée reste blanche");
     await captureCollectionAt(page, 1440, 1000, "V64-R06-documents-multi-selection.png");
@@ -1045,8 +1416,9 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(result.selectedDocumentCount, 1, "document ouvert prérempli comme origine");
       assert.equal(result.emptyListMessage, "", "aucun état vide de la section préparée n'est affiché");
       /* G02 : dépliage à la demande, les suggestions apparaissent. */
-       await page.locator('[data-collection-step="informations"]').click();
-       await captureCollectionPage(page, "informations-neutre-1280.png");
+        await page.locator('[data-collection-step="informations"]').click();
+        await captureCollectionAt(page, 1440, 900, "V66-02-informations-neutres-1440x900.png");
+        await captureCollectionPage(page, "informations-neutre-1280.png");
        await captureCollectionAt(page, 1440, 900, "D03-informations-neutres-1440x900.png");
        await captureCollectionAt(page, 390, 844, "M03-informations-neutres-390x844.png");
        const initialActionStyles = await page.evaluate(() => window.__collectionUiTest.actionChoiceStyles());
@@ -1144,10 +1516,46 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        await page.setViewportSize({ width: 1280, height: 900 });
        await page.evaluate(() => window.__collectionUiTest.settle());
         await page.evaluate(() => window.__collectionUiTest.startRecording());
-        await page.evaluate(() => window.__collectionUiTest.addSuggestionPeople());
+         await page.evaluate(() => window.__collectionUiTest.addSuggestionPeople());
+         await page.locator("[data-collected-subject-search]").focus();
+         assert.equal(await page.locator("[data-collected-subject-pick]").count(), 5,
+          "les suggestions de personnes sont plafonnées à cinq malgré dix personnes disponibles");
+        await page.locator("[data-collected-subject-search]").fill("Carlo Rossi");
+        await page.evaluate(() => window.__collectionUiTest.addDuplicateAndSameNamePeople());
         await page.locator("[data-collected-subject-search]").focus();
-        assert.equal(await page.locator("[data-collected-subject-pick]").count(), 5,
-         "les suggestions de personnes sont plafonnées à cinq malgré dix personnes disponibles");
+        assert.equal(await page.locator("[data-collected-subject-search]").getAttribute("aria-expanded"), "true");
+        assert.equal(await page.locator("[data-collected-subject-pick]").count(), 2);
+        await captureCollectionAt(page, 1440, 900, "V66-05-suggestions-personnes-1440x900.png",
+          '[data-collected-subject-pick="collect-person-fixture"]');
+        const duplicateRows = await page.locator("[data-collected-subject-pick]").evaluateAll(rows =>
+          rows.map(row => row.dataset.collectedSubjectPick));
+        assert.deepEqual(duplicateRows, ["collect-person-fixture", "collect-person-same-name-fixture"],
+          "un identifiant répété est dédupliqué tandis qu’une personne distincte au même nom reste proposée");
+        const retainedSearch = page.locator("[data-collected-subject-search]");
+        await page.locator("#collectedComposerValue").click();
+        assert.equal(await page.locator("[data-collected-subject-pick]").count(), 0,
+          "un clic extérieur ferme les suggestions");
+        assert.equal(await retainedSearch.inputValue(), "Carlo Rossi",
+          "la fermeture extérieure préserve la requête");
+        await retainedSearch.focus();
+        assert.equal(await page.locator("[data-collected-subject-pick]").count(), 2,
+          "le champ rouvre les suggestions sans perdre la requête");
+        await retainedSearch.press("Escape");
+        assert.equal(await page.locator("[data-collected-subject-pick]").count(), 0,
+          "Échap ferme les suggestions");
+        assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true,
+          "Échap ne ferme pas la modale");
+        assert.equal(await retainedSearch.inputValue(), "Carlo Rossi",
+          "Échap conserve la saisie");
+        await retainedSearch.focus();
+        await page.locator("#collectedComposerValue").dispatchEvent("pointerdown", { pointerType: "touch", isPrimary: true });
+        assert.equal(await page.locator("[data-collected-subject-pick]").count(), 0,
+          "un toucher extérieur ferme également les suggestions");
+        assert.equal(await retainedSearch.inputValue(), "Carlo Rossi",
+          "le toucher extérieur conserve la recherche");
+        await retainedSearch.fill("");
+        await retainedSearch.focus();
+        await page.evaluate(() => window.__collectionUiTest.removeDuplicateAndSameNamePeople());
        await captureCollectionPage(page, "action-relever-1280.png");
        await captureCollectionAt(page, 320, 568, "M04-relever-320x568.png");
        await captureCollectionAt(page, 768, 1024, "T01-portrait-768x1024.png");
@@ -1165,8 +1573,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(contextual.kindHidden, true, "le type déjà fixé par la suggestion n’est pas redemandé");
       assert.match(contextual.valueLabel, /Couleur des yeux indiquée/);
       assert.match(contextual.subjectPrompt, /À qui correspond cette description/);
-      assert.ok(contextual.contextSubjectRows.some(row => row.label === "Carlo Rossi" && !row.selected),
-        "la personne de contexte est proposée dans la liste principale, sans présélection ni ajout automatique");
+       assert.ok(contextual.contextSubjectRows.some(row => row.label === "Carlo Rossi" && !row.selected),
+         `la personne de contexte est proposée dans la liste principale, sans présélection ni ajout automatique : ${JSON.stringify(contextual.contextSubjectRows)}`);
       assert.ok(contextual.contextSubjectRows.some(row => row.label === "Carlo Rossi" && /1890/.test(row.detail)),
         "la ligne principale conserve l’année de naissance historique sans fabriquer une date complète");
       assert.deepEqual(contextual.suggestedSubjects, [], "aucun bouton contextuel redondant hors sélecteur");
@@ -1178,9 +1586,12 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         `la notification ne recouvre pas les actions fixes : ${JSON.stringify(notification)}`);
       await captureCollectionPage(page, "D07-notification-modale-1440x900.png");
 
-      await page.locator("#collectedComposerValue").fill("noisette");
-      await page.evaluate(() => window.__collectionUiTest.startJustifying());
-      await captureCollectionPage(page, "action-justifier-1280.png");
+        await page.locator("#collectedComposerValue").fill("noisette");
+        await page.evaluate(() => window.__collectionUiTest.startJustifying());
+        const justifyTitle = await page.evaluate(() => window.__collectionUiTest.collectionFormTitleStyle());
+        assert.equal(justifyTitle.text, "Justifier une information existante");
+        await captureCollectionPage(page, "V66-03-justifier-ouvert-1280x900.png");
+        await captureCollectionPage(page, "action-justifier-1280.png");
       const justifying = await page.evaluate(() => window.__collectionUiTest.actionState());
       assert.equal(justifying.justifyPressed, "true");
       assert.equal(justifying.justifyHidden, false, "le formulaire de justification apparaît après le choix de l’action");
@@ -1193,19 +1604,53 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         const justificationPeople = await page.evaluate(() => window.__collectionUiTest.personPickerRows());
         assert.ok(justificationPeople.some(row => row.label === "Carlo Rossi" && row.selected && row.icon === "#icon-check"),
          `le sujet retenu montre une coche verte : ${JSON.stringify(justificationPeople)}`);
-        assert.ok(justificationPeople.some(row => row.label === "Maria Bianchi" && !row.selected && row.icon === "#icon-plus"),
+         assert.ok(justificationPeople.some(row => row.label === "Maria Bianchi" && !row.selected && row.icon === "#icon-plus"),
           `une personne non retenue garde le + : ${JSON.stringify(justificationPeople)}`);
-        await captureCollectionAt(page, 1440, 1000, "R02-justifier-selecteur-personnes-1440x1000.png",
+         const justificationSearch = page.locator("#journeyAssociationSubjectSearch");
+         await justificationSearch.fill("Maria");
+         await page.locator("#personAttestationDialogTitle").click();
+         assert.equal(await page.locator("#journeySubjectResults [data-journey-subject-pick]").count(), 0,
+           "un clic hors du sélecteur Justifier ferme les résultats");
+         assert.equal(await justificationSearch.inputValue(), "Maria",
+           "la fermeture dans Justifier préserve la requête");
+         await justificationSearch.focus();
+         assert.ok(await page.locator("#journeySubjectResults [data-journey-subject-pick]").count() > 0,
+           "la recherche Justifier se rouvre sans sélection obligatoire");
+         await justificationSearch.press("Escape");
+         assert.equal(await page.locator("#journeySubjectResults [data-journey-subject-pick]").count(), 0,
+           "Échap ferme les suggestions dans Justifier");
+          assert.equal(await page.locator("#personAttestationDialog").evaluate(dialog => dialog.open), true,
+            "Échap laisse la modale Justifier ouverte");
+          await justificationSearch.fill("Carlo");
+          await captureCollectionAt(page, 1440, 1000, "R02-justifier-selecteur-personnes-1440x1000.png",
           "#journeySubjectResults [data-journey-subject-pick][aria-pressed='true']");
         await captureCollectionAt(page, 375, 812, "R02-justifier-mobile-375x812.png",
           "#journeySubjectResults [data-journey-subject-pick][aria-pressed='true']");
-        await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
-        await page.evaluate(() => window.__collectionUiTest.startRecording());
+          await page.evaluate(() => window.__collectionUiTest.startRecording());
+         const recordTitle = await page.evaluate(() => window.__collectionUiTest.collectionFormTitleStyle());
+         assert.equal(recordTitle.text, "Relever une information du document");
+         for (const key of ["fontFamily", "fontSize", "fontWeight", "color", "lineHeight", "margin", "textAlign"]) {
+           assert.equal(recordTitle[key], justifyTitle[key], `les titres Justifier et Relever partagent ${key}`);
+         }
+         assert.equal(recordTitle.closeBackground, "rgba(0, 0, 0, 0)");
+         assert.equal(recordTitle.closeBorder, "rgba(0, 0, 0, 0)");
+         assert.ok(recordTitle.closeHeight >= 44);
+         await captureCollectionPage(page, "V66-04-relever-ouvert-1280x900.png");
       const recording = await page.evaluate(() => window.__collectionUiTest.actionState());
       assert.equal(recording.recordPressed, "true");
-        assert.equal(recording.justifyHidden, true, "la justification inachevée est masquée, pas détruite");
-        assert.equal(recording.recordHidden, false);
-        assert.equal(recording.saveDisabled, true, "l’enregistrement définitif reste réservé au récapitulatif");
+         assert.equal(recording.justifyHidden, true, "la justification inachevée est masquée, pas détruite");
+         assert.equal(recording.recordHidden, false);
+         assert.equal(recording.saveDisabled, true, "l’enregistrement définitif reste réservé au récapitulatif");
+          const disabledPrimary = await page.locator("#personAttestationDialogActions [data-journey-attestation-save]").evaluate(button => {
+           const style = getComputedStyle(button);
+           const rect = button.getBoundingClientRect();
+           return { disabled: button.disabled, background: style.backgroundColor, color: style.color, opacity: style.opacity, minHeight: parseFloat(style.minHeight), width: Math.round(rect.width), height: Math.round(rect.height) };
+         });
+         assert.equal(disabledPrimary.disabled, true);
+         assert.equal(disabledPrimary.background, "rgb(216, 223, 217)");
+         assert.equal(disabledPrimary.color, "rgb(104, 116, 111)");
+         assert.equal(disabledPrimary.opacity, "1");
+         assert.ok(disabledPrimary.minHeight >= 44);
         assert.equal(await page.locator("#collectedComposerValue").inputValue(), "noisette",
           "la saisie du relevé survit au changement d’action");
         const hiddenJustification = await page.evaluate(() => window.__collectionUiTest.justificationContext());
@@ -1249,13 +1694,15 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await unknownAdd.click();
       await unknownInput.fill("Époux non identifié");
       await unknownAdd.click();
-      assert.equal(await page.locator("[data-collected-unknown-remove]").count(), 2,
-        "plusieurs personnes absentes peuvent être mentionnées");
+       assert.equal(await page.locator("[data-collected-unknown-remove]").count(), 2,
+         "plusieurs personnes absentes peuvent être mentionnées");
+       await captureCollectionAt(page, 1440, 1000, "V66-06-personnes-arbre-et-hors-arbre-1440x1000.png",
+         "[data-collected-subject-unknown-selected]");
       await captureCollectionAt(page, 1440, 1200, "V64-R09-personnes-absentes.png", '[data-collected-unknown-remove="0"]');
       await page.locator("[data-collected-unknown-remove]").first().click();
       assert.equal(await page.locator("[data-collected-unknown-remove]").count(), 1,
         "chaque mention absente se retire individuellement");
-      assert.equal(await page.locator("[data-collected-subject-selected]").innerText().then(text => text.includes("Époux non identifié")), true);
+       assert.equal(await page.locator("[data-collected-subject-unknown-selected]").innerText().then(text => text.includes("Époux non identifié")), true);
       assert.equal(await page.evaluate(() => window.__collectionUiTest.peopleCount()), peopleBeforeUnknownSubjects,
         "mentionner une personne absente ne crée aucune personne dans l’arbre");
       await captureCollectionPage(page, "selecteur-personne-1280.png");
@@ -1286,9 +1733,28 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.ok(prepared, `l’information apparaît dans la liste commune (toast : ${toastText} ; erreurs : ${JSON.stringify(errors)})`);
       assert.ok(prepared.includes("Ovale"));
       assert.equal(prepared.includes("Prête"), false, "le badge « Prête » redondant n’est pas affiché");
-      assert.ok(prepared.includes("Dossier militaire fictif de Carlo Rossi"), "provenance documentaire individuelle");
-      assert.ok(prepared.includes("Carlo Rossi"), "la personne associée est visible sur la fiche de collecte");
-      await page.evaluate(() => window.__collectionUiTest.pickKind("administrative-reference"));
+       assert.ok(prepared.includes("Dossier militaire fictif de Carlo Rossi"), "provenance documentaire individuelle");
+       assert.ok(prepared.includes("Carlo Rossi"), "la personne associée est visible sur la fiche de collecte");
+       const draftRemoval = await page.locator("[data-collected-remove]").first().evaluate(button => {
+         const style = getComputedStyle(button);
+         const rect = button.getBoundingClientRect();
+         return {
+           icon: button.querySelector("svg use")?.getAttribute("href") || "",
+           label: button.getAttribute("aria-label") || "",
+           background: style.backgroundColor,
+           border: style.borderTopColor,
+           color: style.color,
+           width: Math.round(rect.width),
+           height: Math.round(rect.height)
+         };
+       });
+       assert.equal(draftRemoval.icon, "#icon-minus");
+       assert.match(draftRemoval.label, /Retirer/);
+       assert.equal(draftRemoval.background, "rgb(255, 255, 255)");
+       assert.equal(draftRemoval.border, initialStyles.standardBorderToken);
+       assert.equal(draftRemoval.color, "rgb(40, 75, 63)");
+       assert.ok(draftRemoval.width >= 44 && draftRemoval.height >= 44);
+       await page.evaluate(() => window.__collectionUiTest.pickKind("administrative-reference"));
       await page.evaluate(() => window.__collectionUiTest.settle());
       await page.locator("[data-collected-subject-search]").fill("Maria");
       await page.locator("[data-collected-subject-results] [data-collected-subject-pick]").first().click();
@@ -1342,25 +1808,27 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       const draft = await page.evaluate(() => window.__collectionUiTest.draftPayload());
       assert.ok(draft, "brouillon persisté localement");
       assert.ok(draft.includes("Forme du visage"));
-      await page.evaluate(() => window.__collectionUiTest.showSummary());
-      await page.evaluate(() => window.__collectionUiTest.settle());
+       await page.evaluate(() => window.__collectionUiTest.showSummary());
+       await page.evaluate(() => window.__collectionUiTest.settle());
       const summaryStyles = await page.evaluate(() => window.__collectionUiTest.summaryVisualStyles());
       assert.equal(summaryStyles.count, 3,
         `le récapitulatif contient les trois blocs fonctionnels requis : ${JSON.stringify(summaryStyles)}`);
-      assert.equal(summaryStyles.blockBackground, initialStyles.surfaceRaisedToken,
-        `le bloc Documents a un fond blanc : ${JSON.stringify(summaryStyles)}`);
-      assert.equal(summaryStyles.preparedBlockBackground, initialStyles.surfaceRaisedToken,
-        `le bloc Informations préparées a un fond blanc : ${JSON.stringify(summaryStyles)}`);
-      assert.equal(summaryStyles.commentBlockBackground, initialStyles.surfaceRaisedToken,
-        `le commentaire général appartient à son propre bloc blanc : ${JSON.stringify(summaryStyles)}`);
+       assert.equal(summaryStyles.blockBackground, initialStyles.collectionN2,
+         `le bloc Documents utilise N2 : ${JSON.stringify(summaryStyles)}`);
+       assert.equal(summaryStyles.preparedBlockBackground, initialStyles.collectionN2,
+         `le bloc Informations préparées utilise N2 : ${JSON.stringify(summaryStyles)}`);
+       assert.equal(summaryStyles.commentBlockBackground, initialStyles.collectionN2,
+         `le commentaire général appartient à son propre bloc N2 : ${JSON.stringify(summaryStyles)}`);
       assert.equal(summaryStyles.itemDisplay, "grid",
         `les éléments préparés utilisent leur disposition compacte : ${JSON.stringify(summaryStyles)}`);
       assert.equal(summaryStyles.itemBorderColor, initialStyles.borderToken,
         `les cartes du récapitulatif réutilisent le token de bordure : ${JSON.stringify(summaryStyles)}`);
-      assert.equal(summaryStyles.itemBackground, initialStyles.surfaceToken,
-        `les cartes intérieures sont plus claires que les blocs : ${JSON.stringify(summaryStyles)}`);
-      await captureCollectionAt(page, 1440, 1200, "R02-recapitulatif-complet-1440x1200.png");
-      await captureCollectionAt(page, 375, 812, "R02-recapitulatif-mobile-375x812.png");
+       assert.equal(summaryStyles.itemBackground, initialStyles.collectionN3,
+          `les cartes intérieures utilisent N3 : ${JSON.stringify(summaryStyles)}`);
+       await captureCollectionPage(page, "V66-07-informations-justificatifs-prepares-1440x1200.png");
+       await captureCollectionAt(page, 1440, 1200, "R02-recapitulatif-complet-1440x1200.png");
+       await captureCollectionAt(page, 375, 812, "R02-recapitulatif-mobile-375x812.png");
+       await captureCollectionAt(page, 375, 812, "V66-09-mobile-recapitulatif-375x812.png");
       const navigation = [];
       for (const width of [320, 375, 390]) {
         await page.setViewportSize({ width, height: 812 });
@@ -1460,11 +1928,45 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           `paysage mobile : CTA principal pleine largeur à ${state.step} (${JSON.stringify(state)})`);
         assert.ok(state.buttons.every(button => button.height >= 44), "paysage mobile : cible tactile minimale");
       }
-      await page.setViewportSize({ width: 1440, height: 1200 });
-      await page.evaluate(() => window.__collectionUiTest.settle());
-      assert.equal((await page.evaluate(() => window.__collectionUiTest.modal().items)).length, 3,
-        `les changements d’étape et de viewport conservent les trois saisies : ${JSON.stringify(navigation)}`);
-      await page.locator('[data-collection-step="informations"]').click();
+       await page.setViewportSize({ width: 1440, height: 1200 });
+       await page.evaluate(() => window.__collectionUiTest.settle());
+       assert.equal((await page.evaluate(() => window.__collectionUiTest.modal().items)).length, 3,
+         `les changements d’étape et de viewport conservent les trois saisies : ${JSON.stringify(navigation)}`);
+       const previousContextualPreview = await page.evaluate(() => window.__collectionUiTest.showContextualCommentPreview());
+       const documentComment = await page.locator("[data-contextual-document-comment]").first().evaluate(field => {
+         const style = getComputedStyle(field);
+         const rect = field.getBoundingClientRect();
+         const container = getComputedStyle(field.closest(".collection-document-comment"));
+         return {
+           tab: document.querySelector('[data-collection-step="summary"]').textContent.trim(),
+           label: document.querySelector(`label[for="${field.id}"]`)?.textContent.trim() || "",
+           background: style.backgroundColor,
+           minHeight: parseFloat(style.minHeight),
+           containerBackground: container.backgroundColor,
+           value: field.value
+         };
+       });
+       assert.equal(documentComment.tab, "Commentaire");
+       assert.equal(documentComment.label, "Commentaire (facultatif)");
+       assert.equal(documentComment.background, "rgb(255, 255, 255)");
+       assert.ok(documentComment.minHeight >= 96);
+       assert.equal(documentComment.containerBackground, initialStyles.collectionN2);
+       assert.equal(await page.locator("[data-contextual-document-comment]").count(), 2,
+         "chaque document sélectionné possède son champ de commentaire");
+       const commentFields = page.locator("[data-contextual-document-comment]");
+       await commentFields.nth(0).fill("Commentaire synthétique A");
+       await commentFields.nth(1).fill("Commentaire synthétique B");
+       assert.deepEqual(await page.evaluate(() => window.__collectionUiTest.contextualCommentValues()),
+         ["Commentaire synthétique A", "Commentaire synthétique B"],
+         "les commentaires restent indépendants par document");
+       await page.locator('[data-collection-step="informations"]').click();
+       await page.locator('[data-collection-step="summary"]').click();
+       assert.deepEqual(await page.locator("[data-contextual-document-comment]").evaluateAll(fields => fields.map(field => field.value)),
+         ["Commentaire synthétique A", "Commentaire synthétique B"],
+         "les deux commentaires sont restitués après navigation entre étapes");
+       await captureCollectionPage(page, "V66-08-commentaire-par-document-1440x1200.png");
+       await page.evaluate(previous => window.__collectionUiTest.restoreContextualCommentPreview(previous), previousContextualPreview);
+       await page.locator('[data-collection-step="informations"]').click();
       while (await page.locator("#collectionInformations [data-collected-remove], #collectionInformations [data-journey-association-remove]").count()) {
         await page.locator("#collectionInformations [data-collected-remove], #collectionInformations [data-journey-association-remove]").first().click();
       }
@@ -1711,6 +2213,303 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         await page.waitForFunction(() => document.getElementById("proofDetailView").hidden && !document.getElementById("genealogyView").hidden);
       }
       assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur non gérée sur l’ensemble du parcours");
+    });
+
+    await t.test("UX-R31 à UX-R35 : miniatures, récapitulatif et commentaires harmonisés, y compris depuis la fiche Personne", async () => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.ensureSeed());
+      await page.evaluate(() => window.__collectionUiTest.addThumbnailFixtures());
+      await page.evaluate(() => window.__collectionUiTest.ensureCollectionOpen());
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const palette = await page.evaluate(() => window.__collectionUiTest.visualStyles());
+      const viewports = [320, 375, 390, 768, 1440];
+      const internalTitle = (title, tokens, label) => {
+        assert.equal(title.fontFamily, tokens.uiFamily, `${label} : police standard de l'application`);
+        assert.equal(title.fontSize, "14px", `${label} : taille de 14 px`);
+        assert.equal(tokens.textSize, "14px", "le jeton de texte utilisé vaut 14 px");
+        assert.equal(title.fontWeight, "600", `${label} : graisse semi-gras 600`);
+        assert.equal(tokens.textWeight, "600", "le jeton de graisse utilisé vaut 600");
+        assert.equal(title.color, "rgb(40, 75, 63)", `${label} : couleur #284B3F`);
+        assert.equal(tokens.brand, "rgb(40, 75, 63)", "le jeton de marque vaut #284B3F");
+        assert.equal(title.textTransform, "none", `${label} : casse naturelle`);
+        assert.ok(["left", "start"].includes(title.textAlign), `${label} : alignement à gauche`);
+        assert.deepEqual([title.marginTop, title.marginRight, title.marginBottom, title.marginLeft],
+          ["0px", "0px", "0px", "0px"], `${label} : marges nulles, l'espacement vient du regroupement`);
+      };
+
+      /* UX-R31 : l'aperçu réel reste une image, même réellement noir ; une
+         miniature absente ou dont le chargement échoue laisse place à l'icône
+         documentaire sur le fond N1, avec les mêmes dimensions et alignements. */
+      for (const [query, id] of [["Acte sans", "collect-doc-no-thumb-fixture"], ["Acte à", "collect-doc-broken-thumb-fixture"]]) {
+        await page.locator("#journeyDocumentSearch").fill(query);
+        await page.locator(`[data-journey-document-pick="${id}"]`).click();
+      }
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const documentsThumbs = await page.evaluate(() => window.__collectionUiTest.thumbnailStates("#journeyDocumentSelection"));
+      assert.deepEqual(documentsThumbs.map(state => state.label), [
+        "Dossier militaire fictif de Carlo Rossi", "Acte sans miniature", "Acte à miniature illisible"
+      ], `les trois documents sont sélectionnés : ${JSON.stringify(documentsThumbs)}`);
+      const realThumbnail = documentsThumbs[0];
+      assert.equal(realThumbnail.tag, "IMG", "une miniature exploitable est affichée comme aperçu réel du document");
+      assert.ok(realThumbnail.complete && realThumbnail.naturalWidth > 0 && realThumbnail.naturalHeight > 0,
+        `une image réellement noire n'est pas écartée pour sa seule couleur : ${JSON.stringify(realThumbnail)}`);
+      for (const fallback of documentsThumbs.slice(1)) {
+        assert.equal(fallback.tag, "SPAN", `${fallback.label} : la substitution n'est pas une image brisée`);
+        assert.equal(fallback.empty, true, `${fallback.label} : emplacement de substitution`);
+        assert.equal(fallback.icon, "#icon-document", `${fallback.label} : icône documentaire standard`);
+        assert.equal(fallback.background, palette.collectionN1, `${fallback.label} : fond N1 de l'emplacement de substitution`);
+        assert.equal(fallback.width, realThumbnail.width, `${fallback.label} : largeur conservée`);
+        assert.equal(fallback.height, realThumbnail.height, `${fallback.label} : hauteur conservée`);
+        assert.equal(fallback.radius, realThumbnail.radius, `${fallback.label} : arrondi conservé`);
+        assert.equal(fallback.offsetTop, realThumbnail.offsetTop, `${fallback.label} : alignement vertical conservé`);
+      }
+      const documentsStepTitle = await page.evaluate(() => window.__collectionUiTest.collectionTitleStyle(
+        document.querySelector("#personAttestationDialog .attestation-selected-docs .attestation-panel-title-row h5")));
+      await captureCollectionAt(page, 1440, 900, "V66-11-miniatures-et-substitutions-1440x900.png", "#journeyDocumentSelection");
+
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
+      await page.evaluate(() => window.__collectionUiTest.pickFreeKind());
+      await page.evaluate(() => window.__collectionUiTest.addItem({ label: "Forme du visage", value: "Ovale" }));
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      assert.equal((await page.evaluate(() => window.__collectionUiTest.showSummary())).active, "summary",
+        "le récapitulatif est atteint avec un élément préparé");
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const summaryThumbs = await page.evaluate(() => window.__collectionUiTest.thumbnailStates("#collectionSummary .collection-summary-documents"));
+      const signature = state => [state.label, state.tag, state.empty, state.icon, state.background, state.width, state.height, state.radius];
+      assert.deepEqual(summaryThumbs.map(signature), documentsThumbs.map(signature),
+        "Documents et Récapitulatif montrent la même miniature ou la même substitution pour chaque document");
+
+      /* UX-R32 et UX-R33 : écart de 16 px, titres internes à 14 px semi-gras. */
+      const summaryLayouts = [];
+      for (const width of viewports) {
+        await page.setViewportSize({ width, height: width < 600 ? 812 : 1000 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        summaryLayouts.push({ width, ...(await page.evaluate(() => window.__collectionUiTest.summaryLayout())) });
+      }
+      for (const layout of summaryLayouts) {
+        const { width, blocks, heading, tokens, overflow } = layout;
+        assert.equal(blocks.length, 3, `${width} px : les trois regroupements du récapitulatif sont rendus`);
+        assert.ok(Math.abs(blocks[1].top - blocks[0].bottom - 16) <= 0.5,
+          `${width} px : seize pixels entre « Documents sélectionnés » et « Informations et justificatifs préparés » (${blocks[1].top - blocks[0].bottom})`);
+        for (const block of blocks) {
+          assert.equal(block.background, palette.collectionN2, `${width} px : fond N2 conservé`);
+          assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"],
+            `${width} px : chaque regroupement séparé est bordé sur ses quatre côtés`);
+          assert.ok(block.borderColors.every(color => color === palette.standardBorderToken),
+            `${width} px : bordure standard du Design System (${JSON.stringify(block.borderColors)})`);
+          assert.equal(block.radius, "16px", `${width} px : arrondi conservé`);
+          assert.ok(block.scrollWidth <= block.clientWidth, `${width} px : aucun débordement interne`);
+        }
+        assert.ok(overflow <= 0, `${width} px : aucun débordement horizontal du récapitulatif`);
+        assert.equal(heading.text, "Récapitulatif");
+        assert.equal(heading.fontFamily, tokens.displayFamily, `${width} px : le titre de l'étape garde sa police patrimoniale`);
+        assert.equal(heading.fontSize, tokens.headingSize, `${width} px : le titre de l'étape garde sa taille patrimoniale`);
+        assert.equal(heading.fontWeight, tokens.headingWeight, `${width} px : le titre de l'étape garde sa graisse patrimoniale`);
+        assert.notEqual(heading.fontSize, blocks[0].title.fontSize, `${width} px : le titre de l'étape reste plus grand que les titres internes`);
+        blocks.map(block => block.title).forEach((title, index) => internalTitle(title, tokens, `${width} px : « ${title.text} »`));
+        assert.equal(blocks[0].title.text, "Documents sélectionnés");
+        assert.equal(blocks[1].title.text, "Informations et justificatifs préparés");
+      }
+      assert.equal(documentsStepTitle.text, "Documents sélectionnés");
+      const summaryDocumentsTitle = summaryLayouts.at(-1).blocks[0].title;
+      /* « start » et « left » désignent tous deux un alignement à gauche. */
+      const alignment = value => value === "start" ? "left" : value;
+      for (const key of ["fontFamily", "textTransform", "marginTop", "marginRight", "marginBottom", "marginLeft"]) {
+        assert.equal(summaryDocumentsTitle[key], documentsStepTitle[key],
+          `le titre « Documents sélectionnés » est harmonisé avec celui de l'étape Documents pour ${key}`);
+      }
+      assert.equal(alignment(summaryDocumentsTitle.textAlign), alignment(documentsStepTitle.textAlign),
+        "le titre « Documents sélectionnés » est harmonisé avec celui de l'étape Documents pour l'alignement");
+
+      /* Réserve d'examen : les séparateurs de navigation ne chevauchent aucun
+         onglet, ni la bordure de l'onglet actif, quelle que soit l'étape. */
+      const separators = [];
+      for (const width of viewports) {
+        await page.setViewportSize({ width, height: width < 600 ? 812 : 1000 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        for (const step of ["documents", "informations", "summary"]) {
+          assert.equal(await page.locator(`[data-collection-step="${step}"]`).isEnabled(), true,
+            `${width} px : l'étape ${step} est accessible pour mesurer la navigation`);
+          await page.locator(`[data-collection-step="${step}"]`).click();
+          await page.evaluate(() => window.__collectionUiTest.settle());
+          separators.push({ width, step, items: await page.evaluate(() => window.__collectionUiTest.navSeparators()) });
+        }
+      }
+      assert.ok(separators.every(state => state.items.length === 2),
+        `deux séparateurs, aucun aux extrémités : ${JSON.stringify(separators.map(state => [state.width, state.step, state.items.length]))}`);
+      for (const state of separators) {
+        for (const separator of state.items) {
+          assert.equal(separator.width, 1);
+          assert.equal(separator.height, 24);
+          assert.equal(separator.color, palette.standardBorderToken);
+          assert.equal(separator.intersectsTab, false,
+            `${state.width} px, étape ${state.step} : le séparateur ne chevauche aucun onglet, ni la bordure de l'onglet actif`);
+          assert.ok(separator.clearanceFromPrevious >= 1 && separator.insideOwnTab,
+            `${state.width} px, étape ${state.step} : séparateur centré dans l'espace entre deux onglets (${JSON.stringify(separator)})`);
+        }
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      await captureCollectionAt(page, 768, 1024, "V66-12-recapitulatif-tablette-768x1024.png");
+
+      /* UX-R34 et UX-R35 : titre d'étape identique à « Récapitulatif », conteneurs
+         de commentaires structurés selon les références DS-05 du groupe. */
+      const recapitulatifHeading = summaryLayouts.at(-1).heading;
+      const previousContextualPreview = await page.evaluate(() => window.__collectionUiTest.showContextualCommentPreview());
+      const commentLayouts = [];
+      for (const width of viewports) {
+        await page.setViewportSize({ width, height: width < 600 ? 812 : 1000 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        commentLayouts.push({ width, ...(await page.evaluate(() => window.__collectionUiTest.commentLayout())) });
+      }
+      for (const layout of commentLayouts) {
+        const { width, heading, blocks, tokens, hostGap, overflow, referenceFieldRadius } = layout;
+        assert.equal(layout.tab, "Commentaire");
+        assert.equal(blocks.length, 2, `${width} px : un conteneur de commentaire par document sélectionné`);
+        for (const key of ["fontFamily", "fontSize", "fontWeight", "color", "lineHeight", "marginTop", "marginRight", "marginBottom", "marginLeft", "textAlign"]) {
+          assert.equal(heading[key], recapitulatifHeading[key],
+            `« Commentaires par document » partage le style de « Récapitulatif » pour ${key} (${width} px)`);
+        }
+        assert.equal(heading.fontFamily, tokens.displayFamily, `${width} px : typographie patrimoniale du titre principal`);
+        assert.equal(hostGap, "16px", `${width} px : écart vertical de 16 px entre les conteneurs`);
+        assert.ok(Math.abs(blocks[1].top - blocks[0].bottom - 16) <= 0.5,
+          `${width} px : seize pixels mesurés entre les deux conteneurs (${blocks[1].top - blocks[0].bottom})`);
+        const padding = width <= 760 ? "12px" : "16px";
+        for (const block of blocks) {
+          assert.equal(block.background, "rgb(250, 247, 241)", `${width} px : conteneur N2 #FAF7F1`);
+          assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"], `${width} px : bordure de 1 px`);
+          assert.ok(block.borderColors.every(color => color === "rgb(214, 204, 187)"), `${width} px : bordure #D6CCBB`);
+          assert.equal(block.radius, "12px", `${width} px : arrondi de 12 px`);
+          assert.deepEqual(block.paddings, [padding, padding, padding, padding],
+            `${width} px : marge intérieure de ${padding} sur les quatre côtés`);
+          internalTitle(block.title, tokens, `${width} px : nom du document « ${block.title.text} »`);
+          assert.equal(block.title.overflowWrap, "anywhere", `${width} px : les noms longs reviennent à la ligne naturellement`);
+          assert.equal(block.label.text, "Commentaire (facultatif)");
+          assert.equal(block.label.for, block.label.fieldId, `${width} px : le libellé reste associé au champ`);
+          assert.equal(block.field.background, "rgb(255, 255, 255)", `${width} px : champ blanc pur`);
+          assert.ok(block.field.borderColors.every(color => color === "rgb(214, 204, 187)"), `${width} px : bordure standard du champ`);
+          assert.equal(block.field.radius, referenceFieldRadius, `${width} px : arrondi standard des champs`);
+          assert.ok(parseFloat(block.field.minHeight) >= 96 && block.field.height >= 96, `${width} px : hauteur minimale de 96 px`);
+          assert.ok(block.gaps.titleToLabel > 0
+            && Math.abs(block.gaps.titleToLabel - block.gaps.labelToField) <= 0.5,
+          `${width} px : espacement régulier entre le nom, le libellé et le champ (${JSON.stringify(block.gaps)})`);
+          assert.ok(block.scrollWidth <= block.clientWidth, `${width} px : aucun débordement interne du conteneur`);
+        }
+        assert.ok(overflow <= 0, `${width} px : aucun débordement horizontal de l'étape Commentaire`);
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      await captureCollectionAt(page, 768, 1024, "V66-13-commentaire-tablette-768x1024.png");
+      await captureCollectionAt(page, 375, 812, "V66-14-commentaire-mobile-375x812.png");
+      await page.evaluate(previous => window.__collectionUiTest.restoreContextualCommentPreview(previous), previousContextualPreview);
+      await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
+
+      /* Réserves d'examen : boutons principaux désactivés cohérents dans Justifier
+         et Relever. */
+      const disabledStates = [];
+      await page.evaluate(() => window.__collectionUiTest.startJustifying());
+      disabledStates.push({ action: "justify", buttons: await page.evaluate(() => window.__collectionUiTest.primaryButtonStates()) });
+      await page.evaluate(() => window.__collectionUiTest.startRecording());
+      disabledStates.push({ action: "record", buttons: await page.evaluate(() => window.__collectionUiTest.primaryButtonStates()) });
+      for (const state of disabledStates) {
+        const visible = state.buttons.filter(button => button.visible);
+        assert.equal(visible.length, 1, `${state.action} : un seul bouton principal visible (${JSON.stringify(state.buttons)})`);
+        assert.equal(visible[0].disabled, true, `${state.action} : le bouton principal est désactivé avant toute saisie valide`);
+        for (const button of state.buttons) {
+          assert.equal(button.background, "rgb(216, 223, 217)", `${state.action} « ${button.text} » : fond désactivé #D8DFD9`);
+          assert.equal(button.color, "rgb(104, 116, 111)", `${state.action} « ${button.text} » : texte désactivé #68746F`);
+          assert.equal(button.opacity, "1", `${state.action} « ${button.text} » : pas de simple réduction d'opacité`);
+        }
+      }
+      const disabledColors = state => state.buttons.map(button => ({
+        disabled: button.disabled, hidden: button.hidden, background: button.background, color: button.color, opacity: button.opacity
+      }));
+      assert.deepEqual(disabledColors(disabledStates[0]), disabledColors(disabledStates[1]),
+        "Justifier et Relever appliquent les mêmes couleurs calculées aux boutons principaux désactivés");
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+
+      /* Réserve d'examen : la nouvelle palette doit être présente dans le
+         véritable parcours contextuel ouvert depuis la fiche Personne. */
+      const entry = await page.evaluate(() => window.__collectionUiTest.openPersonContextualJourney());
+      assert.ok(entry.personPageVisible && entry.editHostVisible && entry.attestationAddButtons > 0,
+        `la fiche Personne est ouverte en modification avec ses actions d'attestation : ${JSON.stringify(entry)}`);
+      await page.locator("#personPageDetailedJourney [data-journey-attestation-add]").first().click();
+      await page.waitForFunction(() => document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const contextualJourney = await page.evaluate(() => window.__collectionUiTest.contextualJourneyState());
+      assert.equal(contextualJourney.contextualMode, true, "le parcours ouvert depuis la fiche Personne est le parcours contextuel");
+      assert.equal(contextualJourney.documentMode, false, "ce n'est pas la collecte autonome ouverte depuis un document");
+      const contextualPalette = await page.evaluate(() => {
+        const dialog = document.getElementById("personAttestationDialog");
+        const surface = selector => getComputedStyle(dialog.querySelector(selector)).backgroundColor;
+        return {
+          ...window.__collectionUiTest.visualStyles(),
+          contextualContent: surface(".attestation-contextual-content"),
+          step: dialog.querySelector("[data-collected-section]:not([hidden])")?.dataset.collectedSection || ""
+        };
+      });
+      for (const key of ["dialogBackground", "headerBackground", "bodyBackground", "footerBackground", "navBackground"]) {
+        assert.equal(contextualPalette[key], palette.collectionN1, `parcours contextuel : ${key} sur N1`);
+      }
+      assert.equal(contextualPalette.selectedDocsBackground, palette.collectionN2, "parcours contextuel : documents sélectionnés sur N2");
+      assert.ok(contextualPalette.documentPanelBackgrounds.length >= 1
+        && contextualPalette.documentPanelBackgrounds.every(background => background === palette.collectionN2),
+        "parcours contextuel : panneaux Documents sur N2");
+      assert.equal(contextualPalette.controlBackground, palette.collectionN3, "parcours contextuel : champs sur N3");
+      await captureCollectionAt(page, 1440, 900, "V66-15-parcours-contextuel-personne-1440x900.png");
+      await page.locator('[data-journey-document-pick="collect-doc-fixture"]').click();
+      await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const contextualContent = await page.evaluate(() => ({
+        background: getComputedStyle(document.querySelector("#personAttestationDialog .attestation-contextual-content")).backgroundColor,
+        step: document.querySelector("#personAttestationDialog [data-collected-section]:not([hidden])")?.dataset.collectedSection || ""
+      }));
+      assert.equal(contextualContent.step, "informations");
+      assert.equal(contextualContent.background, palette.collectionN2, "parcours contextuel : espace de formulaire sur N2");
+      await page.locator("#journeySourceValue").fill("Muratore");
+      const relation = page.locator("#journeyAssociationRelation");
+      if (await relation.count() && await relation.locator('option[value="supports"]').count()) await relation.selectOption("supports");
+      await page.locator("#personAttestationDialog [data-collection-next]").click();
+      await page.waitForFunction(() => document.querySelector('#personAttestationDialog [data-collection-step="summary"]')?.getAttribute("aria-current") === "step",
+        undefined, { timeout: 5000 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      const contextualComments = [];
+      for (const width of [375, 768, 1440]) {
+        await page.setViewportSize({ width, height: width < 600 ? 812 : 1000 });
+        await page.evaluate(() => window.__collectionUiTest.settle());
+        contextualComments.push({ width, ...(await page.evaluate(() => window.__collectionUiTest.commentLayout())) });
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => window.__collectionUiTest.settle());
+      await captureCollectionAt(page, 1440, 900, "V66-16-commentaire-contextuel-personne-1440x900.png");
+      for (const layout of contextualComments) {
+        assert.ok(layout.blocks.length >= 1, `${layout.width} px : le parcours contextuel propose un commentaire par document`);
+        for (const key of ["fontFamily", "fontSize", "fontWeight", "color", "lineHeight", "marginTop", "marginBottom", "textAlign"]) {
+          assert.equal(layout.heading[key], recapitulatifHeading[key],
+            `parcours contextuel, « Commentaires par document » partage le style de « Récapitulatif » pour ${key}`);
+        }
+        for (const block of layout.blocks) {
+          assert.equal(block.background, "rgb(250, 247, 241)");
+          assert.deepEqual(block.borders, ["1px", "1px", "1px", "1px"]);
+          assert.equal(block.radius, "12px");
+          assert.deepEqual(block.paddings, Array(4).fill(layout.width <= 760 ? "12px" : "16px"));
+          internalTitle(block.title, layout.tokens, `parcours contextuel ${layout.width} px : nom du document`);
+          assert.equal(block.label.text, "Commentaire (facultatif)");
+          assert.equal(block.field.background, "rgb(255, 255, 255)");
+          assert.ok(parseFloat(block.field.minHeight) >= 96);
+        }
+      }
+      const contextualFields = page.locator("[data-contextual-document-comment]");
+      await contextualFields.first().fill("Lecture contextuelle vérifiée sur l'original");
+      await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+      await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+      assert.equal(await contextualFields.first().inputValue(), "Lecture contextuelle vérifiée sur l'original",
+        "le commentaire du document est restitué après un aller-retour entre les étapes du parcours contextuel");
+      await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
+      await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
+      assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [],
+        "aucune erreur non gérée pendant les retouches UX-R31 à UX-R35");
     });
   } finally {
     await context.close();
