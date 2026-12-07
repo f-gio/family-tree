@@ -578,6 +578,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
 
     await page.locator('#personPageEditHost button[data-edit-genealogy-proof="mission-proof-a"]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#journeyExistingProofGroups [data-journey-association-edit]").count(), 0,
+      "R73 : la ligne du justificatif déjà ouvert n’expose pas un crayon redondant ou sans effet");
     await page.locator("#journeyDateYear").fill("1892");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();

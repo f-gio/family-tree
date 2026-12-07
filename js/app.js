@@ -2484,9 +2484,9 @@ function personPageLegacyAttestationMarkup(row) {
     : row.ownerKind === "family" ? row.ownerId : row.entryId;
   const actionId = `${row.factType}:${ownerEntryId}:${attestation.id}`;
   const actions = editable
-    ? `<div class="person-detail-research-actions person-detail-research-legacy-actions"><button class="btn small" type="button" data-journey-attestation-edit="${esc(actionId)}">Modifier</button><button class="btn icon-btn person-detail-research-delete" type="button" data-journey-attestation-delete="${esc(actionId)}" aria-label="Supprimer le justificatif de ${esc(label)}" title="Supprimer le justificatif">${icon("trash")}</button></div>`
+    ? `<div class="person-detail-research-actions person-detail-research-legacy-actions"><button class="btn small" type="button" data-journey-attestation-edit="${esc(actionId)}" data-legacy-attestation-edit>Modifier</button><button class="btn icon-btn person-detail-research-delete" type="button" data-journey-attestation-delete="${esc(actionId)}" aria-label="Supprimer le justificatif de ${esc(label)}" title="Supprimer le justificatif">${icon("trash")}</button></div>`
     : "";
-  return `<article class="person-detail-research-card person-detail-research-card--legacy" data-legacy-attestation="${esc(row.key)}"><strong>${esc(label)}</strong><span class="person-detail-research-meta">${date ? `Justificatif · ${esc(date)}` : "Justificatif associé"}</span>${attestation.comment ? `<span class="card-meta">${esc(attestation.comment)}</span>` : ""}${references ? `<div class="person-detail-research-references">${references}</div>` : ""}${actions}</article>`;
+  return `<article class="person-detail-research-card person-detail-research-card--legacy" data-legacy-attestation="${esc(row.key)}"><button class="person-detail-legacy-attestation-link" type="button" data-view-legacy-attestation="${esc(row.key)}">${esc(label)}</button><span class="person-detail-research-meta">${date ? `Justificatif · ${esc(date)}` : "Justificatif associé"}</span>${attestation.comment ? `<span class="card-meta">${esc(attestation.comment)}</span>` : ""}${references ? `<div class="person-detail-research-references">${references}</div>` : ""}${actions}</article>`;
 }
 
 function journeyLegacyAttestationLabel(row) {
@@ -2540,8 +2540,8 @@ function renderPersonDocuments(personId) {
     ? `<button class="btn tertiary person-detail-documents-toggle" type="button" data-person-page-documents-toggle>${personPageDocumentsExpanded ? "Réduire" : `Tout voir (${linked.length})`}</button>`
     : "";
   $("personDocumentsList").innerHTML = linked.length
-    ? `<div class="${galleryClass}">${linked.map(documentItem => `<div class="person-document-mention-manage">${personPageDocumentCard(documentItem, { editable: personPageInlineEditing })}${personPageInlineEditing ? `<button class="btn small tertiary document-mention-manage-button" type="button" data-manage-document-mentions="${esc(documentItem.id)}">Autres personnes mentionnées${mentionedDocumentIds.has(documentItem.id) ? ` · ${activeDocumentPersonMentions().filter(mention => mention.documentId === documentItem.id).length}` : ""}</button>` : ""}</div>`).join("")}</div>${showAll}`
-    : emptyState({ iconName: "document", title: "Aucun document associé", description: "Les documents ajoutés pour cette personne apparaîtront ici." });
+    ? `<div class="${galleryClass}">${linked.map(documentItem => `<div class="person-document-mention-manage">${personPageDocumentCard(documentItem, { editable: personPageInlineEditing })}</div>`).join("")}</div>${showAll}`
+     : emptyState({ iconName: "document", title: "Aucun document associé", description: "Les documents ajoutés pour cette personne apparaîtront ici." });
   const linkedProofs = personPageProofsForPerson(personItem)
     .filter(record => genealogyRecordData(record).technicalStatus !== "historical");
   const linkedConclusions = genealogyRecords.factConclusions.filter(conclusion => linkedProofs.some(proof => genealogyRecordData(proof).factId === genealogyRecordData(conclusion).factId));
@@ -2694,7 +2694,9 @@ function personPageEventFactIds(item, event) {
       && target.path?.fields?.[0] === "lifeEvents" && target.path.fields[1] === event.entryId;
     return false;
   });
-  return targets.map(proofFactIdForTarget);
+  const legacyFactId = ["birth", "death"].includes(event.type)
+    ? `fact~person~${item.id}~${event.type}` : "";
+  return [...new Set([...targets.map(proofFactIdForTarget), ...(legacyFactId ? [legacyFactId] : [])])];
 }
 
 function personPagePendingAssociationsForFacts(item, factIds = []) {
@@ -2715,12 +2717,8 @@ function personPagePendingAssociationsForFacts(item, factIds = []) {
   return [...pending.values()];
 }
 
-function personPageEventActiveJustificationCount(item, event) {
-  const factIds = personPageEventFactIds(item, event);
-  const proofs = personPageEventProofs(item, event)
-    .filter(record => genealogyRecordData(record).technicalStatus !== "historical");
-  const linkedProofIds = new Set(proofs.map(record => record.id));
-  const legacyRows = genealogyLegacyAttestationsForPerson(item, families).filter(row => {
+function personPageEventLegacyRows(item, event) {
+  return genealogyLegacyAttestationsForPerson(item, families).filter(row => {
     if (event.type === "birth") return row.field === "birthAttestations" && row.ownerId === item.id;
     if (event.type === "death") return row.field === "deathAttestations" && row.ownerId === item.id;
     if (event.type === "union") return row.field === "marriageAttestations"
@@ -2728,6 +2726,14 @@ function personPageEventActiveJustificationCount(item, event) {
     if (event.type === "journey-event") return row.field === "lifeEvents" && row.entryId === event.entryId;
     return false;
   });
+}
+
+function personPageEventActiveJustificationCount(item, event) {
+  const factIds = personPageEventFactIds(item, event);
+  const proofs = personPageEventProofs(item, event)
+    .filter(record => genealogyRecordData(record).technicalStatus !== "historical");
+  const linkedProofIds = new Set(proofs.map(record => record.id));
+  const legacyRows = personPageEventLegacyRows(item, event);
   const linkedLegacyProofIds = new Set(legacyRows.flatMap(row => row.attestation.proofIds || []));
   const legacyCount = legacyRows.filter(row => !(row.attestation.proofIds || []).some(id => linkedProofIds.has(id))).length;
   const independentProofCount = proofs.filter(record => !linkedLegacyProofIds.has(record.id)).length;
@@ -2749,16 +2755,13 @@ function personPageEventProofs(item, event) {
       && target.path?.fields?.[0] === "lifeEvents" && target.path.fields[1] === event.entryId;
     return false;
   }).map(proofFactIdForTarget);
+  if (["birth", "death"].includes(event.type)) targetIds.push(`fact~person~${item.id}~${event.type}`);
   const factProofs = genealogyProofsForFact(genealogyRecords.genealogyProofs, targetIds)
     .filter(record => !familyId || genealogyRecordData(record).familyId === familyId);
-  const legacyFactTypes = event.type === "birth" ? ["birth"] : event.type === "death" ? ["death"]
-    : event.type === "union" ? ["marriage", "union"] : [];
-  const legacyProofs = legacyFactTypes.length
-    ? genealogyProofsForPerson(genealogyRecords.genealogyProofs, item, families)
-      .filter(record => legacyFactTypes.includes(genealogyRecordData(record).factType)
-        && (!familyId || genealogyRecordData(record).familyId === familyId
-          || genealogyRecordData(record).relationshipId === familyId))
-    : [];
+  const explicitlyLinkedLegacyProofIds = new Set(personPageEventLegacyRows(item, event)
+    .flatMap(row => row.attestation.proofIds || []));
+  const legacyProofs = genealogyRecords.genealogyProofs
+    .filter(record => explicitlyLinkedLegacyProofIds.has(record.id));
   const removedProofIds = personPagePendingRemovedProofIds();
   return [...new Map([...factProofs, ...legacyProofs].map(record => [record.id, record])).values()]
     .filter(record => !removedProofIds.has(record.id)
@@ -2778,9 +2781,8 @@ function journeyEntryFactProofs(item, kind, entryId) {
   }
   const eventType = kind === "marriage" ? "union" : kind;
   const id = eventType === "union" ? `union-${entryId}` : entryId;
-  return personPageEventProofs(item, { type: eventType, id, entryId })
-    .filter(record => !["birth", "death"].includes(kind)
-      || (genealogyRecordData(record).personIds || []).includes(item.id));
+  const event = { type: eventType, id, entryId };
+  return personPageEventProofs(item, event);
 }
 
 function personPageRelativeRow(relative, kind, meta = []) {
@@ -3057,6 +3059,22 @@ function stagePersonPageProofRemoval(proofId) {
    par une preuve affichée (lien explicite `assertionId`, même document, mêmes
    sujets) n'ajoute pas de seconde carte ; toute partie indépendante reste
    visible. */
+function openPersonLegacyAttestation(key) {
+  const row = activePersonPageItem
+    ? genealogyLegacyAttestationsForPerson(activePersonPageItem, families).find(value => value.key === key)
+    : null;
+  if (!row) return toast("Ce justificatif historique n’est plus disponible.", "error");
+  /* Objet de lecture éphémère : l’attestation imbriquée reste la seule donnée
+     persistée; aucune preuve ni identifiant généalogique n’est créé. */
+  const item = {
+    kind: "proof",
+    record: { id: row.key },
+    data: { factType: row.factType, factId: row.key },
+    legacyAttestation: { row }
+  };
+  renderProofPage(item, personPageContext());
+}
+
 function proofCoversAssertion(proofData, data) {
   if (!proofData?.assertionId) return false;
   if ((data.references || []).length !== 1) return false;
@@ -3257,7 +3275,7 @@ function journeyAttestationsMarkup(kind, entry, item, { editable = false } = {})
   return content ? `<div class="life-attestations">${content}</div>` : "";
 }
 
-function majorEventAttestationTarget(kind, entryId = "") {
+function majorEventAttestationTarget(kind, entryId = "", attestationId = journeyEditor?.attId) {
   if (["birth", "death"].includes(kind)) {
     const id = entryId || $("personId")?.value || activePersonPageItem?.id || "";
     const item = personPageEditSession?.personId === id ? personPageEditSession.draftPerson : person(id);
@@ -3271,7 +3289,9 @@ function majorEventAttestationTarget(kind, entryId = "") {
   const currentId = $("personId")?.value || activePersonPageItem?.id || activeId || "";
   const item = person(currentId);
   const hasUnionEvent = item && lifeTimelineEvents(item, { people, families: relationFamilies }).some(event => event.id === `union-${familyId}`);
-  if (!family || !hasUnionEvent) return null;
+  const hasExistingLegacyAttestation = Boolean(attestationId && family?.partnerIds?.includes(currentId)
+    && family.marriageAttestations?.some(attestation => attestation.id === attestationId));
+  if (!family || (!hasUnionEvent && !hasExistingLegacyAttestation)) return null;
   return { kind, id: family.id, field: "marriageAttestations", container: family, person: item };
 }
 
@@ -3951,6 +3971,7 @@ function openPersonProofRevisionInCollection(button, proofId) {
   if (personDraftCollectionSessionBaseline) {
     personDraftCollectionSessionBaseline.initialSignature = personDraftCollectionModalSignature();
   }
+  $("personAttestationDialogTitle").textContent = journeyAttestationTitle();
 }
 
 document.addEventListener("click", event => {
@@ -5568,6 +5589,7 @@ function documentaryValueMarkup(factLabel, sourceValue, referenceDateInfo = null
 
 function journeyAssociationListMarkup(list = journeyAttestationDraft.associations.filter(item => !item.existing)) {
   if (!list.length) return "";
+  const draft = journeyAttestationDraft;
   const rows = list.map(item => {
     const documentItem = documents.find(value => value.id === item.documentId);
     const docLabel = documentItem ? documentDisplayLabel(documentItem) : "Document retiré de l’arbre";
@@ -5588,7 +5610,7 @@ function journeyAssociationListMarkup(list = journeyAttestationDraft.association
           ${(item.interpretation || item.proofData?.interpretation) ? `<span class="card-meta">${esc(item.interpretation || item.proofData.interpretation)}</span>` : ""}
          </div>
        </div>
-       <div class="collected-item-mobile-footer"><span class="collected-item-mobile-status" aria-hidden="true">${qualification}</span><div class="collected-item-actions"><button class="btn icon-btn" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier" title="Modifier">${icon("edit")}</button><button class="btn icon-btn collection-draft-remove" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)} du brouillon" title="Retirer du brouillon">${icon("minus")}</button></div></div>
+        <div class="collected-item-mobile-footer"><span class="collected-item-mobile-status" aria-hidden="true">${qualification}</span><div class="collected-item-actions">${item.existing && draft.editingAssociationKey ? "" : `<button class="btn icon-btn" type="button" data-journey-association-edit="${esc(item.key)}" aria-label="Modifier" title="Modifier">${icon("edit")}</button>`}<button class="btn icon-btn collection-draft-remove" type="button" data-journey-association-remove="${esc(item.key)}" aria-label="Retirer ${esc(actionLabel)} du brouillon" title="Retirer du brouillon">${icon("minus")}</button></div></div>
      </article>`;
   }).join("");
   return `<div class="collected-items-list" aria-label="Justificatifs préparés">${rows}</div>`;
@@ -7129,7 +7151,22 @@ function openJourneyAttestationDialog(returnFocus = null, scrollSnapshot = null)
   const formRoot = journeyEditor.pendingEntry || !majorListId
     ? $("personPageDetailedJourney")
     : $(majorListId);
-  const form = formRoot?.querySelector(".life-journey-form[data-journey-form]");
+  let form = formRoot?.querySelector(".life-journey-form[data-journey-form]");
+  if (!form && journeyEditor.entryKind === "marriage" && journeyEditor.mode === "edit") {
+    /* Une attestation familiale historique peut rester visible dans Recherches
+       sans union représentée dans le Parcours de vie. Réutiliser exactement le
+       formulaire commun plutôt que de rendre l’action Modifier inopérante. */
+    const target = majorEventAttestationTarget("marriage", journeyEditor.entryId);
+    const attestation = target?.container?.marriageAttestations
+      ?.find(value => value.id === journeyEditor.attId);
+    if (target && attestation) {
+      const wrapper = document.createElement("div");
+      wrapper.innerHTML = journeyAttestationFormMarkup(
+        target.person, { id: target.id, attestations: [attestation] }, attestation
+      );
+      form = wrapper.firstElementChild;
+    }
+  }
   if (!form) {
     toast("Le formulaire de collecte est indisponible. Réessayez depuis la fiche Personne.", "error");
     return false;
@@ -8019,6 +8056,13 @@ function enterPersonPageInlineEdit() {
     const researchCard = document.createElement("section");
     researchCard.className = "person-page-inline-card person-page-inline-research-card";
     researchCard.append(personPageInlineSectionHeader("Recherches", proposeProofButton), evidenceSection);
+    const legacyRows = genealogyLegacyAttestationsForPerson(activePersonPageItem, families);
+    if (legacyRows.length) {
+      const legacyResearch = document.createElement("div");
+      legacyResearch.className = "person-detail-research-list person-page-inline-legacy-research";
+      legacyResearch.innerHTML = legacyRows.map(personPageLegacyAttestationMarkup).join("");
+      researchCard.append(legacyResearch);
+    }
     documentPanel.replaceChildren(documentsCard, researchCard);
     personPageInlineDesktopSections = {
       documentPanel, documentsUnavailable, documentsSection, evidenceSection,
@@ -8440,7 +8484,10 @@ function handlePersonPageContentClick(event) {
   const attestationEdit = event.target.closest("[data-journey-attestation-edit]");
   if (attestationEdit) {
     const [entryKind, entryId, attId] = attestationEdit.dataset.journeyAttestationEdit.split(":");
-    return journeyOpenEditor({ type: "attestation", entryKind, mode: "edit", entryId, attId });
+    return journeyOpenEditor({
+      type: "attestation", entryKind, mode: "edit", entryId, attId,
+      legacyHistorical: attestationEdit.hasAttribute("data-legacy-attestation-edit")
+    });
   }
   const attestationSave = event.target.closest("[data-journey-attestation-save]");
   if (attestationSave) return journeySaveAttestation();
@@ -12569,6 +12616,44 @@ function proofDetailsMarkup(data, record) {
     + commentarySection;
 }
 
+function legacyAttestationProofPageMarkup(item) {
+  const { row } = item.legacyAttestation;
+  const attestation = row.attestation || {};
+  const date = attestation.date ? formatLifeDate(attestation.date) : "";
+  const owner = row.ownerKind === "family"
+    ? families.find(value => value.id === row.ownerId)
+    : person(row.ownerId);
+  const personIds = row.ownerKind === "family" ? owner?.partnerIds || [] : [row.ownerId];
+  const peopleMarkup = personIds.map(id => {
+    const personItem = person(id);
+    return personItem
+      ? `<li><button class="person-chip person-chip-consult" type="button" data-genealogy-person="${esc(id)}">${icon("user")}<span>${esc(directoryPersonName(personItem))}</span></button></li>`
+      : "";
+  }).join("");
+  const facts = [
+    `<div class="document-unified-fact"><strong>Fait concerné</strong><span>${esc(journeyLegacyAttestationLabel(row))}</span></div>`,
+    date ? `<div class="document-unified-fact"><strong>Date attestée</strong><span>${esc(date)}</span></div>` : "",
+    attestation.comment ? `<div class="document-unified-fact document-unified-fact--wide"><strong>Commentaire</strong><span>${esc(attestation.comment)}</span></div>` : ""
+  ].filter(Boolean).join("");
+  const documentIds = [...new Set((attestation.documentIds || []).filter(id => typeof id === "string" && id))];
+  const documentsMarkup = journeyDocumentLinks(documentIds);
+  const sourcesMarkup = journeySourceLinks(activePersonPageItem, attestation.sourceIds, "source");
+  const proofsMarkup = journeySourceLinks(activePersonPageItem, attestation.proofIds, "proof");
+  const references = [documentsMarkup, sourcesMarkup, proofsMarkup].filter(Boolean).join("");
+  return `<div class="detail-page-main">
+      <section class="proof-detail-primary" aria-labelledby="proofPageFactsTitle">
+        <h3 id="proofPageFactsTitle">Justificatif historique</h3>
+        <section class="document-unified-section"><h4>Personnes concernées</h4>${peopleMarkup
+          ? `<ul class="document-unified-people">${peopleMarkup}</ul>`
+          : `<p class="document-unified-notice">Aucune personne n’est associée à cette attestation.</p>`}</section>
+        <section class="document-unified-section"><h4>Fait et informations attestées</h4><div class="document-unified-facts">${facts}</div></section>
+      </section>
+    </div>
+    <div class="detail-page-aside"><section aria-labelledby="proofPageDocumentTitle">
+      <h3 id="proofPageDocumentTitle">Documents et références d’origine</h3>${references || `<p class="card-meta">Aucun document ou lien de source n’est indiqué dans cette attestation.</p>`}
+    </section></div>`;
+}
+
 /* Document d'origine : zone secondaire de la page Preuve, avec les mêmes
    états que le fait historique (chargement, référence introuvable, absence). */
 function proofDocumentSectionMarkup(data) {
@@ -12846,8 +12931,11 @@ function renderProofPage(item, returnContext = null, preserveScroll = false) {
   setDedicatedPageBackLabel("proofMobileBackBtn", proofPageReturnContext);
   setView("proofDetail");
   const { record, data } = item;
-  const title = documentaryFactLabel(data.factType) || data.factId || "Information attestée";
-  const proofParent = proofBreadcrumbParent(record, data, proofPageReturnContext);
+  const legacyAttestation = Boolean(item.legacyAttestation);
+  const title = legacyAttestation
+    ? journeyLegacyAttestationLabel(item.legacyAttestation.row)
+    : documentaryFactLabel(data.factType) || data.factId || "Information attestée";
+  const proofParent = legacyAttestation ? null : proofBreadcrumbParent(record, data, proofPageReturnContext);
   renderConsultationBreadcrumb("proofPageBreadcrumb", "proofPageTitle", {
     title,
     root: proofParent?.action === "document" ? "Documents" : "Recherches",
@@ -12855,11 +12943,15 @@ function renderProofPage(item, returnContext = null, preserveScroll = false) {
     parent: proofParent
   });
   const relation = PROOF_RELATION_LABELS[data.relation] || data.relation || "";
-  $("proofPageBadges").innerHTML = `${genealogyKindBadgeHtml("proof")}${genealogyStatusBadgeHtml(data.technicalStatus)}${relation ? documentaryQualificationMarkup(data.relation) : ""}`;
+  $("proofPageBadges").innerHTML = legacyAttestation
+    ? `<span class="genealogy-status-badge">Attestation historique</span>`
+    : `${genealogyKindBadgeHtml("proof")}${genealogyStatusBadgeHtml(data.technicalStatus)}${relation ? documentaryQualificationMarkup(data.relation) : ""}`;
   /* Composition en deux zones sur desktop : le fait historique et ses sources
      dans la principale, le document, les compléments et l'historique à côté. */
-  $("proofPageContent").innerHTML = `<div class="detail-page-main"><section class="proof-detail-primary" aria-labelledby="proofPageFactsTitle"><h3 id="proofPageFactsTitle">Information attestée</h3>${proofDetailsMarkup(data, record)}</section>${proofSourceMarkup(item)}</div><div class="detail-page-aside">${proofDocumentSectionMarkup(data)}${proofRelatedMarkup(item)}${proofTechnicalSectionMarkup(data, record)}${proofHistoryMarkup(record)}</div>`;
-  const controls = genealogyItemActionControls("proof", data);
+  $("proofPageContent").innerHTML = legacyAttestation
+    ? legacyAttestationProofPageMarkup(item)
+    : `<div class="detail-page-main"><section class="proof-detail-primary" aria-labelledby="proofPageFactsTitle"><h3 id="proofPageFactsTitle">Information attestée</h3>${proofDetailsMarkup(data, record)}</section>${proofSourceMarkup(item)}</div><div class="detail-page-aside">${proofDocumentSectionMarkup(data)}${proofRelatedMarkup(item)}${proofTechnicalSectionMarkup(data, record)}${proofHistoryMarkup(record)}</div>`;
+  const controls = legacyAttestation ? [] : genealogyItemActionControls("proof", data);
   $("proofPageReviseBtn").hidden = !controls.some(control => control.key === "revise");
   const secondaryControls = controls.filter(control => control.key !== "revise");
   $("proofPageActionsMenu").innerHTML = secondaryControls.map(control => `<button class="btn${control.danger ? " danger" : ""}" type="button" role="menuitem" data-genealogy-item-action="${control.key}">${icon(control.icon)}<span>${esc(control.label)}</span></button>`).join("");
@@ -12877,6 +12969,14 @@ function renderProofPage(item, returnContext = null, preserveScroll = false) {
 
 function refreshOpenProofPage() {
   if (!activeProofPageItem || $("proofDetailView").hidden) return;
+  if (activeProofPageItem.legacyAttestation) {
+    const row = activePersonPageItem
+      ? genealogyLegacyAttestationsForPerson(activePersonPageItem, families)
+        .find(value => value.key === activeProofPageItem.legacyAttestation.row.key)
+      : null;
+    if (!row) return returnFromProofPage();
+    return renderProofPage({ ...activeProofPageItem, legacyAttestation: { row } });
+  }
   const item = genealogyWorkspaceItems().find(value => value.kind === "proof" && value.record.id === activeProofPageItem.record.id);
   if (!item) return returnFromProofPage();
   renderProofPage(item);
@@ -22220,7 +22320,7 @@ function journeyOpenEditor(next) {
   journeyClearPendingEntryAttestations();
   journeyPendingEntryAttestationParent = null;
   journeyEditor = next;
-  if (next?.type === "attestation" && !next.documentMode && !next.pendingRelation) {
+  if (next?.type === "attestation" && !next.documentMode && !next.pendingRelation && !next.legacyHistorical) {
     const owner = journeyAttestationOwner();
     next.contextualMode = true;
     next.contextualSubjectKey = owner ? journeySubjectKey(owner.kind, owner.id) : "";
@@ -23310,7 +23410,7 @@ async function journeyDeleteAttestation(type, entryId, attId) {
   if (!journeyConfirmDiscard()) return;
   const item = activePersonPageItem || person($("personId")?.value || "");
   if (!item) return;
-  const majorTarget = isMajorEventAttestationKind(type) ? majorEventAttestationTarget(type, entryId) : null;
+  const majorTarget = isMajorEventAttestationKind(type) ? majorEventAttestationTarget(type, entryId, attId) : null;
   if (isMajorEventAttestationKind(type) && !majorTarget) return;
   const field = majorTarget?.field || journeyFieldFor(type);
   const list = majorTarget ? null : personLifeList(item, field);
@@ -23582,6 +23682,8 @@ document.addEventListener("click", event => {
   }
   const editEvidenceCard = event.target.closest("[data-edit-genealogy-proof], [data-edit-genealogy-conclusion]");
   if (editEvidenceCard) {
+    event.preventDefault();
+    event.stopPropagation();
     const evidenceKind = editEvidenceCard.hasAttribute("data-edit-genealogy-conclusion") ? "conclusion" : "proof";
     const evidenceId = evidenceKind === "conclusion"
       ? editEvidenceCard.dataset.editGenealogyConclusion
@@ -23595,6 +23697,11 @@ document.addEventListener("click", event => {
   const viewProofCard = event.target.closest("[data-view-proof]");
   if (viewProofCard) {
     openGenealogyItem("proof", viewProofCard.dataset.viewProof);
+    return;
+  }
+  const viewLegacyAttestation = event.target.closest("[data-view-legacy-attestation]");
+  if (viewLegacyAttestation) {
+    openPersonLegacyAttestation(viewLegacyAttestation.dataset.viewLegacyAttestation);
     return;
   }
   const viewConclusionCard = event.target.closest("[data-view-conclusion]");
