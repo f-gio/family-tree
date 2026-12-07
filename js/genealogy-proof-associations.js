@@ -120,3 +120,62 @@ export function genealogyProofsForFact(proofs = [], factIds = []) {
     return true;
   });
 }
+
+/**
+ * Personnes reliées à un document par une association explicite, un
+ * justificatif ou une attestation imbriquée historique. Les mentions R04 ne
+ * sont volontairement pas consultées : elles restent une relation distincte.
+ * `factSubjects` apporte les identités précises résolues par le registre des
+ * faits, sans déduire une relation d'une valeur affichée.
+ */
+export function genealogyPersonIdsForDocument(document, people = [], families = [], proofs = [], factSubjects = []) {
+  const documentId = document?.id;
+  if (typeof documentId !== "string" || !documentId) return [];
+  const ids = new Set((Array.isArray(document.personIds) ? document.personIds : [])
+    .filter(id => typeof id === "string" && id));
+  const familyById = new Map((Array.isArray(families) ? families : [])
+    .filter(family => typeof family?.id === "string").map(family => [family.id, family]));
+  const ownersByFact = new Map();
+  for (const subject of Array.isArray(factSubjects) ? factSubjects : []) {
+    if (typeof subject?.factId !== "string" || !subject.factId) continue;
+    const subjects = ownersByFact.get(subject.factId) || [];
+    subjects.push(...(Array.isArray(subject.personIds) ? subject.personIds : []));
+    ownersByFact.set(subject.factId, subjects);
+  }
+  for (const record of Array.isArray(proofs) ? proofs : []) {
+    const data = proofData(record);
+    if (!data || data.documentId !== documentId || data.technicalStatus === "historical") continue;
+    for (const id of Array.isArray(data.personIds) ? data.personIds : []) {
+      if (typeof id === "string" && id) ids.add(id);
+    }
+    const familyId = data.familyId || data.relationshipId;
+    const family = familyById.get(familyId);
+    for (const id of Array.isArray(family?.partnerIds) ? family.partnerIds : []) {
+      if (typeof id === "string" && id) ids.add(id);
+    }
+    for (const id of ownersByFact.get(data.factId) || []) {
+      if (typeof id === "string" && id) ids.add(id);
+    }
+  }
+  for (const person of Array.isArray(people) ? people : []) {
+    if (!person?.id) continue;
+    if (legacyAttestationRows(person, "person", person.id, "birthAttestations", "birth")
+      .concat(legacyAttestationRows(person, "person", person.id, "deathAttestations", "death"))
+      .some(row => (row.attestation.documentIds || []).includes(documentId))) ids.add(person.id);
+    for (const field of ["residences", "professions", "lifeEvents"]) {
+      for (const entry of Array.isArray(person[field]) ? person[field] : []) {
+        if (legacyAttestationRows(entry, "person", person.id, field, field, entry.id || "", "attestations")
+          .some(row => (row.attestation.documentIds || []).includes(documentId))) ids.add(person.id);
+      }
+    }
+  }
+  for (const family of Array.isArray(families) ? families : []) {
+    const rows = legacyAttestationRows(family, "family", family.id, "marriageAttestations", "marriage");
+    if (rows.some(row => (row.attestation.documentIds || []).includes(documentId))) {
+      for (const id of Array.isArray(family.partnerIds) ? family.partnerIds : []) {
+        if (typeof id === "string" && id) ids.add(id);
+      }
+    }
+  }
+  return [...ids];
+}

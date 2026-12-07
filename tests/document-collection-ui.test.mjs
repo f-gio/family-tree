@@ -195,6 +195,170 @@ window.__collectionUiTest = {
     this.seed();
     renderUnifiedDocumentDetails(documents[0]);
   },
+  inducedPersonPresentation() {
+    this.seed();
+    documents[0] = { ...documents[0], personIds: [] };
+    genealogyRecords.genealogyProofs = [{
+      id: "collect-proof-induced",
+      data: {
+        id: "collect-proof-induced",
+        factId: "fact-collect",
+        factType: "occupation",
+        personIds: ["collect-person-fixture"],
+        documentId: documents[0].id,
+        relation: "supports",
+        sourceValue: "Maçon",
+        technicalStatus: "active"
+      }
+    }, {
+      id: "collect-proof-induced-second-person",
+      data: {
+        id: "collect-proof-induced-second-person",
+        factId: "fact-collect-second-person",
+        factType: "occupation",
+        personIds: ["collect-person-second-fixture"],
+        documentId: documents[0].id,
+        relation: "supports",
+        sourceValue: "Archiviste",
+        technicalStatus: "active"
+      }
+    }];
+    renderUnifiedDocumentDetails(documents[0]);
+    const section = [...document.querySelectorAll("#viewerDocumentDetailsContent .document-unified-section")]
+      .find(value => value.querySelector("h4")?.textContent === "Personnes concernées");
+    return {
+      people: [...(section?.querySelectorAll("[data-unified-person]") || [])].map(button => button.textContent.trim()),
+      inducedBadges: section?.querySelectorAll(".document-unified-notice").length || 0,
+      manualIds: documents[0].personIds,
+      originalDocumentId: documents[0].id,
+      originalDocumentExists: documents.some(item => item.id === documents[0].id),
+      removalBlocker: documentPersonRemovalBlocker(
+        { ...documents[0], personIds: ["collect-person-fixture"] }, []
+      )
+    };
+  },
+  removalGuardMatrix() {
+    const personId = "collect-person-fixture";
+    const documentId = documents[0].id;
+    const check = ({ proofs = [], assertions = [], personPatch = {}, familiesOverride = null, ready = true } = {}) => {
+      this.seed();
+      people = people.map(person => person.id === personId ? { ...person, ...personPatch } : person);
+      families = structuredClone(familiesOverride || []);
+      genealogyRecords.genealogyProofs = structuredClone(proofs);
+      genealogyRecords.genealogyAssertions = structuredClone(assertions);
+      if (ready) {
+        loadedPeople = loadedFamilies = true;
+        genealogyCollectionsLoaded.add("genealogyProofs");
+        genealogyCollectionsLoaded.add("genealogyAssertions");
+        genealogyCollectionErrors.delete("genealogyProofs");
+        genealogyCollectionErrors.delete("genealogyAssertions");
+      } else {
+        genealogyCollectionsLoaded.delete("genealogyAssertions");
+      }
+      return documentPersonRemovalBlocker(
+        { ...documents[0], personIds: [personId] },
+        []
+      );
+    };
+    const recent = check({
+      proofs: [{
+        id: "collect-proof-recent", data: {
+          id: "collect-proof-recent", documentId, personIds: [personId],
+          factId: "fact-collect", factType: "occupation", technicalStatus: "active"
+        }
+      }]
+    });
+    const historical = check({
+      proofs: [{
+        id: "collect-proof-historical-independent",
+        data: {
+          id: "collect-proof-historical-independent", documentId, personIds: [personId],
+          technicalStatus: "historical"
+        }
+      }]
+    });
+    const autonomous = check({
+      proofs: [{
+        id: "collect-proof-autonomous", data: {
+          id: "collect-proof-autonomous", documentId, personIds: [personId],
+          technicalStatus: "active"
+        }
+      }]
+    });
+    const information = check({
+      assertions: [{
+        id: "collect-assertion-dependent", state: "active",
+        data: { id: "collect-assertion-dependent", documentId, subjectPersonIds: [personId] }
+      }]
+    });
+    const legacy = check({
+      personPatch: {
+        birthAttestations: [{
+          id: "collect-legacy-attestation", documentIds: [documentId]
+        }]
+      }
+    });
+    const family = check({
+      familiesOverride: [{
+        id: "collect-dependent-family", partnerIds: [personId],
+        marriageAttestations: [{ id: "collect-family-attestation", documentIds: [documentId] }]
+      }]
+    });
+    const manualIndependent = check();
+    const incompleteSnapshot = check({ ready: false });
+    return { recent, historical, autonomous, information, legacy, family, manualIndependent, incompleteSnapshot };
+  },
+  async submitBlockedRemovalAndReload() {
+    this.seed();
+    const personId = "collect-person-fixture";
+    const documentId = documents[0].id;
+    genealogyRecords.genealogyProofs = [{
+      id: "collect-r68-historic-proof",
+      data: {
+        id: "collect-r68-historic-proof", documentId, personIds: [personId],
+        technicalStatus: "historical"
+      }
+    }];
+    const persistedSyntheticState = {
+      document: structuredClone(documents[0]),
+      proofs: structuredClone(genealogyRecords.genealogyProofs)
+    };
+    localStorage.setItem("r68-synthetic-persisted-state", JSON.stringify(persistedSyntheticState));
+    openDocument(documents[0]);
+    documentPeoplePicker.setSelected([]);
+    let formSubmissions = 0;
+    $("documentForm").addEventListener("submit", () => { formSubmissions += 1; }, { once: true });
+    $("saveDocumentBtn").click();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const submitted = {
+      personIds: [...documents[0].personIds],
+      toast: $("toastMessage").textContent,
+      dialogOpen: $("documentDialog").open,
+      formSubmissions,
+      saveButtonEnabled: !$("saveDocumentBtn").disabled,
+      persistedPersonIds: JSON.parse(localStorage.getItem("r68-synthetic-persisted-state")).document.personIds
+    };
+    $("documentDialog").close();
+    /* Rechargement de l’état réellement enregistré par l’adapter synthétique :
+       ce n’est ni une relecture Firestore, ni une réinitialisation du fixture. */
+    const savedState = JSON.parse(localStorage.getItem("r68-synthetic-persisted-state"));
+    this.seed();
+    documents = documents.map(item => item.id === savedState.document.id ? savedState.document : item);
+    genealogyRecords.genealogyProofs = savedState.proofs;
+    $("authScreen").hidden = true;
+    $("topbar").hidden = false;
+    setView("directory");
+    openStoredDocument(documents[0], "directory");
+    const result = {
+      submitted,
+      reloadedPersonIds: [...documents[0].personIds],
+      blockerAfterReload: documentPersonRemovalBlocker(documents[0], []),
+      reloadedHistoricalProof: genealogyRecords.genealogyProofs.some(item =>
+        item.id === "collect-r68-historic-proof" && item.data.technicalStatus === "historical")
+    };
+    localStorage.removeItem("r68-synthetic-persisted-state");
+    return result;
+  },
   openResearch() {
     this.seed();
     $("authScreen").hidden = true;
@@ -261,6 +425,11 @@ window.__collectionUiTest = {
         selected: node.getAttribute("aria-pressed") === "true"
       })),
       selectedDocumentCount: document.querySelectorAll("#journeyDocumentSelection [data-journey-document-remove]").length,
+      selectedDocumentIds: [...document.querySelectorAll("#journeyDocumentSelection [data-journey-document-remove]")]
+        .map(button => button.getAttribute("data-journey-document-remove")),
+      draftAssociations: journeyAttestationDraft.associations.map(item => ({
+        key: item.key, documentId: item.documentId, factType: item.factType
+      })),
       suggestedSubjects: [...document.querySelectorAll("[data-collected-subject-suggest]")].map(node => node.textContent.trim()),
       composerAddLabel: dialog.querySelector("[data-collected-add]")?.textContent.trim() || "",
       itemsSummary: document.getElementById("collectedSummaryText")?.textContent || "",
@@ -291,8 +460,11 @@ window.__collectionUiTest = {
   },
   justificationContext() {
     const fact = document.getElementById("journeyAssociationFact");
+    const type = document.getElementById("journeyAssociationType");
     return {
       options: [...(fact?.options || [])].filter(option => option.value).map(option => ({ value: option.value, label: option.textContent.trim() })),
+      typeOptions: [...(type?.options || [])].filter(option => option.value).map(option => ({ value: option.value, label: option.textContent.trim() })),
+      selectedType: type?.value || "",
       selectedFact: fact?.value || "",
       selectedSubjectKey: journeyAttestationDraft.composerSubject || "",
       selectedSubjectLabel: journeySubjectLabel(journeyAttestationDraft.composerSubject),
@@ -647,6 +819,10 @@ window.__collectionUiTest = {
     }];
     renderCollectedSection();
   },
+  resetV69JustificationFixture() {
+    journeyAttestationDraft.associations = [];
+    renderCollectedSection();
+  },
   showSummary() {
     document.querySelector('[data-collection-step="summary"]')?.click();
     return {
@@ -964,6 +1140,8 @@ window.__collectionUiTest = {
         .filter(element => element.textContent.trim() === "Recherches").length,
       sectionHeadingInside: section?.querySelector("h4")?.textContent.trim() || "",
       buttonLabel: document.getElementById("proofEntryPointLabel")?.innerText.trim() || "",
+      buttonLabelVariants: [...(document.getElementById("proofEntryPointLabel")?.querySelectorAll("span") || [])]
+        .map(element => ({ text: element.textContent.trim(), display: getComputedStyle(element).display })),
       buttonIcon: button?.querySelector("svg use")?.getAttribute("href") || "",
       buttonAriaLabel: button?.getAttribute("aria-label") || "",
       buttonBox: rect(button),
@@ -1232,7 +1410,10 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.deepEqual(observations.map(item => item.viewportWidth), [320, 375, 390, 430, 759, 760, 961, 1024, 1180, 1440]);
       assert.ok(observations.every(item => item.overflow === 0), "aucun débordement horizontal sur les largeurs de référence");
       assert.ok(observations.slice(0, 5).every(item => item.sectionHeadings === 1), "de 320 à 759 px, la section mobile n’a qu’un titre Recherches");
-      assert.ok(observations.slice(0, 5).every(item => item.buttonLabel === "Ajouter"), "le libellé mobile est concis");
+      assert.ok(observations.slice(0, 5).every(item => item.buttonLabel === "Ajouter"),
+        `le libellé mobile est concis (${JSON.stringify(observations.slice(0, 5).map(item => [
+          item.viewportWidth, item.buttonLabel, item.buttonLabelVariants
+        ]))})`);
       assert.ok(observations.slice(0, 5).every(item => item.buttonIcon === "#icon-plus"), "le CTA mobile conserve l’icône plus");
       assert.ok(observations.slice(0, 5).every(item => Number.parseFloat(item.buttonMinHeight) >= 44), "le CTA mobile garde une cible de 44 px");
       assert.ok(observations.slice(0, 5).every(item => item.buttonBox.width >= item.sectionContentWidth - 1),
@@ -1316,12 +1497,18 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
             const border = Number.parseFloat(getComputedStyle(element).borderTopWidth);
             const rect = element.getBoundingClientRect();
             const heading = element.querySelector(":scope > .attestation-panel-title-row, :scope > h5, :scope > .attestation-panel-head, :scope > legend");
-            const beforeContentBottom = edge(previous, "bottom");
+            let previousContent = previous;
+            let beforeContentBottom = edge(previousContent, "bottom");
+            while (beforeContentBottom === null && previousContent) {
+              previousContent = previousContent.previousElementSibling;
+              beforeContentBottom = edge(previousContent, "bottom");
+            }
             const afterContentTop = heading?.getBoundingClientRect().top ?? edge(element, "top");
             const borderTop = rect.top + border / 2;
             return {
               selector,
               beforeContentBottom,
+              previousContentClass: previousContent?.className || "",
               borderTop,
               borderBottom: borderTop + border,
               afterContentTop,
@@ -1618,6 +1805,10 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         assert.ok(desktop.actionRect.left >= desktop.contentRect.right - 1,
           `${width}px : actions maintenues dans la colonne latérale historique (${JSON.stringify(desktop)})`);
       }
+      /* La fixture d’association introduite pour les mesures mobiles est
+         propre à V69; elle ne doit pas compter comme élément préparé dans les
+         sous-tests suivants. */
+      await page.evaluate(() => window.__collectionUiTest.resetV69JustificationFixture());
       await page.evaluate(() => {
         const dialog = document.getElementById("personAttestationDialog");
         if (dialog.open) dialog.close();
@@ -1721,6 +1912,43 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.equal(historic.subblockTitle, "Justificatifs");
       assert.equal(historic.standaloneCards, 1, "un justificatif historique pertinent est réaffiché");
       assert.equal(historic.linkedInformation, true, "le justificatif relié à une information reste visible sur sa rangée, sans duplication");
+      const induced = await page.evaluate(() => window.__collectionUiTest.inducedPersonPresentation());
+      assert.deepEqual(new Set(induced.people), new Set(["Rossi Carlo", "Bianchi Maria"]),
+        "R65 : les deux personnes concernées par leurs justificatifs sont visibles sans personIds documentaire");
+      assert.equal(induced.people.length, 2, "R65 : chaque personne induite apparaît une fois");
+      assert.equal(induced.inducedBadges, 2, "chaque personne induite est explicitement distinguée de l’association manuelle");
+      assert.deepEqual(induced.manualIds, [], "la preuve n’est pas recopiée dans documents.personIds");
+      assert.equal(induced.originalDocumentId, "collect-doc-fixture", "R65 : projection attachée au document original");
+      assert.equal(induced.originalDocumentExists, true, "R65 : le document original n’est pas remplacé/supprimé");
+      assert.match(induced.removalBlocker, /Retirez d’abord les informations ou justificatifs concernés/,
+        "R68 : le mécanisme métier bloque le retrait tant que la preuve dépend du document");
+      const removalGuards = await page.evaluate(() => window.__collectionUiTest.removalGuardMatrix());
+      for (const dependency of ["recent", "historical", "autonomous", "information", "legacy", "family"]) {
+        assert.match(removalGuards[dependency], /Retirez d’abord les informations ou justificatifs concernés/,
+          `R68 : une dépendance ${dependency} bloque le retrait complet de la personne`);
+      }
+      assert.equal(removalGuards.manualIndependent, "",
+        "R68 : une association manuelle indépendante peut être retirée si aucune dépendance ne subsiste");
+      assert.match(removalGuards.incompleteSnapshot, /ne sont pas toutes disponibles/,
+        "R68 : le retrait échoue fermé si le snapshot métier est incomplet");
+      const submittedRemoval = await page.evaluate(() => window.__collectionUiTest.submitBlockedRemovalAndReload());
+      assert.deepEqual(submittedRemoval.submitted.personIds, ["collect-person-fixture"],
+        "R68 : la soumission refusée ne modifie pas personIds");
+      assert.match(submittedRemoval.submitted.toast, /Retirez d’abord les informations ou justificatifs concernés/,
+        "R68 : le message de blocage est rendu lors de la soumission du formulaire");
+      assert.equal(submittedRemoval.submitted.dialogOpen, true, "la modale reste ouverte après le refus");
+      assert.equal(submittedRemoval.submitted.formSubmissions, 1,
+        "R68 : le refus est atteint depuis le bouton Enregistrer et l’événement submit du formulaire");
+      assert.equal(submittedRemoval.submitted.saveButtonEnabled, true,
+        "R68 : le blocage synchrone ne laisse pas le bouton Enregistrer verrouillé");
+       assert.deepEqual(submittedRemoval.reloadedPersonIds, ["collect-person-fixture"],
+         "R68 : après rechargement synthétique, l’association de personne reste persistée");
+       assert.deepEqual(submittedRemoval.submitted.persistedPersonIds, ["collect-person-fixture"],
+         "R68 : l’adapter enregistre l’état avant rechargement");
+       assert.match(submittedRemoval.blockerAfterReload, /Retirez d’abord/,
+         "R68 : la dépendance historique continue de bloquer après rechargement");
+       assert.equal(submittedRemoval.reloadedHistoricalProof, true,
+         "R68 : la dépendance est relue depuis l’état synthétique enregistré, pas reconstruite par seed");
       await page.evaluate(() => window.__collectionUiTest.resetPresentation());
     });
 
@@ -2113,8 +2341,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
               background: getComputedStyle(form).backgroundColor,
               border: getComputedStyle(form).borderTopWidth,
               padding: getComputedStyle(form).padding,
-              helpDisplay: getComputedStyle(help).display,
-              helpText: help.textContent.trim().replace(/\.$/, ""),
+              helpDisplay: help ? getComputedStyle(help).display : "absent",
+              helpText: help?.textContent.trim().replace(/\.$/, "") || input.placeholder,
               placeholder: input.placeholder,
               fieldBackground: getComputedStyle(input).backgroundColor,
               fieldFontSize: getComputedStyle(input).fontSize,
@@ -2125,7 +2353,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
           assert.equal(justificationStructure.background, "rgba(0, 0, 0, 0)");
           assert.equal(justificationStructure.border, "0px");
           assert.equal(justificationStructure.padding, "0px");
-          assert.equal(justificationStructure.helpDisplay, "none");
+          assert.ok(["none", "absent"].includes(justificationStructure.helpDisplay),
+            `l’aide redondante reste non rendue ou absente (${justificationStructure.helpDisplay})`);
           assert.equal(justificationStructure.helpText, justificationStructure.placeholder,
             "seule l’aide redondante est masquée; le placeholder reste");
           assert.equal(justificationStructure.fieldBackground, "rgb(255, 255, 255)");
@@ -2722,9 +2951,17 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        await page.locator('[data-collection-step="informations"]').click();
       while (await page.locator("#collectionInformations [data-collected-remove], #collectionInformations [data-journey-association-remove]").count()) {
         await page.locator("#collectionInformations [data-collected-remove], #collectionInformations [data-journey-association-remove]").first().click();
-      }
-      assert.equal(await page.locator("#collectionInformations .collected-prepared-items").isVisible(), false,
-        "UX-R14 : la section disparaît après le retrait du dernier élément préparé");
+       }
+       const preparedAfterRemoval = await page.evaluate(() => ({
+         visible: !document.querySelector("#collectionInformations .collected-prepared-items")?.hidden,
+         count: document.querySelector("#collectedPreparedItemsCount")?.textContent || "",
+         items: window.__collectionUiTest.modal().items,
+         associations: window.__collectionUiTest.modal().draftAssociations,
+         documents: window.__collectionUiTest.modal().selectedDocumentIds,
+         summary: document.querySelector("#collectedSummaryText")?.textContent || ""
+       }));
+       assert.equal(preparedAfterRemoval.visible, false,
+         `UX-R14 : la section disparaît après le retrait du dernier élément préparé (${JSON.stringify(preparedAfterRemoval)})`);
       assert.equal(await page.locator("#collectionInformations #collectedPreparedItemsTitle").isVisible(), false,
         "UX-R14 : le titre/compteur ne restent pas visibles dans un état vide");
     });
@@ -2754,13 +2991,13 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.locator("#journeyAssociationSubjectSearch").fill("Carlo");
       await page.locator("#journeySubjectResults [data-journey-subject-pick]").first().click();
       const initial = await page.evaluate(() => window.__collectionUiTest.justificationContext());
-      const profession = initial.options.find(option => /profession/i.test(option.label));
-      const identity = initial.options.find(option => /nom|prénom/i.test(option.label));
-      assert.ok(profession && identity, `faits fictifs de profession et d’identité disponibles : ${JSON.stringify(initial)}`);
-      await page.locator("#journeyAssociationFact").selectOption(profession.value);
+      const profession = initial.typeOptions.find(option => /profession/i.test(option.label));
+      const identity = initial.typeOptions.find(option => /nom de naissance/i.test(option.label));
+      assert.ok(profession && identity, `types de profession et d’identité disponibles : ${JSON.stringify(initial)}`);
+      await page.locator("#journeyAssociationType").selectOption(profession.value);
       await page.locator("#journeySourceValue").fill("Muratore");
       await page.locator("#journeyAssociationRelation").selectOption("supports");
-      await page.locator("#journeyAssociationFact").selectOption(identity.value);
+      await page.locator("#journeyAssociationType").selectOption(identity.value);
       const changed = await page.evaluate(() => window.__collectionUiTest.justificationContext());
       assert.equal(changed.source, "", "la valeur documentaire de profession ne fuit pas vers un fait d’identité");
       assert.equal(changed.relation, "mentions", "un fait d’identité revient à la qualification prudente « Mentionne »");
@@ -3203,7 +3440,10 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
             assert.ok(block.borderColors.every(color => color === "rgb(214, 204, 187)"), `${width} px : bordure #D6CCBB`);
             assert.equal(block.radius, "12px", `${width} px : arrondi V66 de 12 px`);
           }
-          const expectedPaddings = width < 760 && index > 0 ? ["8px", "0px", "0px", "0px"] : [padding, padding, padding, padding];
+          /* V69 unifies the separator rhythm at 16 px before and after the
+             border; its explicit 16 px geometry supersedes the older 8 px
+             padding expectation from the pre-V69 summary. */
+          const expectedPaddings = width < 760 && index > 0 ? ["16px", "0px", "0px", "0px"] : [padding, padding, padding, padding];
           assert.deepEqual(block.paddings, expectedPaddings,
             `${width} px : marge intérieure et respiration du séparateur`);
           internalTitle(block.title, tokens, `${width} px : nom du document « ${block.title.text} »`);
@@ -3348,7 +3588,14 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.evaluate(() => window.__collectionUiTest.settle());
       await page.locator("#journeySourceValue").fill("Muratore");
       const relation = page.locator("#journeyAssociationRelation");
-      if (await relation.count() && await relation.locator('option[value="supports"]').count()) await relation.selectOption("supports");
+      if (await relation.count() && await relation.locator('option[value="supports"]').count()) {
+        if (await relation.isDisabled()) {
+          assert.equal(await relation.getAttribute("aria-disabled"), "true",
+            "le parcours contextuel de création conserve sa qualification verrouillée");
+        } else {
+          await relation.selectOption("supports");
+        }
+      }
       await page.locator("#personAttestationDialog [data-collection-next]").click();
       await page.waitForFunction(() => document.querySelector('#personAttestationDialog [data-collection-step="summary"]')?.getAttribute("aria-current") === "step",
         undefined, { timeout: 5000 });

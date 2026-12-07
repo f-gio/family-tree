@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   genealogyLegacyAttestationsForPerson,
+  genealogyPersonIdsForDocument,
   genealogyProofsForFact,
   genealogyProofsForPerson
 } from "../js/genealogy-proof-associations.js";
@@ -35,6 +36,62 @@ test("résout les justificatifs directs, historiques et les unions sans assimile
   );
 });
 
+test("les personnes d’un document consolident les liens directs, preuves précises et attestations historiques sans absorber R04", () => {
+  const people = [
+    { id: "p-a", birthAttestations: [{ id: "birth", documentIds: ["doc"] }] },
+    { id: "p-b" },
+    { id: "p-c" }
+  ];
+  const families = [{
+    id: "family", partnerIds: ["p-b", "p-c"],
+    marriageAttestations: [{ id: "marriage", documentIds: ["doc"] }]
+  }];
+  const document = { id: "doc", personIds: ["p-a"] };
+  const proofs = [
+    { id: "proof-direct", data: { documentId: "doc", personIds: ["p-a"] } },
+    { id: "proof-fact", data: { documentId: "doc", factId: "fact-b", personIds: [] } },
+    { id: "proof-family", data: { documentId: "doc", familyId: "family", personIds: [] } },
+    { id: "proof-archived", data: { documentId: "doc", personIds: ["p-archived"], technicalStatus: "historical" } },
+    { id: "proof-other-document", data: { documentId: "elsewhere", personIds: ["p-c"] } },
+    { id: "mention", data: { documentId: "doc", mentionedPersonIds: ["p-c"] } }
+  ];
+  assert.deepEqual(
+    genealogyPersonIdsForDocument(document, people, families, proofs, [
+      { factId: "fact-b", personIds: ["p-b"] }
+    ]).sort(),
+    ["p-a", "p-b", "p-c"]
+  );
+  assert.deepEqual(
+    genealogyPersonIdsForDocument({ id: "doc", personIds: [] }, people, [], [], []).sort(),
+    ["p-a"],
+    "l’attestation historique rattache indépendamment la personne"
+  );
+  assert.deepEqual(
+    genealogyPersonIdsForDocument({ id: "doc", personIds: [] }, [], [], [
+      { id: "mention", data: { documentId: "doc", mentionedPersonIds: ["p-c"] } }
+    ]),
+    [],
+    "une mention R04 ne devient pas une association documentaire"
+  );
+  assert.ok(!genealogyPersonIdsForDocument({ id: "doc", personIds: [] }, [], [], proofs)
+    .includes("p-archived"), "une preuve archivée ne maintient pas une relation documentaire active");
+});
+
+test("R63 : une association projetée disparaît avec son dernier fondement sans réécrire les IDs manuels", () => {
+  const document = { id: "doc", personIds: [] };
+  const person = { id: "p-a" };
+  const activeProof = { id: "proof-active", data: { documentId: "doc", personIds: ["p-a"], technicalStatus: "active" } };
+  const historicalProof = { ...activeProof, data: { ...activeProof.data, technicalStatus: "historical" } };
+  assert.deepEqual(genealogyPersonIdsForDocument(document, [person], [], [activeProof]), ["p-a"],
+    "le dernier fondement actif projette la personne sans recopier son ID dans le document");
+  assert.deepEqual(genealogyPersonIdsForDocument(document, [person], [], [historicalProof]), [],
+    "la projection disparaît lorsque ce fondement devient historique");
+  assert.deepEqual(document.personIds, [], "la projection n’écrit pas de personId manuel");
+  const ambiguousManualLink = { id: "doc", personIds: ["p-a"] };
+  assert.deepEqual(genealogyPersonIdsForDocument(ambiguousManualLink, [person], [], [historicalProof]), ["p-a"],
+    "un personId préexistant d’origine indéterminable est conservé par précaution");
+});
+
 test("la résolution d’un fait précis conserve les faits répétés distincts et déduplique les IDs", () => {
   const proofs = [
     { id: "a", data: { factId: "residence-1" } },
@@ -42,6 +99,29 @@ test("la résolution d’un fait précis conserve les faits répétés distincts
     { id: "a", data: { factId: "residence-1" } }
   ];
   assert.deepEqual(genealogyProofsForFact(proofs, ["residence-1", "residence-1"]).map(record => record.id), ["a"]);
+});
+
+test("un justificatif de filiation lié au fait précis reste rattaché à la personne sans lien personIds", () => {
+  const person = { id: "p-child" };
+  const family = {
+    id: "family-parent-child",
+    partnerIds: ["p-parent", "p-other"],
+    parentChildLinks: [{ id: "relation-parent-child", parentId: "p-parent", childId: "p-child" }]
+  };
+  const proof = {
+    id: "proof-parent-child",
+    data: { factId: "fact-parent-child", factType: "family.parentChild.parent", documentId: "doc-parent-child", personIds: [] }
+  };
+  assert.deepEqual(
+    genealogyProofsForPerson([proof], person, [family], ["fact-parent-child"]),
+    [proof],
+    "le lien dépend de l’identité exacte du fait et non d’un personId recopié"
+  );
+  assert.deepEqual(
+    genealogyProofsForPerson([proof], person, [family], ["another-fact"]),
+    [],
+    "un fait de filiation distinct n’est pas assimilé par catégorie"
+  );
 });
 
 test("les rattachements précis sans personIds et les attestations historiques sans valeur restent lisibles", () => {

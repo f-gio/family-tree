@@ -22,6 +22,44 @@ async function capturePersonAttestation(page, name) {
     await captureStyle.evaluate(node => node.remove());
   }
 }
+async function captureAttestedFieldGaps(page, name) {
+  const metrics = await page.evaluate(() => {
+    const gap = (fieldSelector, labelSelector = "") => {
+      const input = document.querySelector(fieldSelector);
+      if (!input) return null;
+      /* Sur mobile, l’input date natif est transparent et inset dans le
+         cadre visible. Mesurer son rect décale artificiellement le bord de
+         1 px à cause de la bordure du wrapper. */
+      const field = fieldSelector === "#journeyDateValue"
+        ? input.closest(".person-native-date-control") || input
+        : input;
+      const label = labelSelector ? document.querySelector(labelSelector)
+        : input.closest("label")?.querySelector(".attestation-date-field-label");
+      if (!label || !field.getBoundingClientRect().height) return null;
+      return {
+        label: label.textContent.trim(),
+        gap: Math.round((field.getBoundingClientRect().top - label.getBoundingClientRect().bottom) * 10) / 10
+      };
+    };
+    return {
+      viewportWidth: window.innerWidth,
+      date: gap("#journeyDateValue"),
+      place: gap(
+        document.querySelector("#journeySourceValue[data-journey-source-place]") ? "#journeySourceValue" : "#journeyAttestedPlace",
+        document.querySelector("#journeySourceValue[data-journey-source-place]")
+          ? 'label[for="journeySourceValue"]' : 'label[for="journeyAttestedPlace"]'
+      ),
+      relation: gap("#journeyAssociationRelation", 'label[for="journeyAssociationRelation"]'),
+      comment: gap("#journeyAssociationInterpretation", 'label[for="journeyAssociationInterpretation"]')
+    };
+  });
+  if (attestationCaptureDir) {
+    await mkdir(attestationCaptureDir, { recursive: true });
+    await page.locator("#journeyInfoPanel").screenshot({ path: join(attestationCaptureDir, name), animations: "disabled" });
+    console.log(`R56 mesures ${name}: ${JSON.stringify(metrics)}`);
+  }
+  return metrics;
+}
 const hooks = `
 window.__personPageTest = {
   proofCreates: [],
@@ -219,6 +257,52 @@ window.__personPageTest = {
     const item = documents.find(documentItem => documentItem.id === id);
     if (item) renderUnifiedDocumentDetails(item);
   },
+  seedR65IndependentRelation() {
+    const proofId = "synthetic-r65-independent-lina";
+    genealogyRecords.genealogyProofs = [
+      ...genealogyRecords.genealogyProofs.filter(item => item.id !== proofId),
+      { id: proofId, data: {
+        id: proofId, factId: null, factType: "autonomous", personIds: ["person-page-c"],
+        documentId: "person-page-unlinked", relation: "supports",
+        sourceValue: { value: "Lien autonome indépendant de Lina" },
+        technicalStatus: "active"
+      } }
+    ];
+    return proofId;
+  },
+  r65CreatedProofId() {
+    return window.__personPageTest.proofCreates
+      .find(value => value.data?.documentId === "person-page-unlinked")?.id || "";
+  },
+  r65ProofStatus(id) {
+    const record = genealogyRecords.genealogyProofs.find(value => value.id === id);
+    return record ? genealogyRecordData(record).technicalStatus : "";
+  },
+  r65SaveSnapshot() {
+    const snapshot = {
+      people, families, documents,
+      genealogyProofs: genealogyRecords.genealogyProofs
+    };
+    localStorage.setItem("mission-v73-r65-cycle-a", JSON.stringify(snapshot));
+    return snapshot;
+  },
+  r65ReloadSnapshot(personId = "person-page-a") {
+    const snapshot = JSON.parse(localStorage.getItem("mission-v73-r65-cycle-a") || "null");
+    if (!snapshot) throw new Error("État synthétique R65 absent du stockage de test.");
+    people = snapshot.people;
+    families = snapshot.families;
+    documents = snapshot.documents;
+    genealogyRecords.genealogyProofs = snapshot.genealogyProofs;
+    const item = people.find(value => value.id === personId);
+    if (!item) throw new Error("Personne synthétique absente après réhydratation : " + personId);
+    renderPersonPage(item, { kind: "view", view: "directory" });
+    return {
+      proofStatuses: genealogyRecords.genealogyProofs
+        .filter(value => value.data?.documentId === "person-page-unlinked")
+        .map(value => ({ id: value.id, status: value.data.technicalStatus, personIds: value.data.personIds })),
+      documentExists: documents.some(value => value.id === "person-page-unlinked")
+    };
+  },
   updatePersonIdentity(id, data) {
     this.update(id, data);
   },
@@ -249,16 +333,181 @@ window.__personPageTest = {
       ...item,
       birthAttestations: [
         ...(item.birthAttestations || []),
-        { id: "lina-birth-attestation-3", documentIds: ["person-page-document"] },
+        { id: "lina-birth-attestation-3", date: { type: "year", year: 1882 }, documentIds: ["person-page-document"] },
         { id: "lina-birth-attestation-4", documentIds: ["person-page-document"] }
+      ],
+      deathAttestations: [
+        ...(item.deathAttestations || []),
+        { id: "lina-death-attestation", comment: "Acte de décès historique", documentIds: ["person-page-document"] }
+      ],
+      professions: [
+        ...(item.professions || []),
+        { id: "lina-profession", label: "Cartographe", year: 1920,
+          attestations: [{ id: "lina-profession-attestation", documentIds: ["person-page-pdf"] }] }
+      ],
+      lifeEvents: [
+        ...(item.lifeEvents || []),
+        { id: "lina-custom-event", kind: "other", label: "Exil vers Orino",
+          dateInfo: { type: "year", year: 1925 }, place: "Orino",
+          attestations: [{ id: "lina-custom-event-attestation", documentIds: ["person-page-document"] }] }
       ]
     } : item);
   },
   restoreHistoricalResearchRows() {
     people = people.map(item => item.id === "person-page-c" ? {
       ...item,
-      birthAttestations: (item.birthAttestations || []).slice(0, 2)
+      birthAttestations: [
+        { id: "lina-birth-attestation", comment: "Acte de naissance de Lina", documentIds: ["person-page-document"] },
+        { id: "lina-birth-attestation-2", comment: "Second acte de naissance de Lina", documentIds: ["person-page-pdf"] }
+      ]
     } : item);
+    refreshOpenPersonPage();
+  },
+  seedR64Remaining() {
+    people = people.map(item => item.id === "person-page-c" ? {
+      ...item,
+      deathAttestations: [{
+        id: "r64-death-attestation", comment: "Décès legacy synthétique",
+        documentIds: ["person-page-document"], sourceIds: [], proofIds: []
+      }],
+      residences: [{
+        id: "r64-residence-entry", place: "Orino",
+        attestations: [{ id: "r64-residence-attestation", comment: "Résidence legacy synthétique",
+          documentIds: ["person-page-document"], sourceIds: [], proofIds: [] }]
+      }],
+      professions: [{
+        id: "r64-profession-entry", label: "Cartographe",
+        attestations: [{ id: "r64-profession-attestation", comment: "Profession legacy synthétique",
+          documentIds: ["person-page-document"], sourceIds: [], proofIds: [] }]
+      }],
+      lifeEvents: [{
+        id: "r64-event-entry", kind: "other", label: "Exil vers Orino",
+        attestations: [{ id: "r64-event-attestation", comment: "Événement legacy synthétique",
+          documentIds: ["person-page-document"], sourceIds: [], proofIds: [] }]
+      }]
+    } : item);
+    families = families.map(item => item.id === "person-page-family" ? {
+      ...item,
+      marriageAttestations: [{
+        id: "r64-marriage-attestation", comment: "Mariage legacy synthétique",
+        documentIds: ["person-page-document"], sourceIds: [], proofIds: []
+      }]
+    } : item);
+    refreshOpenPersonPage();
+  },
+  seedR67MarriageRows() {
+    genealogyRecords.sourceDocuments = [
+      ...(genealogyRecords.sourceDocuments || []),
+      { id: "legacy-source-only", data: { title: "Source legacy synthétique" } }
+    ];
+    genealogyRecords.genealogyProofs = [
+      ...(genealogyRecords.genealogyProofs || []),
+      { id: "legacy-proof-only", data: { documentId: "person-page-document", personIds: [], technicalStatus: "active" } },
+      { id: "legacy-proof-removable", data: {
+        id: "legacy-proof-removable",
+        factId: "fact~person~person-page-c~birth",
+        factType: "birth",
+        documentId: "person-page-document",
+        personIds: ["person-page-c"],
+        relation: "supports",
+        sourceValue: "1890",
+        technicalStatus: "active"
+      } }
+    ];
+    families = [...families, {
+      id: "person-page-r67-family",
+      partnerIds: ["person-page-c", "person-page-d"],
+      marriageAttestations: [
+        { id: "r67-empty", documentIds: [], sourceIds: [], proofIds: [], comment: "" },
+        { id: "r67-valid", documentIds: ["person-page-document"], sourceIds: [], proofIds: [], comment: "" },
+        { id: "r67-comment", documentIds: [], sourceIds: [], proofIds: [], comment: "Note legacy conservée." },
+        { id: "r67-date", documentIds: [], sourceIds: [], proofIds: [], comment: "", date: { type: "year", year: 1900 } },
+        { id: "r67-source", documentIds: [], sourceIds: ["legacy-source-only"], proofIds: [], comment: "" },
+        { id: "r67-proof", documentIds: [], sourceIds: [], proofIds: ["legacy-proof-only"], comment: "" }
+      ]
+    }, {
+      id: "person-page-r57-family",
+      partnerIds: ["person-page-c", "person-page-d"],
+      marriageAttestations: [
+        { id: "r57-proof", documentIds: [], sourceIds: [], proofIds: ["legacy-proof-removable"],
+          comment: "Référence de preuve legacy synthétique." }
+      ]
+    }];
+    refreshOpenPersonPage();
+  },
+  seedR67OwnerVariants() {
+    window.__personPageR67OriginalPerson = structuredClone(people.find(item => item.id === "person-page-c"));
+    genealogyRecords.sourceDocuments = [
+      ...(genealogyRecords.sourceDocuments || []),
+      { id: "r67-owner-source", data: { id: "r67-owner-source", title: "Source autonome R67" } }
+    ];
+    const makeRows = prefix => [
+      { id: prefix + "-comment", documentIds: [], sourceIds: [], proofIds: [], comment: "Note autonome à retirer." },
+      { id: prefix + "-date", documentIds: [], sourceIds: [], proofIds: [], date: { type: "year", year: 1901 } },
+      { id: prefix + "-document", documentIds: ["person-page-document"], sourceIds: [], proofIds: [], comment: "" },
+      { id: prefix + "-source", documentIds: [], sourceIds: ["r67-owner-source"], proofIds: [], comment: "" },
+      { id: prefix + "-valid", documentIds: ["person-page-pdf"], sourceIds: [], proofIds: [], comment: "Attestation indépendante conservée." }
+    ];
+    people = people.map(item => item.id === "person-page-c" ? {
+      ...item,
+      birthAttestations: makeRows("r67-birth"),
+      deathAttestations: makeRows("r67-death"),
+      residences: [{ id: "r67-residence-entry", place: "Orino", attestations: makeRows("r67-residence") }],
+      professions: [{ id: "r67-profession-entry", label: "Cartographe", attestations: makeRows("r67-profession") }],
+      lifeEvents: [{ id: "r67-event-entry", kind: "other", label: "Exil vers Orino", attestations: makeRows("r67-event") }]
+    } : item);
+    families = [...families, {
+      id: "person-page-r67-owner-family",
+      partnerIds: ["person-page-c", "person-page-d"],
+      marriageAttestations: makeRows("r67-marriage")
+    }];
+    refreshOpenPersonPage();
+    return ["birth", "death", "residence", "profession", "event", "marriage"];
+  },
+  restoreR67OwnerVariants() {
+    const original = window.__personPageR67OriginalPerson;
+    if (original) people = people.map(item => item.id === original.id ? original : item);
+    window.__personPageR67OriginalPerson = null;
+    families = families.filter(item => item.id !== "person-page-r67-owner-family");
+    genealogyRecords.sourceDocuments = (genealogyRecords.sourceDocuments || [])
+      .filter(item => item.id !== "r67-owner-source");
+    refreshOpenPersonPage();
+  },
+  restoreR67MarriageRows() {
+    families = families.filter(item => !["person-page-r67-family", "person-page-r57-family"].includes(item.id));
+    genealogyRecords.sourceDocuments = (genealogyRecords.sourceDocuments || [])
+      .filter(item => item.id !== "legacy-source-only");
+    genealogyRecords.genealogyProofs = (genealogyRecords.genealogyProofs || [])
+      .filter(item => !["legacy-proof-only", "legacy-proof-removable"].includes(item.id));
+    refreshOpenPersonPage();
+  },
+  r57SourceAndProofState() {
+    const proof = genealogyRecords.genealogyProofs.find(item => item.id === "legacy-proof-removable");
+    return {
+      sourcePresent: (genealogyRecords.sourceDocuments || []).some(item => item.id === "legacy-source-only"),
+      proofPresent: Boolean(proof),
+      proofStatus: proof ? genealogyRecordData(proof).technicalStatus : ""
+    };
+  },
+  saveDebugState() {
+    return {
+      inlineEditing: personPageInlineEditing,
+      saving: personFormSaving,
+      hostHidden: $("personPageEditHost").hidden,
+      formValid: $("personForm").checkValidity(),
+      toast: $("toastMessage").textContent,
+      familyDrafts: [...(personPageEditSession?.familyDrafts || [])].map(([id, value]) => ({
+        id, action: value.action, marriageAttestations: value.draft?.marriageAttestations || []
+      })),
+      pendingAssociationIds: [...(personPageEditSession?.pendingAssociationIds || [])],
+      associationDrafts: [...journeyDraftAssociations].map(([id, value]) => ({
+        id, removedExisting: value.removedExisting || [], associations: value.associations || []
+      })),
+      r57Families: families.filter(item => ["person-page-r57-family", "person-page-r67-family"].includes(item.id))
+        .map(item => ({ id: item.id, marriageAttestations: item.marriageAttestations || [] })),
+      removableProof: genealogyRecords.genealogyProofs.find(item => item.id === "legacy-proof-removable") || null,
+      persistedPartially: Boolean(personPageEditSession?.persistedPartially)
+    };
   },
   openEvidenceModal(section = "documents") {
     openPerson(people.find(item => item.id === "person-page-a"), "directory");
@@ -1486,8 +1735,16 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForTimeout(120);
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de résidence",
       "le titre contextualise l’ajout de justificatif de résidence");
-    assert.equal(await page.evaluate(() => window.scrollY), scrollBeforeAttestation,
-      "l’ouverture de la modale conserve le défilement après la mise au point du champ de fiche");
+    const attestationDialogScroll = await page.evaluate(() => ({
+      y: window.scrollY,
+      scrollingTop: document.scrollingElement?.scrollTop,
+      documentHeight: document.documentElement.scrollHeight,
+      viewportHeight: window.innerHeight,
+      dialogTop: Math.round(document.getElementById("personAttestationDialog").getBoundingClientRect().top),
+      activeElement: document.activeElement?.outerHTML?.slice(0, 100)
+    }));
+    assert.equal(attestationDialogScroll.y, scrollBeforeAttestation,
+      `l’ouverture de la modale conserve le défilement après la mise au point du champ de fiche; état=${JSON.stringify(attestationDialogScroll)}`);
     assert.equal(await page.locator("#personJourneyEntryDialog [data-journey-form]").count(), 0, "le formulaire n’est pas déployé dans la page sous-jacente");
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de résidence",
       "le titre reste stable après navigation dans le formulaire");
@@ -1654,7 +1911,11 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("#journeyAssociationFact").count(), 0, "le fait est déterminé par le contexte du Parcours");
     await capturePersonAttestation(page, "attestation-390-person-documents.png");
     await page.locator('[data-journey-document-pick="person-page-pdf"]').click();
-    await page.locator('[data-journey-document-pick="person-page-image"]').click();
+    await page.locator("#journeyDocumentSearch").fill("sans-lien");
+    await page.locator('#journeyLibraryResults [data-journey-document-pick="person-page-unlinked"]').click();
+    assert.deepEqual(await page.locator("#journeyDocumentSelection [data-journey-document-view]").evaluateAll(nodes => nodes.map(node => node.dataset.journeyDocumentView).sort()),
+      ["person-page-pdf", "person-page-unlinked"],
+      "R58/R65 : le cycle ajoute depuis la bibliothèque un document dont personIds est vide");
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     assert.equal(await page.locator("#collectionInformations").isVisible(), true, "l’étape Informations est affichée avant capture mobile");
     assert.doesNotMatch(await page.locator("#collectionInformations").innerText(), /Éléments préparés|élément préparé|Ajouter ce justificatif/i,
@@ -1695,7 +1956,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : Confirme est la valeur contextuelle par défaut");
     assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), true, "R55 : la relation reste visible et verrouillée");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
-    assert.equal(await page.locator("#journeyAssociationDocument").inputValue(), "person-page-image",
+    assert.equal(await page.locator("#journeyAssociationDocument").inputValue(), "person-page-unlinked",
       "le document suivant est déterminé par la sélection, sans second sélecteur");
     await page.locator("#journeySourceValue").fill("Varese");
     assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : chaque document contextuel conserve Confirme");
@@ -1743,9 +2004,9 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       && /facultatif/i.test(card.optionalLabel)),
     `UX-R15 : cartes/commentaires compacts, distincts et confortables (${JSON.stringify(commentPaint)})`);
     assert.deepEqual(await page.locator("[data-contextual-document-comment]").evaluateAll(nodes => nodes.map(node => node.dataset.contextualDocumentComment).sort()),
-      ["person-page-image", "person-page-pdf"], "un commentaire est proposé par document sélectionné");
+      ["person-page-pdf", "person-page-unlinked"], "un commentaire est proposé par document sélectionné");
     await page.locator('[data-contextual-document-comment="person-page-pdf"]').fill("Registre consulté pour la naissance.");
-    await page.locator('[data-contextual-document-comment="person-page-image"]').fill("Lecture incertaine à contrôler.");
+    await page.locator('[data-contextual-document-comment="person-page-unlinked"]').fill("Lecture incertaine à contrôler.");
     const beforeContextSave = await page.evaluate(() => window.__personPageTest.integritySnapshot());
     await page.locator('[data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
@@ -1754,7 +2015,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       "les justificatifs restent en brouillon jusqu’à l’enregistrement de la Personne");
     assert.equal(afterContextSave.officialWrites, beforeContextSave.officialWrites, "aucune écriture officielle anticipée");
     const pendingContext = await page.evaluate(() => window.__personPageTest.pendingAssociations());
-    assert.deepEqual(pendingContext.map(item => item.documentId).sort(), ["person-page-image", "person-page-pdf"],
+    assert.deepEqual(pendingContext.map(item => item.documentId).sort(), ["person-page-pdf", "person-page-unlinked"],
       "la provenance documentaire individuelle rejoint le brouillon Personne");
     const pendingResearchState = await page.evaluate(() => ({
       cards: document.querySelectorAll("#personGenealogyEvidenceSection .person-detail-research-card--pending").length,
@@ -1779,20 +2040,75 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 10000 });
     const persistedResidenceProofs = await page.evaluate(() =>
-      window.__personPageTest.createdProofs().filter(proof => ["person-page-pdf", "person-page-image"].includes(proof.documentId)));
+      window.__personPageTest.createdProofs().filter(proof => ["person-page-pdf", "person-page-unlinked"].includes(proof.documentId)));
     assert.deepEqual(persistedResidenceProofs.map(proof => proof.documentId).sort(),
-      ["person-page-image", "person-page-pdf"], "les deux provenances individuelles sont écrites après Enregistrer Personne");
+      ["person-page-pdf", "person-page-unlinked"], "les deux provenances individuelles sont écrites après Enregistrer Personne");
     assert.ok(persistedResidenceProofs.every(proof => proof.relation === "supports"),
       "R55 : Confirme est effectivement persisté pour chaque justificatif contextuel");
     assert.ok(persistedResidenceProofs.some(proof => proof.interpretation?.includes("Registre consulté")),
       "le commentaire propre au registre est conservé après écriture");
     assert.ok(persistedResidenceProofs.some(proof => proof.interpretation?.includes("Lecture incertaine à contrôler")),
-      "le commentaire propre à la photographie est conservé après écriture");
+      "le commentaire propre au document bibliothèque non associé est conservé après écriture");
     const restoredResearch = await page.locator("#personPageResearch").innerText();
     assert.match(restoredResearch, /Lieu de résidence\s*:\s*Orino[\s\S]*Registre PDF historique/,
       "la valeur et la provenance du registre sont relues dans la fiche Personne après sauvegarde");
-    assert.match(restoredResearch, /Lieu de résidence\s*:\s*Varese[\s\S]*Photographie/,
-      "la valeur et la provenance de la photographie sont relues dans la fiche Personne après sauvegarde");
+    assert.match(restoredResearch, /Lieu de résidence\s*:\s*Varese[\s\S]*Document sans lien/,
+      "la valeur et la provenance du document initialement non associé sont relues dans la fiche Personne après sauvegarde");
+    const r65PersonProofId = await page.evaluate(() => window.__personPageTest.r65CreatedProofId());
+    assert.ok(r65PersonProofId, "R65 : preuve issue du document bibliothèque retrouvée par identité");
+    assert.equal(await page.locator(`#personPageResearch [data-view-proof="${r65PersonProofId}"]`).count(), 1,
+      "R65 : après Enregistrer, la première personne voit la nouvelle preuve dans Recherches");
+    assert.equal(await page.locator('#personPageDetailedJourney [data-journey-kind="residence"] .life-entry-attestation-count').innerText(),
+      "2 justificatifs", "R58 : le compteur du fait reflète les deux provenances enregistrées");
+    await page.evaluate(() => window.__personPageTest.seedR65IndependentRelation());
+    await page.evaluate(() => window.__personPageTest.renderDocumentDetails("person-page-unlinked"));
+    assert.deepEqual(await page.locator(".document-unified-people [data-unified-person]").evaluateAll(nodes => nodes.map(node => node.dataset.unifiedPerson).sort()),
+      ["person-page-a", "person-page-c"],
+      "R65 : la fiche du document initialement non associé montre les deux personnes, une fois chacune");
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
+    assert.equal(await page.locator(`#personPageResearch [data-view-proof="synthetic-r65-independent-lina"]`).count(), 1,
+      "R62/R65 : l’autre personne voit son lien indépendant dans sa fiche");
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-a"));
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const r65RemoveAction = page.locator(`#personGenealogyEvidenceSection [data-remove-person-proof="${r65PersonProofId}"]`);
+    assert.equal(await r65RemoveAction.count(), 1, "R58/R62 : le lien ajouté est gérable dans le brouillon Personne");
+    await r65RemoveAction.click();
+    assert.equal(await page.locator(`#personGenealogyEvidenceSection [data-edit-genealogy-proof="${r65PersonProofId}"]`).count(), 0,
+      "R58 : le retrait synchronise immédiatement le fait et Recherches");
+    assert.equal(await page.evaluate(id => window.__personPageTest.r65ProofStatus(id), r65PersonProofId), "active",
+      "R62 : l’Annuler préparé ne modifie pas le statut avant sauvegarde");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.locator(`#personPageResearch [data-view-proof="${r65PersonProofId}"]`).count(), 1,
+      "R58/R62 : Annuler restaure le lien de la première personne");
+    assert.equal(await page.locator(`#personPageResearch [data-view-proof="synthetic-r65-independent-lina"]`).count(), 0,
+      "R62 : le lien indépendant de l’autre personne n’est pas fusionné dans la fiche Ada");
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
+    assert.equal(await page.locator('#personPageResearch [data-view-proof="synthetic-r65-independent-lina"]').count(), 1,
+      "R62 : le lien indépendant de Lina demeure visible après Annuler");
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-a"));
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator(`#personGenealogyEvidenceSection [data-remove-person-proof="${r65PersonProofId}"]`).click();
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    const r65Snapshot = await page.evaluate(() => window.__personPageTest.r65SaveSnapshot());
+    assert.equal(r65Snapshot.documents.find(item => item.id === "person-page-unlinked")?.personIds.length, 0,
+      "R65 : aucune copie de l’association induite dans documents.personIds");
+    const r65Reloaded = await page.evaluate(() => window.__personPageTest.r65ReloadSnapshot("person-page-a"));
+    assert.equal(r65Reloaded.documentExists, true, "R65 : le document original survit à la réhydratation synthétique");
+    assert.ok(r65Reloaded.proofStatuses.some(item => item.id === r65PersonProofId && item.status === "historical"),
+      "R62 : Enregistrer puis recharger archive seulement la preuve retirée");
+    assert.ok(r65Reloaded.proofStatuses.some(item => item.id === "synthetic-r65-independent-lina" && item.status === "active"
+      && item.personIds.includes("person-page-c")),
+    "R62/R65 : le lien indépendant et l’autre personne sont conservés dans l’état réhydraté");
+    assert.equal(await page.locator(`#personPageResearch [data-view-proof="${r65PersonProofId}"]`).count(), 0,
+      "R58/R62 : la preuve retirée n’est plus dans Recherches de la première personne");
+    await page.evaluate(() => window.__personPageTest.renderDocumentDetails("person-page-unlinked"));
+    assert.deepEqual(await page.locator(".document-unified-people [data-unified-person]").evaluateAll(nodes => nodes.map(node => node.dataset.unifiedPerson)),
+      ["person-page-c"], "R65 : après réhydratation, la fiche Document conserve seulement la personne liée indépendamment");
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-a"));
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
 
@@ -1837,10 +2153,10 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(journey.residences[0].address || "", "", "la saisie détaillée non enregistrée n’est pas sauvegardée implicitement");
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-add], #personPageDetailedJourney [data-journey-edit], #personPageDetailedJourney [data-journey-delete], #personPageDetailedJourney [data-journey-attestation-add], #personPageDetailedJourney [data-journey-attestation-edit], #personPageDetailedJourney [data-journey-attestation-delete]').count(), 0, "actions et attestations en lecture seule masquées");
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-open-source]').count(), 0, "les attestations du nouveau formulaire ne portent plus de référence de source");
-    assert.equal(await page.locator('#personPageDetailedJourney [data-view-proof]').count(), 2,
-      "R53/R54 : les deux justificatifs historiques du fait répété restent consultables depuis le parcours détaillé");
-    assert.equal(await page.locator('#personPageResearch [data-view-proof]').count(), 3,
-      "preuve historique et deux nouvelles provenances consultables depuis la fiche Personne");
+    assert.equal(await page.locator('#personPageDetailedJourney [data-view-proof]').count(), 1,
+      "R58/R62 : le Parcours ne conserve que la preuve contextuelle encore active après retrait et réhydratation");
+    assert.equal(await page.locator('#personPageResearch [data-view-proof]').count(), 2,
+      "R58/R62 : la preuve historique préexistante et la provenance contextuelle encore active restent visibles");
     const titleColors = await page.evaluate(() => {
       const title = document.querySelector("#personPageDetailedJourney .life-entry-title");
       const reference = document.querySelector("#personPageFamily .person-detail-relative-link");
@@ -2212,7 +2528,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const attestationIndex = dialogMessages.length;
     await page.locator('#personPageDetailedJourney [data-journey-attestation-delete]').first().click();
     for (let i = 0; i < 60 && dialogMessages.length === attestationIndex; i++) await page.waitForTimeout(50);
-    assert.match(dialogMessages[attestationIndex] || "", /Supprimer ce justificatif/, "confirmation de suppression d'attestation");
+    assert.match(dialogMessages[attestationIndex] || "", /Supprimer cette attestation.*document original restera disponible/,
+      "la confirmation précise l’attestation retirée et préserve explicitement le document original");
     journey = await page.evaluate(() => window.__personPageTest.journeyState());
     assert.equal(journey.residences[0].attestations.length, 1, "attestation retirée seule");
     assert.equal(await page.locator('#personGenealogyEvidenceSection [data-edit-genealogy-proof="synthetic-r62-residence-proof"]').count(), 0,
@@ -2828,7 +3145,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       assert.equal(inlineResponsive.docsCardStyle.radius, inlineResponsive.evidenceCardStyle.radius, `${width}px : arrondis cohérents entre les cartes`);
       assert.notEqual(inlineResponsive.docsCardStyle.radius, "0px", `${width}px : cartes indépendantes avec coins arrondis`);
       assert.equal(inlineResponsive.addDocumentLabel, "Ajouter un document", `${width}px : libellé mobile raccourci sans bouton dupliqué`);
-      assert.equal(inlineResponsive.addProofLabel, "Ajouter une collecte", `${width}px : libellé mobile de la collecte`);
+       assert.equal(inlineResponsive.addProofLabel, width < 760 ? "Ajouter" : "Ajouter une collecte",
+         `${width}px : libellé responsive concis de la collecte`);
       assert.equal(inlineResponsive.addProofAccessibleName, "Ajouter une collecte documentaire", `${width}px : nom accessible explicite de la collecte`);
       assert.ok(inlineResponsive.listToProof >= 16, `${width}px : au moins 16px entre les preuves et le bouton Ajouter`);
       assert.ok(inlineResponsive.proofToCardBottom >= 16, `${width}px : au moins 16px sous le bouton Ajouter avant la fin de la carte`);
@@ -3588,6 +3906,18 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.match(deathContext.composerFactId, /death/, `le fait prérempli doit être celui du décès (${JSON.stringify(deathContext)})`);
     await page.locator('[data-journey-document-pick="person-page-document"]').click();
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('#journeyInfoPanel [data-journey-date-type="exact"]').click();
+    const deathGapsDesktop = await captureAttestedFieldGaps(page, "v73-r56-deces-1280.png");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const deathGapsMobile = await captureAttestedFieldGaps(page, "v73-r56-deces-390.png");
+    for (const [viewport, gaps] of [["desktop", deathGapsDesktop], ["mobile", deathGapsMobile]]) {
+      for (const [field, measure] of Object.entries(gaps)) {
+        if (field === "viewportWidth") continue;
+        assert.ok(measure && measure.gap === 6,
+          `R56 décès ${viewport} ${gaps.viewportWidth}px : écart libellé→bordure visible de ${field} exactement 6 px (${JSON.stringify(gaps)})`);
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 850 });
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").fill("1931");
     assert.equal(await page.locator("#journeyAssociationRelation").inputValue(), "supports", "R55 : décès contextuel proposé comme Confirme");
@@ -3608,6 +3938,54 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(lifeState.deathAttestations.length, 0, "la sauvegarde de la fiche conserve l’absence d’attestation legacy");
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+
+    // Profession : mesure rendue des libellés de profession et d’année attestées.
+    await page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"] [data-journey-attestation-add]').click();
+    await page.locator('[data-journey-document-pick="person-page-document"]').click();
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
+    const readProfessionGaps = () => page.evaluate(() => {
+      const gap = (fieldSelector, labelSelector = "") => {
+        const field = document.querySelector(fieldSelector);
+        const label = labelSelector ? document.querySelector(labelSelector)
+          : field?.closest("label")?.querySelector(".attestation-date-field-label");
+        return field && label ? {
+          label: label.textContent.trim(),
+          gap: Math.round((field.getBoundingClientRect().top - label.getBoundingClientRect().bottom) * 10) / 10
+        } : null;
+      };
+      return {
+        profession: gap("#journeySourceValue", 'label[for="journeySourceValue"]'),
+        year: gap("#journeyDateYear")
+      };
+    });
+    const professionGaps = await readProfessionGaps();
+    if (attestationCaptureDir) {
+      await mkdir(attestationCaptureDir, { recursive: true });
+      await page.locator("#journeyInfoPanel").screenshot({
+        path: join(attestationCaptureDir, "v73-r56-profession-1280.png"), animations: "disabled"
+      });
+      console.log(`R56 mesures profession: ${JSON.stringify(professionGaps)}`);
+    }
+    for (const [field, measure] of Object.entries(professionGaps)) {
+      assert.ok(measure && measure.gap === 6,
+        `R56 profession : écart libellé→champ de ${field} exactement 6 px (${JSON.stringify(professionGaps)})`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const professionGapsMobile = await readProfessionGaps();
+    if (attestationCaptureDir) {
+      await page.locator("#journeyInfoPanel").screenshot({
+        path: join(attestationCaptureDir, "v73-r56-profession-390.png"), animations: "disabled"
+      });
+      console.log(`R56 mesures profession mobile: ${JSON.stringify(professionGapsMobile)}`);
+    }
+    for (const [field, measure] of Object.entries(professionGapsMobile)) {
+      assert.ok(measure && measure.gap === 6,
+        `R56 profession mobile : écart libellé→champ de ${field} exactement 6 px (${JSON.stringify(professionGapsMobile)})`);
+    }
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await page.locator("#closePersonAttestationDialogBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
 
     // Union : attestation partagée portée par families et conservée par la sauvegarde des détails.
     const partnerCard = page.locator('#personPageEditHost [data-family-card="partner:person-page-family"]');
@@ -3903,12 +4281,260 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => document.getElementById("personPageTitle").textContent.includes("Lina"));
     assert.ok(await page.evaluate(() => window.scrollY < 8), "R59 : ouvrir une autre personne ne conserve pas le défilement de la fiche précédente");
     const legacyResearch = page.locator("#personPageResearch .person-detail-research-card--legacy");
-    assert.equal(await legacyResearch.count(), 6, "les quatre justificatifs historiques de naissance, la résidence et l’événement sont repris dans Recherches");
+    assert.equal(await legacyResearch.count(), 9,
+      "naissance, décès, résidence, profession, événement standard et événement personnalisé restent visibles séparément dans Recherches");
+    for (const [field, expected] of [
+      ["birthAttestations", 4], ["deathAttestations", 1], ["residences", 1], ["professions", 1], ["lifeEvents", 2]
+    ]) {
+      assert.equal(await page.locator(`#personPageResearch .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:${field}"]`).count(),
+        expected, `R53 : ${field} consulté sans fusion des attestations`);
+    }
     assert.equal(await page.locator('#personPageResearch .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]').count(), 4,
       "les justificatifs de naissance restent distincts, y compris avec le même document");
-    assert.equal(await page.locator("#personPageResearch .person-detail-research-card--legacy [data-view-document]").count(), 6,
+    const legacyEventCard = page.locator('#personPageResearch .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:lifeEvents"]').filter({ hasText: "Service militaire" });
+    assert.match(await legacyEventCard.innerText(), /Service militaire/,
+      "R66 : le justificatif historique reprend le type réel de l’événement");
+    assert.doesNotMatch(await legacyEventCard.innerText(), /Événement de vie/,
+      "R66 : le libellé générique est écarté lorsqu’un type d’événement est connu");
+    const legacyCustomEventCard = page.locator('#personPageResearch .person-detail-research-card--legacy[data-legacy-attestation*="lina-custom-event-attestation"]');
+    assert.equal(await legacyCustomEventCard.count(), 1, "l’événement personnalisé historique est visible");
+    assert.match(await legacyCustomEventCard.innerText(), /Exil vers Orino/,
+      "R66 : le libellé personnalisé explicite est repris du fait, pas du document");
+    const datedBirthLegacy = page.locator('#personPageResearch [data-legacy-attestation="person:person-page-c:birthAttestations::lina-birth-attestation-3"]');
+    assert.match(await datedBirthLegacy.innerText(), /1882/,
+      "R66 : une ancienne date attestée à l’année reste lisible en consultation");
+    const customEventConsultation = page.locator('#personPageDetailedJourney [data-journey-kind="event"]')
+      .filter({ hasText: "Exil vers Orino" });
+    assert.match(await customEventConsultation.innerText(), /1925/,
+      "R66 : le fait personnalisé conserve sa date attestée à la consultation");
+    assert.match(await customEventConsultation.innerText(), /Orino/,
+      "R66 : le fait personnalisé conserve son lieu attesté à la consultation");
+    await customEventConsultation.locator(":scope > summary").click();
+    assert.match(await customEventConsultation.locator(".life-entry-body").innerText(), /Lieu\s+Orino/i,
+      "R66 : le lieu est relu dans son champ de détail, indépendamment du libellé personnalisé");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personPageDetailedJourney [data-journey-edit^="event:lina-custom-event"]').click();
+    await page.waitForSelector("#personJourneyEntryDialog[open]");
+    assert.equal(await page.inputValue("#journeyDateYear"), "1925",
+      "R66 : la date historique de l’événement personnalisé est préremplie à la réouverture en édition");
+    assert.equal(await page.inputValue("#journeyPlace"), "Orino",
+      "R66 : le lieu historique de l’événement personnalisé est prérempli à la réouverture en édition");
+    assert.equal(await page.inputValue("#journeyLabel"), "Exil vers Orino",
+      "R66 : le libellé personnalisé est conservé dans son formulaire d’édition");
+    await page.locator("#personJourneyEntryDialog [data-journey-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.locator("#personPageResearch .person-detail-research-card--legacy [data-view-document]").count(), 9,
       "les références documentaires historiques restent accessibles sans dédupliquer les documents");
+    await page.evaluate(() => window.__personPageTest.seedR67MarriageRows());
+    await page.waitForFunction(() => document.querySelectorAll('#personPageResearch [data-legacy-attestation^="family:person-page-r67-family:"]').length === 4);
+    assert.equal(await page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-empty"]').count(), 0,
+      "R67 : aucun résidu Mariage / Justificatif sans date ni référence indépendante");
+    assert.equal(await page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"] [data-view-document="person-page-document"]').count(), 1,
+      "R67 : une attestation historique sans date reste gérable dès qu’elle conserve le document original");
+    for (const [id, label] of [
+      ["r67-comment", /Note legacy conservée/],
+      ["r67-date", /1900/],
+      ["r67-source", /Justificatif associé/]
+    ]) {
+      const card = page.locator(`#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::${id}"]`);
+      assert.equal(await card.count(), 1, `R67 : la variante ${id} reste une carte distincte`);
+      assert.match(await card.innerText(), label, `R67 : la variante ${id} conserve son indice lisible`);
+    }
+    assert.equal(await page.locator('#personPageResearch [data-legacy-attestation$="::r67-source"] [data-journey-open-source="legacy-source-only"]').count(), 1,
+      "R57 : la référence source seule résout vers une Source capturée et consultable");
+    await page.locator('#personPageResearch [data-legacy-attestation$="::r67-source"] [data-journey-open-source="legacy-source-only"]').click();
+    await page.waitForFunction(() => !document.getElementById("sourceDetailView").hidden);
+    assert.match(await page.locator("#sourcePageTitle").innerText(), /Source legacy synthétique/,
+      "R57 : l’action d’une référence source seule ouvre sa source exacte");
+    await page.locator("#sourcePageBackBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
+    assert.equal(await page.locator('#personPageResearch [data-legacy-attestation$="::r67-proof"]').count(), 0,
+      "R67 : une preuve identifiée n’est pas dupliquée en carte legacy quand elle est déjà rendue comme Preuve");
+    assert.equal(await page.locator('#personPageResearch [data-view-proof="legacy-proof-only"]').count(), 1,
+      "R57 : la preuve seule reste résolue et consultable dans sa carte Preuve gérable");
+    assert.equal(await page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r57-family:marriageAttestations::r57-proof"]').count(), 1,
+      "R57 : une attestation legacy distincte expose son lien de preuve gérable sans dupliquer la preuve");
+    /* R57 : retirer isolément la référence Source legacy, puis le lien actif
+       de la Preuve déjà dédupliquée dans sa carte dédiée; enregistrer et rouvrir. */
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    for (const [id, expected] of [
+      ["r67-source", { sourcePresent: true, proofPresent: true }],
+      ["r57-proof", { sourcePresent: true, proofPresent: true }]
+    ]) {
+      const actionId = id === "r67-source"
+        ? `marriage:person-page-r67-family:${id}`
+        : "marriage:person-page-r57-family:r57-proof";
+      const actionSelector = `#personGenealogyEvidenceSection [data-journey-attestation-delete="${actionId}"]`;
+      const remove = page.locator(actionSelector);
+      assert.equal(await remove.count(), 1, `R57 : le lien ${id} reste gérable isolément`);
+      await page.waitForTimeout(100);
+      await remove.click();
+      await page.waitForFunction(selector => !document.querySelector(selector), actionSelector);
+      await page.locator("#savePersonBtn").click();
+      try {
+        await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, null, { timeout: 5000 });
+      } catch {
+        const debug = await page.evaluate(() => window.__personPageTest.saveDebugState());
+        assert.fail(`R57 : Enregistrer ne termine pas le brouillon ${id}; état=${JSON.stringify({ debug, consoleErrors, errors })}`);
+      }
+      await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
+      const state = await page.evaluate(() => window.__personPageTest.r57SourceAndProofState());
+      assert.deepEqual({ sourcePresent: state.sourcePresent, proofPresent: state.proofPresent }, expected,
+        `R57 : suppression de la seule référence ${id} ne supprime pas l’objet référencé`);
+      if (id === "r57-proof") assert.equal(state.proofStatus, "historical",
+        "R57 : retirer la référence de preuve conserve l’objet dans son statut historique");
+      if (id === "r67-source") {
+        assert.equal(await page.locator(`#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::${id}"]`).count(), 0,
+          "R57 : la référence Source reste retirée après réouverture");
+      } else {
+        assert.equal(await page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r57-family:marriageAttestations::r57-proof"]').count(), 0,
+          "R57 : le retrait de la référence de preuve reste effectif après réouverture");
+        assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true,
+          "R57 : l’original reste disponible après retrait de la référence de preuve");
+      }
+      if (id === "r67-source") {
+        await page.locator("#personPageEditBtn").click();
+        await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      }
+    }
+    await page.evaluate(() => window.__personPageTest.restoreR67MarriageRows());
+    await page.evaluate(() => window.__personPageTest.seedR67OwnerVariants());
+    const r67OwnerCases = [
+      { kind: "birth", prefix: "r67-birth", keyPrefix: "person:person-page-c:birthAttestations::", action: id => `birth:person-page-c:${id}` },
+      { kind: "death", prefix: "r67-death", keyPrefix: "person:person-page-c:deathAttestations::", action: id => `death:person-page-c:${id}` },
+      { kind: "residence", prefix: "r67-residence", keyPrefix: "person:person-page-c:residences:r67-residence-entry:", action: id => `residence:r67-residence-entry:${id}` },
+      { kind: "profession", prefix: "r67-profession", keyPrefix: "person:person-page-c:professions:r67-profession-entry:", action: id => `profession:r67-profession-entry:${id}` },
+      { kind: "event", prefix: "r67-event", keyPrefix: "person:person-page-c:lifeEvents:r67-event-entry:", action: id => `event:r67-event-entry:${id}` },
+      { kind: "marriage", prefix: "r67-marriage", keyPrefix: "family:person-page-r67-owner-family:marriageAttestations::", action: id => `marriage:person-page-r67-owner-family:${id}` }
+    ];
+    for (const owner of r67OwnerCases) {
+      await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
+      await page.locator("#personPageEditBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      for (const variant of ["comment", "date", "document", "source"]) {
+        const id = `${owner.prefix}-${variant}`;
+        const key = `${owner.keyPrefix}${id}`;
+        const action = owner.action(id);
+        const remove = page.locator(`#personGenealogyEvidenceSection [data-journey-attestation-delete="${action}"]`);
+        assert.equal(await remove.count(), 1, `R67 : ${owner.kind}/${variant}, action Supprimer disponible`);
+        await remove.click();
+        await page.waitForFunction(selector => !document.querySelector(selector),
+          `#personGenealogyEvidenceSection [data-legacy-attestation="${key}"]`);
+        assert.equal(await page.locator(`#personGenealogyEvidenceSection [data-legacy-attestation="${owner.keyPrefix}${owner.prefix}-valid"]`).count(), 1,
+          `R67 : ${owner.kind}/${variant}, l’attestation indépendante reste visible dans le brouillon`);
+      }
+      await page.locator("#savePersonBtn").click();
+      await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+      await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
+      for (const variant of ["comment", "date", "document", "source"]) {
+        const id = `${owner.prefix}-${variant}`;
+        const key = `${owner.keyPrefix}${id}`;
+        assert.equal(await page.locator(`#personPageResearch [data-legacy-attestation="${key}"]`).count(), 0,
+          `R67 : ${owner.kind}/${variant}, carte injustifiée absente après Enregistrer et réouverture`);
+      }
+      const validKey = `${owner.keyPrefix}${owner.prefix}-valid`;
+      assert.equal(await page.locator(`#personPageResearch [data-legacy-attestation="${validKey}"]`).count(), 1,
+        `R67 : ${owner.kind}, attestation indépendante encore valide conservée`);
+      assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-pdf")), true,
+        `R67 : ${owner.kind}, document indépendant original conservé`);
+      await page.locator("#personPageEditBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      assert.equal(await page.locator(`#personGenealogyEvidenceSection [data-journey-attestation-delete="${owner.action(`${owner.prefix}-valid`)}"]`).count(), 1,
+        `R67 : ${owner.kind}, attestation indépendante conservée reste gérable en édition`);
+      await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+      await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    }
+    await page.evaluate(() => window.__personPageTest.restoreR67OwnerVariants());
+    const writesBeforeLegacyRemoval = await page.evaluate(() => window.__personPageTest.integritySnapshot().officialWrites);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const legacyBirthCards = page.locator('#personGenealogyEvidenceSection .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]');
+    assert.equal(await legacyBirthCards.count(), 4, "R64 : les quatre attestations legacy restent distinctes en édition");
+    assert.equal(await legacyBirthCards.locator("[data-journey-attestation-edit]").count(), 4,
+      "R64 : chaque justificatif legacy gérable offre Modifier");
+    assert.equal(await legacyBirthCards.locator("[data-journey-attestation-delete]").count(), 4,
+      "R64 : chaque justificatif legacy gérable offre Supprimer");
+    const legacyTrashStyle = await legacyBirthCards.first().locator("[data-journey-attestation-delete]").evaluate(button => ({
+      width: button.getBoundingClientRect().width,
+      height: button.getBoundingClientRect().height,
+      borderColor: getComputedStyle(button).borderTopColor,
+      background: getComputedStyle(button).backgroundColor
+    }));
+    assert.ok(legacyTrashStyle.width >= 44 && legacyTrashStyle.height >= 44,
+      `R64 : cible corbeille ≥ 44×44 px (${JSON.stringify(legacyTrashStyle)})`);
+    const deleteLegacyIndex = dialogMessages.length;
+    await legacyBirthCards.first().locator("[data-journey-attestation-delete]").click();
+    for (let attempt = 0; attempt < 60 && dialogMessages.length === deleteLegacyIndex; attempt++) await page.waitForTimeout(50);
+    assert.match(dialogMessages[deleteLegacyIndex] || "", /Supprimer cette attestation.*document original restera disponible/,
+      "R64 : confirmation nomme l’attestation retirée et préserve le document original");
+    await page.waitForFunction(() => document.querySelectorAll('#personGenealogyEvidenceSection .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]').length === 3);
+    assert.equal(await page.evaluate(() => window.__personPageTest.integritySnapshot().officialWrites), writesBeforeLegacyRemoval,
+      "R64 : le retrait depuis Recherches reste dans le brouillon Personne");
+    assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true,
+      "R64 : le document original reste dans la bibliothèque");
+    await legacyBirthCards.first().locator("[data-journey-attestation-edit]").click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif de naissance",
+      "R64 : Modifier ouvre directement l’édition contextualisée du justificatif");
+    await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.locator('#personPageResearch .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]').count(), 4,
+      "R64 : Annuler restaure les quatre attestations legacy dans Recherches");
+    assert.equal(await page.evaluate(() => window.__personPageTest.integritySnapshot().officialWrites), writesBeforeLegacyRemoval,
+      "R64 : l’annulation du brouillon ne déclenche aucune écriture officielle");
     await page.evaluate(() => window.__personPageTest.restoreHistoricalResearchRows());
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const savedLegacyCard = page.locator('#personGenealogyEvidenceSection .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]').first();
+    await savedLegacyCard.locator("[data-journey-attestation-delete]").click();
+    await page.waitForFunction(() => document.querySelectorAll('#personGenealogyEvidenceSection .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]').length === 1);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
+    assert.equal(await page.locator('#personPageResearch .person-detail-research-card--legacy[data-legacy-attestation^="person:person-page-c:birthAttestations"]').count(), 1,
+      "R64 : une suppression legacy directe est enregistrée puis relue dans la fiche synthétique");
+    assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true,
+      "R64 : l’enregistrement du retrait legacy conserve le document original");
+    await page.evaluate(() => window.__personPageTest.restoreHistoricalResearchRows());
+
+    /* R64 : chaque propriétaire legacy restant suit son propre cycle de
+       suppression, sauvegarde puis réouverture; le document demeure intact. */
+    await page.evaluate(() => window.__personPageTest.seedR64Remaining());
+    const r64Cases = [
+      ["person-page-c", "death:person-page-c:r64-death-attestation"],
+      ["person-page-c", "residence:r64-residence-entry:r64-residence-attestation"],
+      ["person-page-c", "profession:r64-profession-entry:r64-profession-attestation"],
+      ["person-page-c", "event:r64-event-entry:r64-event-attestation"],
+      ["person-page-a", "marriage:person-page-family:r64-marriage-attestation"]
+    ];
+    for (const [personId, actionId] of r64Cases) {
+      await page.evaluate(id => window.__personPageTest.openPersonPage(id), personId);
+      await page.locator("#personPageEditBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      const card = page.locator(`#personGenealogyEvidenceSection [data-journey-attestation-delete="${actionId}"]`);
+      assert.equal(await card.count(), 1, `R64 : le propriétaire ${actionId} expose son action de retrait`);
+      await card.click();
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator(`#personGenealogyEvidenceSection [data-journey-attestation-delete="${actionId}"]`).count(), 0,
+        `R64 : ${actionId} disparaît immédiatement du brouillon; confirmations=${JSON.stringify(dialogMessages.slice(-2))}`);
+      assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true,
+        `R64 : supprimer ${actionId} ne supprime pas le document original`);
+      await page.locator("#savePersonBtn").click();
+      await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+      await page.evaluate(id => window.__personPageTest.openPersonPage(id), personId);
+      assert.equal(await page.locator(`#personPageResearch [data-journey-attestation-delete="${actionId}"]`).count(), 0,
+        `R64 : ${actionId} reste supprimé après réouverture`);
+      assert.equal(await page.evaluate(() => window.__personPageTest.documentExists("person-page-document")), true,
+        `R64 : le document original reste consultable après réouverture de ${actionId}`);
+    }
+    await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
+
     await page.evaluate(() => document.querySelector('[data-person-page-section="family"]').click());
     const parentsGroup = page.locator("#personPageFamily .relation-group", { hasText: "Parents" });
     assert.equal(await parentsGroup.locator(".relation-person-row").count(), 2, "deux cartes Parents");
@@ -5023,7 +5649,8 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       const attestationDeleteIndex = webkitDialogs.length;
       await page.locator(`#personPageDetailedJourney [data-journey-attestation-delete^="event:${detailedEntryId}"]`).first().click();
       for (let attempt = 0; attempt < 60 && webkitDialogs.length === attestationDeleteIndex; attempt++) await page.waitForTimeout(50);
-      assert.match(webkitDialogs[attestationDeleteIndex] || "", /Supprimer ce justificatif/, `confirmation de retrait de l'attestation restante (${remaining})`);
+      assert.match(webkitDialogs[attestationDeleteIndex] || "", /Supprimer cette attestation.*document original restera disponible/,
+        `confirmation explicite du retrait de l'attestation restante (${remaining})`);
       await page.waitForFunction(expected => window.__personPageWebkitHarness.journeyLists().lifeEvents[0]?.attestations.length === expected, remaining - 1);
     }
     journeyLists = await page.evaluate(() => window.__personPageWebkitHarness.journeyLists());

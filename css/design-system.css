@@ -7633,6 +7633,8 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-card { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: var(--border-subtle); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); text-align: left; }
 .person-detail-research-card[role="button"] { cursor: pointer; }
 .person-detail-research-card strong { overflow-wrap: anywhere; }
+.person-detail-research-legacy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.person-detail-research-legacy-actions > .btn { min-height: var(--control-touch); }
 .person-detail-research-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); color: var(--color-text-muted); font-size: var(--text-sm); }
 .person-detail-research-card--proof {
   position: relative;
@@ -7653,22 +7655,27 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-document .ui-icon { width: 0.875rem; height: 0.875rem; flex: 0 0 auto; }
 .person-detail-research-document > span { min-width: 0; overflow-wrap: anywhere; }
 .person-detail-research-action { grid-area: 1 / 3 / 3 / 4; display: inline-flex; align-items: center; justify-content: center; align-self: stretch; min-width: var(--control-touch); min-height: var(--control-touch); }
+.person-detail-research-actions { gap: var(--space-1); }
 .person-detail-research-chevron { color: var(--color-brand); font: var(--weight-medium) 1.75rem/1 var(--font-ui); }
 .person-detail-research-edit { width: var(--control-touch); height: var(--control-touch); padding: 0; border: 0; background: transparent; color: var(--color-brand); }
 .person-detail-research-edit:hover { border: 0; background: var(--color-surface-muted); }
 .person-detail-research-edit .ui-icon { width: 1.125rem; height: 1.125rem; }
+.person-detail-research-delete { display: inline-flex; align-items: center; justify-content: center; width: var(--control-touch); min-width: var(--control-touch); height: var(--control-touch); min-height: var(--control-touch); padding: 0; border: 1px solid var(--color-danger); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-danger); }
+.person-detail-research-delete:hover { border-color: var(--color-danger-hover); background: var(--color-danger-soft); color: var(--color-danger-hover); }
+.person-detail-research-delete .ui-icon { width: 1.125rem; height: 1.125rem; }
 .person-detail-research-qualification { grid-area: 1 / 2 / 3 / 3; display: flex; align-items: center; justify-content: center; min-width: 0; }
 .person-detail-research-card--proof .person-detail-research-action { grid-column: 3; }
 .person-detail-research-card--proof[role="button"]:hover { border-color: var(--color-border-strong); background: var(--color-surface-soft); }
 .person-detail-research-card--proof[role="button"]:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 @media (max-width: 760px) {
-  .person-detail-research-card--proof { grid-template-columns: minmax(0, 1fr) var(--control-touch); grid-template-rows: auto auto auto; gap: var(--space-2); min-height: 0; padding: var(--space-3); }
+  .person-detail-research-card--proof { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto; gap: var(--space-2); min-height: 0; padding: var(--space-3); }
   .person-detail-research-information { grid-area: 1 / 1 / 2 / 2; align-self: center; }
   /* La ligne documentaire reste en colonne 1 : l'action occupe la colonne 2
      sur toute la hauteur, sinon le texte passe sous le chevron/crayon. */
   .person-detail-research-document { grid-area: 2 / 1 / 3 / 2; }
   .person-detail-research-card--proof .person-detail-research-qualification { grid-area: 3 / 1 / 4 / 2; justify-self: start; }
   .person-detail-research-card--proof .person-detail-research-action { grid-area: 1 / 2 / 4 / 3; align-self: center; min-width: var(--control-touch); min-height: var(--control-touch); }
+  .person-detail-research-actions { gap: 0; }
   .person-detail-research-card--proof .person-detail-research-edit { width: var(--control-touch); }
 }
 .proof-documentary-value { color: var(--color-brand); font-size: var(--text-lg); font-weight: var(--weight-semibold); }
@@ -9405,6 +9412,18 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #personAttestationDialog .attestation-panel[data-journey-attestation-panel] .attestation-field-grid {
   gap: var(--space-3) var(--space-4);
 }
+#personAttestationDialog .attestation-panel[data-journey-attestation-panel] .attestation-fact-link-field {
+  margin-top: var(--space-4);
+}
+#personAttestationDialog .attestation-panel[data-journey-attestation-panel] .attestation-fact-link-field[hidden] {
+  display: none;
+}
+#personAttestationDialog .attestation-panel[data-journey-attestation-panel] .attestation-fact-link-field .attestation-field-body {
+  gap: 6px;
+}
+#personAttestationDialog #journeyAssociationFact {
+  background-color: var(--color-surface-muted);
+}
 #personAttestationDialog .collected-suggestions,
 #personAttestationDialog .collected-precisions {
   margin: 0;
@@ -10122,6 +10141,9 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   min-width: 0;
   margin-top: var(--space-4);
 }
+#personAttestationDialog #journeyExistingProofGroups:empty {
+  display: none;
+}
 #personAttestationDialog .journey-existing-proof-group {
   display: grid;
   gap: var(--space-2);
@@ -10391,8 +10413,15 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #personAttestationDialog #journeyInfoPanel .attestation-source-value-fields {
   gap: var(--space-4);
 }
+#personAttestationDialog #journeyInfoPanel .attestation-fact-link-slot { display: contents; }
 #personAttestationDialog #journeyInfoPanel .attestation-field-label {
   margin: 0;
+}
+#personAttestationDialog #journeyInfoPanel .date-value-panel .person-native-date-control {
+  margin-top: 0;
+}
+#personAttestationDialog #journeyInfoPanel .date-value-panel .field {
+  margin-top: 0;
 }
 
 /* V72 — le trait de la frise reste au-dessus du fond de sélection; son

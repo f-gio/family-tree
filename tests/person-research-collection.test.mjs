@@ -40,7 +40,13 @@ window.__mission001 = {
     }
     this.proofWrites.push(structuredClone(payload));
     const current = genealogyRecords.genealogyProofs.find(item => item.id === payload.id);
-    if (current && payload.data) current.data = { ...current.data, ...payload.data };
+    if (current && payload.data) {
+      current.data = { ...current.data, ...payload.data };
+      localStorage.setItem("mission001-saved-proof", JSON.stringify({
+        head: structuredClone(current),
+        revisions: structuredClone(genealogyRecords.genealogyProofRevisions)
+      }));
+    }
   },
   seed() {
     people = [{ id: "mission-person", firstName: "Ada", lastName: "Rossi", gender: "F",
@@ -65,6 +71,8 @@ window.__mission001 = {
         personIds: ["mission-person"]
       }))
     ];
+    const r63PersonIds = localStorage.getItem("mission001-r63-document-person-ids");
+    if (r63PersonIds) documents[0].personIds = JSON.parse(r63PersonIds);
     loadedPeople = loadedFamilies = loadedDocuments = loadedTasks = true;
     genealogyRecords = {
       sourceDocuments: [{ id: "mission-source-a", data: {
@@ -174,6 +182,28 @@ window.__mission001 = {
   },
   documentCount() { return documents.length; }
   ,hasDocument(id) { return documents.some(item => item.id === id); }
+  ,prepareR63DocumentProjection() {
+    documents[0].personIds = [];
+    localStorage.setItem("mission001-r63-document-person-ids", JSON.stringify([]));
+    renderUnifiedDocumentDetails(documents[0]);
+    return this.r63DocumentProjection();
+  }
+  ,r63DocumentProjection() {
+    const section = [...document.querySelectorAll("#viewerDocumentDetailsContent .document-unified-section")]
+      .find(value => value.querySelector("h4")?.textContent === "Personnes concernées");
+    const proof = genealogyRecords.genealogyProofs.find(item => item.id === "mission-proof-a");
+    return {
+      people: [...(section?.querySelectorAll("[data-unified-person]") || [])].map(button => button.textContent.trim()),
+      personIds: [...(documents.find(item => item.id === "mission-doc-a")?.personIds || [])],
+      status: proof?.data?.technicalStatus,
+      documentExists: documents.some(item => item.id === "mission-doc-a")
+    };
+  }
+  ,renderR63DocumentDetails() {
+    const item = documents.find(value => value.id === "mission-doc-a");
+    renderUnifiedDocumentDetails(item);
+    return this.r63DocumentProjection();
+  }
   ,persistDraftDocument(id, payload) {
     this.documentWrites.push({
       id, title: payload.title, personIds: [...payload.personIds],
@@ -281,8 +311,12 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   const errors = [];
+  const browserDialogs = [];
   page.on("pageerror", error => errors.push(error.message));
-  page.on("dialog", dialog => dialog.accept());
+  page.on("dialog", async dialog => {
+    browserDialogs.push(dialog.message());
+    await dialog.accept();
+  });
   await mkdir(captureDir, { recursive: true });
   await context.route("**/*", async route => {
     const url = route.request().url();
@@ -614,6 +648,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.equal(await firstSuggestion.getAttribute("aria-selected"), "false",
       "D02/D03 : la suggestion est visible mais non sélectionnée");
     await firstSuggestion.click();
+    await page.locator("#journeyAssociationType").selectOption("birth");
     await page.locator("#journeyAssociationFact").selectOption("fact~person~mission-person~birth.date");
     assert.equal(await page.locator("#journeyAssociationRelation").isDisabled(), false,
       "R55 : la qualification reste active depuis Recherches");
@@ -982,6 +1017,51 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "B28 : le document est restitué après rechargement du parcours synthétique");
     assert.match(await page.locator("#personPageResearch").innerText(), /Valeur révisée sans doublon/,
       "B28 : la dernière version de l’information est restituée après rechargement");
+
+    /* R63 : retirer depuis Recherches le dernier fondement actif du lien
+       personne-document. L’ID manuel est absent; la preuve passe à l’historique
+       au Save, puis la projection est relue après un vrai reload du harnais. */
+    const r63Before = await page.evaluate(() => window.__mission001.prepareR63DocumentProjection());
+    assert.deepEqual(r63Before.people, ["Rossi Ada"],
+      "R63 : avant retrait, la preuve active est l’unique fondement et induit Ada sur le document");
+    assert.deepEqual(r63Before.personIds, [], "R63 : aucun personId manuel n’est présent");
+    const r63WritesBefore = await page.evaluate(() => window.__mission001.proofWrites.length);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personPageEditHost [data-edit-genealogy-proof="mission-proof-a"]').click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#personAttestationDialog [data-collection-next]").innerText(), "Mettre à jour",
+      "R63 : Recherches ouvre l’édition de l’information avec l’action Mettre à jour");
+    const r63Removal = page.locator("#journeyExistingProofGroups [data-journey-association-remove]");
+    assert.equal(await r63Removal.count(), 1, "R63 : l’information liée est retirable depuis la modale ouverte par Recherches");
+    await r63Removal.click();
+    assert.match(browserDialogs.at(-1) || "", /Retirer l’information/,
+      "R63 : la confirmation nomme le retrait de l’information");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.waitForFunction(() =>
+      document.querySelector('#personAttestationDialog [data-collection-step="summary"]')?.getAttribute("aria-current") === "step");
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.evaluate(() => window.__mission001.proofWrites.length), r63WritesBefore,
+      "R63 : le retrait reste dans le brouillon jusqu’à Enregistrer la fiche");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(previousCount => window.__mission001.proofWrites.some(operation =>
+      operation.id === "mission-proof-a" && operation.data.technicalStatus === "historical")
+      && window.__mission001.proofWrites.length > previousCount, r63WritesBefore);
+    assert.deepEqual((await page.evaluate(() => window.__mission001.r63DocumentProjection())).personIds, [],
+      "R63 : aucune suppression/réécriture d’un ID manuel ambigu");
+    assert.equal(await page.evaluate(() => window.__mission001.hasDocument("mission-doc-a")), true,
+      "R63 : le document original est conservé");
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    await page.reload({ waitUntil: "load" });
+    await page.waitForFunction(() => window.__authReadyForMission001);
+    await page.evaluate(() => window.__mission001.seed());
+    const r63After = await page.evaluate(() => window.__mission001.renderR63DocumentDetails());
+    assert.deepEqual(r63After.people, [], "R63 : après rechargement, le lien exclusivement induit a disparu");
+    assert.deepEqual(r63After.personIds, [], "R63 : la réhydratation conserve l’absence d’ID manuel");
+    assert.equal(r63After.status, "historical", "R63 : la preuve retirée reste conservée historiquement");
+    assert.equal(r63After.documentExists, true, "R63 : le document original reste intact après rechargement");
+    await page.evaluate(() => localStorage.removeItem("mission001-r63-document-person-ids"));
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.evaluate(() => window.__mission001.showResearchHome());
     await page.locator("#genealogyMoreActions > summary").click();
