@@ -3293,6 +3293,12 @@ label .field { margin-top: var(--space-2); }
   gap: var(--space-2);
   align-items: center;
 }
+.life-proof-access { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--control-touch); max-width: 100%; white-space: normal; text-align: left; }
+.life-proof-access > .ui-icon:first-child { flex: 0 0 1rem; }
+.life-proof-access-copy { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.life-proof-access-source { font-weight: var(--weight-semibold); }
+.life-proof-access-nature { color: var(--color-text-muted); font-size: var(--text-sm); }
+.life-proof-access-chevron { flex: 0 0 1rem; }
 
 /* Formulaires du Parcours détaillé (Résidences, Professions, Événements) :
    même traitement que les sections Naissance/Décès — panneau beige ivoire à
@@ -8861,6 +8867,25 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .collected-reconciliation-detail .field { min-height: var(--control-touch); }
 .collected-info-list { display: grid; gap: var(--space-2); }
 .collected-info-row { border: var(--border-default); border-radius: var(--radius-md); padding: var(--space-2) var(--space-3); background: var(--color-surface); font-size: var(--text-sm); }
+.collected-info-row--disclosure,
+.collected-item--disclosure { padding: 0; overflow: hidden; }
+.collected-item--disclosure { display: block; }
+.collected-info-summary,
+.collected-item-summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; min-height: var(--control-touch); padding: var(--space-2) var(--space-3); cursor: pointer; list-style: none; }
+.collected-info-summary::-webkit-details-marker,
+.collected-item-summary::-webkit-details-marker { display: none; }
+.collected-info-summary > span,
+.collected-item-summary > span { display: grid; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
+.collected-info-summary .collected-info-head,
+.collected-item-summary .collected-item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); min-width: 0; }
+.collected-item-chevron { flex: 0 0 1.25rem; color: var(--color-brand); transition: transform 0.15s ease; }
+.collected-info-row--disclosure[open] > .collected-info-summary .collected-item-chevron,
+.collected-item--disclosure[open] > .collected-item-summary .collected-item-chevron { transform: rotate(180deg); }
+.collected-info-details,
+.collected-item--disclosure > .collected-item-content { padding: 0 var(--space-3) var(--space-3); }
+.collected-item--disclosure > .collected-item-mobile-footer { display: flex; justify-content: flex-end; padding: 0 var(--space-3) var(--space-3); }
+.person-detail-documentary-drafts .collected-item-actions .btn { border: 0; background: transparent; color: var(--color-success, var(--color-brand)); }
+.person-detail-documentary-drafts .collected-item-actions .btn:hover { border: 0; background: var(--color-success-soft, var(--color-surface-muted)); }
 .collected-info-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); }
 .collected-item-meta .ui-icon { width: 1rem; height: 1rem; }
 .document-unified-exploitation { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: var(--space-2) 0; }
@@ -8869,6 +8894,10 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .document-unified-subblock h5 { margin: 0 0 var(--space-2); }
 .person-detail-documentary-block { margin-top: var(--space-4); }
 .person-detail-documentary-block h4 { margin: 0 0 var(--space-1); }
+#personPageEditHost .person-detail-research-edit { color: var(--color-success, var(--color-brand)); }
+#personPageEditHost .person-detail-research-delete { border: 0; background: transparent; color: var(--color-danger); }
+#personPageEditHost .person-detail-research-delete:hover { border: 0; background: var(--color-danger-soft); color: var(--color-danger-hover); }
+#personPageEditHost .person-detail-research-delete:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .collected-exploitation-control { display: flex; align-items: center; gap: var(--space-2); }
 .collected-exploitation-control .field { min-height: var(--control-touch); width: auto; }
 .document-unified-section-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }

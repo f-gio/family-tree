@@ -610,6 +610,58 @@ window.__personPageTest = {
       families: families.map(family => ({ id: family.id, marriageAttestations: family.marriageAttestations || [] }))
     };
   },
+  renderSyntheticJourneyEntry(kind, entry, withProof = false) {
+    const owner = people.find(value => value.id === "person-page-a");
+    const collection = ({ residence: "residences", profession: "professions", event: "lifeEvents" })[kind];
+    if (!owner || !collection) return "";
+    const item = { ...owner, [collection]: [...(owner[collection] || []), entry] };
+    const proofId = "mission-r89-" + kind;
+    const originalProofs = genealogyRecords.genealogyProofs;
+    if (withProof) {
+      const target = enumerateJustificationTargets({ people: [item], families }).targets.find(value =>
+        value.owner?.id === item.id && value.path?.fields?.[0] === collection
+          && value.path.fields[1] === entry.id);
+      if (!target) throw new Error("Cible de fait synthétique introuvable : " + kind);
+      genealogyRecords.genealogyProofs = [...originalProofs, {
+        id: proofId,
+        data: {
+          factId: proofFactIdForTarget(target),
+          factType: proofFactTypeForTarget(target),
+          personIds: [item.id],
+          documentId: "person-page-document",
+          relation: "supports",
+          technicalStatus: "active"
+        }
+      }];
+    }
+    try {
+      return journeyEntryMarkup(kind, entry, item, { editable: false });
+    } finally {
+      genealogyRecords.genealogyProofs = originalProofs;
+    }
+  },
+  renderSyntheticProofAccesses() {
+    const originalProofs = genealogyRecords.genealogyProofs;
+    const ids = ["mission-r88-proof-a", "mission-r88-proof-b"];
+    genealogyRecords.genealogyProofs = [...originalProofs, ...ids.map((id, index) => ({
+      id,
+      data: {
+        factId: "fact~person~person-page-a~profession",
+        factType: "person.profession.label",
+        personIds: ["person-page-a"],
+        documentId: "person-page-document",
+        relation: "supports",
+        pageId: index ? "13" : "12",
+        sourceValue: { value: "Notaire" },
+        technicalStatus: "active"
+      }
+    }))];
+    try {
+      return journeySourceLinks(people.find(value => value.id === "person-page-a"), ids, "proof");
+    } finally {
+      genealogyRecords.genealogyProofs = originalProofs;
+    }
+  },
   pendingAssociations() {
     return [...journeyDraftAssociations.values()].flatMap(value => value.associations || []);
   },
@@ -987,6 +1039,35 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.goto(server.baseURL, { waitUntil: "load" });
     await page.waitForFunction(() => typeof window.__personPageTest === "object");
     await seedAfterAuthSettles(page);
+    const r89ProfessionMarkup = await page.evaluate(() => window.__personPageTest.renderSyntheticJourneyEntry(
+      "profession", { id: "mission-r89-profession", label: "Notaire" }, true
+    ));
+    assert.match(r89ProfessionMarkup, /<details\b/,
+      "R89 : une profession sans détail officiel se déplie si un justificatif est accessible");
+    assert.match(r89ProfessionMarkup, /data-view-proof="mission-r89-profession"/,
+      "R89 : le dépliage donne accès au justificatif exact");
+    const r89EventMarkup = await page.evaluate(() => window.__personPageTest.renderSyntheticJourneyEntry(
+      "event", { id: "mission-r89-event", kind: "baptism" }, true
+    ));
+    assert.match(r89EventMarkup, /<details\b/,
+      "R89 : un événement sans lieu se déplie si un justificatif est accessible");
+    const r90ProfessionMarkup = await page.evaluate(() => window.__personPageTest.renderSyntheticJourneyEntry(
+      "profession", {
+        id: "mission-r90-profession", label: "Cartographe", place: "Orino",
+        region: "Province de Varese, Lombardie", country: "Italie", countryCode: "IT"
+      }
+    ));
+    assert.match(r90ProfessionMarkup, /Orino, Lombardie \(ITA\)/,
+      "R90 : la profession reprend le format géographique compact");
+    assert.doesNotMatch(r90ProfessionMarkup, /Région et pays/,
+      "R90 : la rubrique géographique séparée ne réapparaît pas");
+    const r88ProofAccess = await page.evaluate(() => window.__personPageTest.renderSyntheticProofAccesses());
+    assert.equal((r88ProofAccess.match(/data-view-proof=/g) || []).length, 2,
+      "R88 : deux justificatifs proches restent deux accès distincts");
+    assert.match(r88ProofAccess, /Acte/);
+    assert.match(r88ProofAccess, /Profession \/ activité : Notaire/);
+    assert.match(r88ProofAccess, /Page 12/);
+    assert.match(r88ProofAccess, /Page 13/);
     await page.waitForFunction(() => {
       const entry = document.querySelector('#directoryList [data-directory-person="person-page-a"]');
       return Boolean(entry) && entry.getBoundingClientRect().height > 0;

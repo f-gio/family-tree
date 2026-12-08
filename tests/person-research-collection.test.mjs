@@ -180,6 +180,18 @@ window.__mission001 = {
       ,stageStates: structuredClone(this.stageStates)
     };
   },
+  seedUnrelatedCollectionDraft() {
+    let state = createDocumentCollection({ documentId: "mission-doc-a", now: "2026-12-08T12:00:00.000Z" });
+    state = addFreeItem(state, {
+      label: "Brouillon d’une autre collecte", entry: { literalValue: "Brouillon d’une autre collecte" },
+      selected: true, now: "2026-12-08T12:00:00.000Z"
+    });
+    writeCollectionDraft(window.localStorage, state.documentId, state.collectionId,
+      buildCollectionDraftRecord(state, "2026-12-08T12:00:00.000Z"), auth.currentUser?.uid || null);
+  },
+  collectedValues() {
+    return collectedAllItems().map(item => item.literalValue || item.entry?.literalValue || "");
+  },
   documentCount() { return documents.length; }
   ,hasDocument(id) { return documents.some(item => item.id === id); }
   ,prepareR63DocumentProjection() {
@@ -254,16 +266,76 @@ window.__mission001 = {
     this.assertionWrites.push(structuredClone(operation));
     const head = genealogyRecords.genealogyAssertions.find(item => item.id === operation.id);
     const previous = genealogyRecords.genealogyAssertionRevisions.find(item => item.id === head.revisionId);
-    const revision = { id: operation.revisionId, data: structuredClone(operation.data) };
+    const revision = {
+      id: operation.revisionId, objectId: operation.id,
+      data: structuredClone(operation.data || previous?.data || {})
+    };
     genealogyRecords.genealogyAssertionRevisions.push(revision);
     head.revisionId = operation.revisionId;
     head.version += 1;
+    if (operation.action !== "revise") {
+      head.state = "retracted";
+      if (head.data) head.data = { ...head.data, state: "retracted" };
+    }
     localStorage.setItem("mission001-saved-assertion", JSON.stringify({
       head, revisions: genealogyRecords.genealogyAssertionRevisions
     }));
     return { head, revision, previous };
   }
   ,showResearchHome() { setView("genealogy"); }
+  ,openGeneralCollection() { openDocumentCollectionDialog(null, { research: true }); }
+  ,seedOrphanAssertion() {
+    const id = "mission-r85-unassigned-assertion";
+    const saved = JSON.parse(localStorage.getItem("mission001-saved-assertion") || "null");
+    if (saved?.head?.id === id) {
+      genealogyRecords.genealogyAssertions.push(structuredClone(saved.head));
+      genealogyRecords.genealogyAssertionRevisions.push(...saved.revisions
+        .filter(value => value.objectId === id).map(value => structuredClone(value)));
+      Object.assign(researchInformationFilters, { person: "", document: "", kind: "", attachment: "" });
+      activeResearchTab = "withdrawn-informations";
+      renderGenealogyWorkspace();
+      return { id, restored: true };
+    }
+    const revisionId = id + "-revision-1";
+    genealogyRecords.genealogyAssertions.push({
+      id, documentId: "mission-doc-a", revisionId, version: 1, state: "active",
+      subjectPersonIds: []
+    });
+    genealogyRecords.genealogyAssertionRevisions.push({
+      id: revisionId, objectId: id, data: {
+        schemaVersion: 1, documentId: "mission-doc-a", kind: "free-text",
+        infoLabel: "Relevé sans personne", literalValue: "Mention anonyme synthétique",
+        normalizedValue: "", subjectPersonIds: [], subjects: [],
+        references: [{ documentId: "mission-doc-a", pageId: "27", citation: "Mention sans attribution" }]
+      }
+    });
+    Object.assign(researchInformationFilters, { person: "", document: "", kind: "", attachment: "" });
+    activeResearchTab = "informations";
+    renderGenealogyWorkspace();
+    return {
+      general: $("genealogyResults").innerText,
+      person: personDocumentaryBlockMarkup(people.find(value => value.id === "mission-person")),
+      proofLinked: genealogyRecords.genealogyProofs.some(proof => genealogyRecordData(proof).assertionId === id),
+      id
+    };
+  },
+  orphanState(id) {
+    const head = genealogyRecords.genealogyAssertions.find(value => value.id === id);
+    const revision = genealogyRecords.genealogyAssertionRevisions.find(value => value.id === head?.revisionId)
+      || genealogyRecords.genealogyAssertionRevisions.filter(value => value.objectId === id).at(-1);
+    return {
+      head: structuredClone(head), revision: structuredClone(revision),
+      documentExists: documents.some(value => value.id === "mission-doc-a"),
+      assertionCount: genealogyRecords.genealogyAssertions.filter(value => value.id === id).length
+    };
+  },
+  orphanHistoricalList() {
+    researchHistoricalAssertionId = "";
+    Object.assign(researchInformationFilters, { person: "", document: "", kind: "", attachment: "" });
+    activeResearchTab = "withdrawn-informations";
+    renderGenealogyWorkspace();
+    return $("genealogyResults").innerText;
+  }
 };
 const originalRefreshSignupAvailability = refreshSignupAvailability;
 refreshSignupAvailability = (...args) => { window.__authReadyForMission001 = true; return originalRefreshSignupAvailability(...args); };
@@ -289,18 +361,34 @@ async function addInformation(page, id, label, value) {
   await selectDocument(page, id, label);
   await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
   await page.locator('[data-collected-action="record"]').click();
-  assert.equal(await page.locator('[data-collected-subject-pick="mission-person"]').count(), 0,
-    "aucune suggestion n’est affichée avant interaction");
-  await page.locator("[data-collected-subject-search]").focus();
-  assert.equal(await page.locator('[data-collected-subject-pick="mission-person"]').count(), 1,
-    "les suggestions s’ouvrent au focus");
-  await page.locator('[data-collected-subject-pick="mission-person"]').click();
+  const subjectState = await page.evaluate(() => window.__mission001.context());
+  if (subjectState.personId) {
+    assert.deepEqual(subjectState.subjects, ["mission-person"],
+      "R86 : le relevé depuis une fiche présélectionne la personne comme sujet");
+    assert.equal(await page.locator('[data-collected-subject-selected] [data-collected-subject-pick="mission-person"]').getAttribute("aria-pressed"), "true",
+      "R86 : la présélection utilise la carte sélectionnée existante");
+  } else {
+    assert.equal(await page.locator('[data-collected-subject-pick="mission-person"]').count(), 0,
+      "aucune suggestion n’est affichée avant interaction");
+    await page.locator("[data-collected-subject-search]").focus();
+    assert.equal(await page.locator('[data-collected-subject-pick="mission-person"]').count(), 1,
+      "les suggestions s’ouvrent au focus");
+    await page.locator('[data-collected-subject-pick="mission-person"]').click();
+  }
   await page.locator("[data-collected-kind-select]").selectOption("free-text");
   await page.locator("[data-collected-field='freeLabel']").fill(label);
   await page.locator("[data-collected-field='literalValue']").fill(value);
   const formState = await page.evaluate(() => window.__mission001.context());
   assert.equal(await page.locator("[data-collection-next]").isEnabled(), true, `composer invalide : ${JSON.stringify(formState)}`);
   await page.locator("[data-collection-next]").click();
+}
+
+async function expandAssertionCard(page) {
+  const card = page.locator('#personPageEditHost [data-documentary-info-row]')
+    .filter({ has: page.locator('[data-assertion-edit="mission-assertion-a"]') });
+  if (await card.evaluate(node => node.tagName === "DETAILS" && !node.open)) {
+    await card.locator(":scope > summary").click();
+  }
 }
 
 test("Mission 001 — Recherches Personne : brouillon, annulations, accès et responsive", async t => {
@@ -342,7 +430,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       assert.ok(source.includes(draftChunkSave), "le point de stockage des fichiers de document différés est interceptable");
       source = source.replace(draftChunkSave,
         "chunkCount = await window.__mission001.persistDraftDocumentChunks(id, chunkVersion, pending.file);");
-      const openProofDialog = 'openDocumentCollectionDialog(data.documentId, {\n    personId, purpose: "proof", personDraft: true\n  });';
+      const openProofDialog = 'openDocumentCollectionDialog(data.documentId, {\n    personId, purpose: "proof", personDraft: true, resumeDraft: true\n  });';
       assert.ok(source.includes(openProofDialog), "l’ouverture du dialogue de révision est observable dans le harnais");
       source = source.replace(openProofDialog, `${openProofDialog}\n  window.__mission001.stageStates.push({ phase: "dialog-open", documentIds: [...journeyAttestationDraft.documentIds] });`);
       const editProofAssociation = "editJourneyAssociation(match.key);";
@@ -380,6 +468,27 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
 
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.evaluate(() => window.__mission001.seedUnrelatedCollectionDraft());
+    await openCollection(page);
+    await selectDocument(page, "mission-doc-a", "Acte de naissance synthétique");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('[data-collected-action="record"]').click();
+    assert.deepEqual((await page.evaluate(() => window.__mission001.context())).subjects, ["mission-person"],
+      "R86 : un nouveau Relever depuis Personne présélectionne son sujet");
+    const contextualSubject = page.locator('[data-collected-subject-selected] [data-collected-subject-pick="mission-person"]');
+    assert.equal(await contextualSubject.getAttribute("aria-pressed"), "true",
+      "R86 : le sujet est rendu sélectionné avec la carte existante");
+    await contextualSubject.click();
+    assert.deepEqual((await page.evaluate(() => window.__mission001.context())).subjects, [],
+      "R86 : l’utilisateur peut désélectionner la personne présélectionnée");
+    await page.locator("[data-collected-subject-search]").focus();
+    await page.locator('[data-collected-subject-results] [data-collected-subject-pick="mission-person"]').click();
+    assert.deepEqual((await page.evaluate(() => window.__mission001.context())).subjects, ["mission-person"],
+      "R86 : la personne peut ensuite être sélectionnée explicitement");
+    assert.deepEqual(await page.evaluate(() => window.__mission001.collectedValues()), [],
+      "R85 : une nouvelle collecte ne réinjecte pas un relevé préparé dans un brouillon local d’une autre collecte");
+    await page.locator("#closePersonAttestationDialogBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     await page.locator('#birthAttestationControl [data-journey-attestation-add]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Ajouter un justificatif de naissance",
@@ -637,6 +746,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.locator("#genealogyProposeProofForPersonBtn").click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     await selectDocument(page, "mission-doc-a", "Acte de naissance synthétique");
+    assert.deepEqual(await page.evaluate(() => window.__mission001.collectedValues()), [],
+      "R85 : Recherches général n’hérite pas du brouillon local préparé dans une autre collecte");
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     await page.locator('[data-collected-action="justify"]').click();
     assert.equal(await page.locator("#journeyAssociationSubjectSearch").inputValue(), "",
@@ -663,6 +774,20 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     const assertionEdit = page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]');
     assert.equal(await page.locator('#personPageEditHost button[data-assertion-edit="mission-assertion-a"]').count(), 1,
       "D11 : l’édition de l’information est déclenchée par son véritable bouton crayon");
+    await expandAssertionCard(page);
+    for (const width of [1440, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const r91Trash = await page.locator('#personPageEditHost [data-assertion-retract="mission-assertion-a"]').evaluate(button => {
+        const style = getComputedStyle(button);
+        const box = button.getBoundingClientRect();
+        return { border: style.borderTopStyle, width: box.width, height: box.height };
+      });
+      assert.equal(r91Trash.border, "none", `R91 : la corbeille enregistrée n’a pas de contour à ${width}px`);
+      assert.ok(r91Trash.width >= 44 && r91Trash.height >= 44,
+        `R91 : la cible tactile reste ≥ 44×44 px à ${width}px (${JSON.stringify(r91Trash)})`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
     await assertionEdit.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(captureDir, "D-R03-information-crayon-avant-clic.png"), animations: "disabled" });
     await assertionEdit.click();
@@ -687,6 +812,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.equal(await page.evaluate(() => window.__mission001.assertionDraft()), undefined,
       "B23 : annuler la modale préserve la version précédente sans préparer de révision");
 
+    await expandAssertionCard(page);
     await page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
@@ -721,6 +847,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
 
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await expandAssertionCard(page);
     await page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]').click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
     assert.equal(await page.locator('[data-collected-field="literalValue"]').inputValue(), "Valeur d’origine",
@@ -909,10 +1036,21 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 0, "T06/T07/T08 : aucune écriture définitive dans la modale");
     await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
-    assert.match(await page.locator("#personPageEditHost").innerText(), /Informations ajoutées au brouillon/,
-      "T06 : le résultat apparaît dans Recherches avant l’enregistrement");
+    const documentaryBlock = page.locator("#personPageEditHost [data-person-documentary-block]");
+    const documentaryText = await documentaryBlock.innerText();
+    assert.match(documentaryText, /Informations documentaires/,
+      "R87/T06 : le titre du groupe reste visible avant l’enregistrement");
+    assert.doesNotMatch(documentaryText, /Connaissances relevées|Informations ajoutées au brouillon|Ces éléments seront enregistrés/,
+      "R87 : les trois textes redondants sont absents");
+    assert.doesNotMatch(documentaryText, /Sans rattachement/,
+      "R87 : aucun badge « Sans rattachement » ambigu n’est présenté");
     assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count(), 1,
       "T06 : affichage unique de l’information préparée");
+    const pendingCard = page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]");
+    assert.equal(await pendingCard.evaluate(node => node.tagName), "DETAILS",
+      "R87 : la carte préparée est compacte et dépliable");
+    assert.equal(await pendingCard.locator(":scope > summary").count(), 1,
+      "R87 : le résumé de carte porte les informations principales");
     const staged = await page.evaluate(() => window.__mission001.context());
     assert.equal(staged.pendingAssociationIds.length, 1, "T07/T08 : relation documentaire elle aussi préparée");
 
@@ -994,12 +1132,26 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     });
     await page.locator("#saveDocumentBtn").click();
     await page.waitForFunction(() => !document.getElementById("documentDialog").open);
+    assert.match(await page.locator("#personDocumentsList").innerText(), /Document différé enregistré avec la personne/,
+      "R84 : le document créé apparaît immédiatement dans la galerie de la fiche en modification");
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     assert.equal(await page.evaluate(() => window.__mission001.documentWrites.length), 0,
       "B06 : le document reste différé après validation de la modale");
+    await openCollection(page);
+    const newDocumentOption = page.locator('#journeyQuickDocumentList [data-journey-document-pick]')
+      .filter({ hasText: "Document différé enregistré avec la personne" });
+    assert.equal(await newDocumentOption.count(), 1,
+      "R84 : le document préparé est proposé dès la collecte suivante");
+    await newDocumentOption.click();
+    assert.equal(await page.locator("#journeyDocumentSelection [data-journey-document-remove]").count(), 1,
+      "R84 : le document préparé est sélectionnable sans enregistrer la fiche");
+    await page.locator("[data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.evaluate(() => window.__mission001.pendingDocumentCount()), 1,
+      "R84 : annuler une collecte suivante conserve le document du brouillon Personne");
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => window.__mission001.documentWrites.length === 1);
     const savedDocument = await page.evaluate(() => window.__mission001.documentWrites[0]);
@@ -1013,11 +1165,15 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     await page.reload({ waitUntil: "load" });
     await page.waitForFunction(() => window.__authReadyForMission001);
+    await page.evaluate(() => window.__mission001.showResearchHome());
     await page.evaluate(() => window.__mission001.seed());
     await openPerson(page);
     assert.match(await page.locator("#personPageContent").innerText(), /Document différé enregistré avec la personne/,
       "B28 : le document est restitué après rechargement du parcours synthétique");
-    assert.match(await page.locator("#personPageResearch").innerText(), /Valeur révisée sans doublon/,
+    const revisedAssertionRow = page.locator('#personPageResearch [data-documentary-info-row]')
+      .filter({ hasText: "Mention synthétique" });
+    await revisedAssertionRow.locator(":scope > summary").click();
+    assert.match(await revisedAssertionRow.innerText(), /Valeur révisée sans doublon/,
       "B28 : la dernière version de l’information est restituée après rechargement");
 
     /* R63 : retirer depuis Recherches le dernier fondement actif du lien
@@ -1057,6 +1213,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     await page.reload({ waitUntil: "load" });
     await page.waitForFunction(() => window.__authReadyForMission001);
+    await page.evaluate(() => window.__mission001.showResearchHome());
     await page.evaluate(() => window.__mission001.seed());
     const r63After = await page.evaluate(() => window.__mission001.renderR63DocumentDetails());
     assert.deepEqual(r63After.people, [], "R63 : après rechargement, le lien exclusivement induit a disparu");
@@ -1066,6 +1223,79 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.evaluate(() => localStorage.removeItem("mission001-r63-document-person-ids"));
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.evaluate(() => window.__mission001.showResearchHome());
+    const orphanVisibility = await page.evaluate(() => window.__mission001.seedOrphanAssertion());
+    assert.match(orphanVisibility.general, /Mention anonyme synthétique/,
+      "R85/T1 : le relevé sans personne reste visible dans Recherches général");
+    assert.doesNotMatch(orphanVisibility.person, /Mention anonyme synthétique/,
+      "R85/T1 : le relevé sans personne n’apparaît pas sur la fiche Personne");
+    assert.equal(orphanVisibility.proofLinked, false,
+      "R85/T1 : une assertion autonome n’est jamais transformée en justificatif d’un fait");
+    const orphanId = orphanVisibility.id;
+    await page.locator(`.research-information-list [data-assertion-edit="${orphanId}"]`).click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier l’information",
+      "R85/T1 : le relevé autonome s’ouvre dans le formulaire commun Relever");
+    assert.equal(await page.locator('[data-collected-field="literalValue"]').inputValue(), "Mention anonyme synthétique",
+      "R85/T1 : la modification reprend la valeur persistée");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator("[data-collected-subject-search]").fill("Ada Rossi");
+    await page.locator('[data-collected-subject-results] [data-collected-subject-pick="mission-person"]').click();
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    let orphanState = await page.evaluate(id => window.__mission001.orphanState(id), orphanId);
+    assert.deepEqual(orphanState.revision.data.subjectPersonIds, ["mission-person"],
+      "R85/T1 : l’association révise le relevé existant sans créer un doublon");
+    assert.equal(orphanState.revision.data.literalValue, "Mention anonyme synthétique",
+      "R85/T1 : l’association préserve la valeur et l’identité du relevé");
+
+    await page.locator(`.research-information-list [data-assertion-edit="${orphanId}"]`).click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('[data-collected-subject-selected] [data-collected-subject-pick="mission-person"]').click();
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    orphanState = await page.evaluate(id => window.__mission001.orphanState(id), orphanId);
+    assert.deepEqual(orphanState.revision.data.subjectPersonIds, [],
+      "R85/T1 : la dissociation est indépendante et ne supprime pas le relevé");
+    assert.equal(orphanState.revision.data.literalValue, "Mention anonyme synthétique",
+      "R85/T1 : la dissociation préserve la valeur et l’identité du relevé");
+    assert.equal(orphanState.assertionCount, 1, "R85/T1 : association et dissociation conservent l’identifiant unique");
+
+    await page.locator(`.research-information-list [data-assertion-retract="${orphanId}"]`).click();
+    assert.match(browserDialogs.at(-1) || "", /Retirer l’information/,
+      "R85/T1 : le retrait utilise la confirmation existante");
+    await page.waitForFunction(id => window.__mission001.orphanState(id).head.state === "retracted", orphanId);
+    assert.equal(await page.locator(`.research-information-list [data-assertion-edit="${orphanId}"]`).count(), 0,
+      "R85/T1 : le relevé retiré disparaît de la liste active");
+    orphanState = await page.evaluate(id => window.__mission001.orphanState(id), orphanId);
+    assert.equal(orphanState.documentExists, true, "R85/T1 : le document source est conservé après retrait");
+    assert.equal(orphanState.revision.data.literalValue, "Mention anonyme synthétique",
+      "R85/T1 : le retrait conserve le relevé historique");
+    assert.match(await page.evaluate(() => window.__mission001.orphanHistoricalList()), /Mention anonyme synthétique/,
+      "R85/T1 : le relevé retiré reste accessible dans l’historique");
+    await page.evaluate(() => window.__mission001.showResearchHome());
+    await page.reload({ waitUntil: "load" });
+    await page.waitForFunction(() => window.__authReadyForMission001);
+    await page.evaluate(() => window.__mission001.showResearchHome());
+    await page.evaluate(() => window.__mission001.seed());
+    await page.evaluate(() => window.__mission001.seedOrphanAssertion());
+    await page.evaluate(() => window.__mission001.showResearchHome());
+    const withdrawnAfterReload = await page.evaluate(id => window.__mission001.orphanState(id), orphanId);
+    assert.equal(withdrawnAfterReload.head.state, "retracted",
+      "R85/T1 : l’état historique reste après rechargement du harnais synthétique");
+    assert.equal(withdrawnAfterReload.documentExists, true,
+      "R85/T1 : le document source reste après rechargement du harnais synthétique");
+    await page.evaluate(() => window.__mission001.openGeneralCollection());
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    await selectDocument(page, "mission-doc-a", "Acte de naissance synthétique");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('[data-collected-action="record"]').click();
+    assert.deepEqual((await page.evaluate(() => window.__mission001.context())).subjects, [],
+      "R86 : Recherches général sans contexte n’ajoute aucune personne présélectionnée");
+    await page.locator("[data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     await page.locator("#genealogyMoreActions > summary").click();
     await page.locator("#genealogyProposeBtn").click();
     await page.waitForFunction(() => document.getElementById("genealogyContributionDialog").open);

@@ -305,7 +305,7 @@ export function preserveCollectedEntryDetails(existing = {}, updated = {}, visib
 
 /** Carte compacte d'une information relevée : valeur, statut, document,
     erreurs par information, doublons potentiels, rapprochement facultatif. */
-export function collectedItemCardMarkup(item, { factOptions = [], relationLabels = {}, canReconcile = false, documentLabels = {}, personLabels = {}, canEdit = true } = {}) {
+export function collectedItemCardMarkup(item, { factOptions = [], relationLabels = {}, canReconcile = false, documentLabels = {}, personLabels = {}, canEdit = true, compactDisclosure = false } = {}) {
   const title = collectedItemTitle(item);
   const value = collectedItemValue(item);
   const dateLabel = collectedItemDateLabel(item);
@@ -327,25 +327,30 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
     ? `<span class="collected-item-mobile-status" aria-hidden="true">${collectedStatusChip(item.status)}</span>`
     : "";
   const reconciliation = canReconcile ? collectedReconciliationMarkup(item, { factOptions, relationLabels }) : "";
-  return `<article class="collected-item collected-item--${escapeHtml(item.status)}" data-collected-item="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}">
-    <div class="collected-item-content">
+  const content = `<div class="collected-item-content">
       <div class="collected-item-head">
         <strong>${escapeHtml(title)}</strong>${value ? `<span class="collected-sep" aria-hidden="true"> :</span><span class="collected-item-value">${escapeHtml(value)}</span>` : ""}
         ${showStatus ? collectedStatusChip(item.status) : ""}
       </div>
       <div class="collected-item-meta">
-        <span class="card-meta collected-item-subject">${subjects.length ? `Personne concernée : ${escapeHtml(subjects.join(" · "))}` : "Personne concernée non précisée"}</span>
-        ${dateLabel && dateLabel !== value ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}
-        <span class="card-meta collected-item-document">${icon("document")} ${escapeHtml(documentLabel)}</span>
+        ${compactDisclosure ? "" : `<span class="card-meta collected-item-subject">${subjects.length ? `Personne concernée : ${escapeHtml(subjects.join(" · "))}` : "Personne concernée non précisée"}</span>`}
+        ${compactDisclosure ? "" : dateLabel && dateLabel !== value ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}
+        ${compactDisclosure ? "" : `<span class="card-meta collected-item-document">${icon("document")} ${escapeHtml(documentLabel)}</span>`}
         ${(item.registration?.idempotent || registered) ? `<span class="card-meta">Justificatif documentaire enregistré</span>` : ""}
       </div>
-      ${item.entry?.comments ? `<p class="card-meta collected-item-detail">Commentaire : ${escapeHtml(item.entry.comments)}</p>` : ""}
-      ${[item.entry?.interpretation, item.entry?.reference?.pageId && `Page : ${item.entry.reference.pageId}`, item.entry?.reference?.passageId && `Passage : ${item.entry.reference.passageId}`].filter(Boolean).map(text => `<p class="card-meta collected-item-detail">${escapeHtml(text)}</p>`).join("")}
+      ${compactDisclosure ? `<div class="collected-item-meta"><span class="card-meta collected-item-subject">${subjects.length ? `Personne concernée : ${escapeHtml(subjects.join(" · "))}` : "Personne concernée non précisée"}</span>${dateLabel && dateLabel !== value ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}<span class="card-meta collected-item-document">${icon("document")} ${escapeHtml(documentLabel)}</span></div>` : ""}
+      ${item.entry?.comments ? `<p class="card-meta collected-item-detail"${compactDisclosure ? ' data-collected-detail' : ""}>Commentaire : ${escapeHtml(item.entry.comments)}</p>` : ""}
+      ${[item.entry?.interpretation, item.entry?.reference?.pageId && `Page : ${item.entry.reference.pageId}`, item.entry?.reference?.passageId && `Passage : ${item.entry.reference.passageId}`].filter(Boolean).map(text => `<p class="card-meta collected-item-detail"${compactDisclosure ? ' data-collected-detail' : ""}>${escapeHtml(text)}</p>`).join("")}
       ${errors}${duplicates}
       ${reconciliation}
     </div>
-    <div class="collected-item-mobile-footer">${mobileStatus}${actions}</div>
-  </article>`;
+    <div class="collected-item-mobile-footer">${mobileStatus}${actions}</div>`;
+  const summary = compactDisclosure
+    ? `<summary class="collected-item-summary"><span><span class="collected-item-head"><strong>${escapeHtml(title)}</strong>${value ? `<span class="collected-sep" aria-hidden="true"> :</span><span class="collected-item-value">${escapeHtml(value)}</span>` : ""}</span><span class="card-meta collected-item-document">${icon("document")} ${escapeHtml(documentLabel)}</span></span><svg class="ui-icon collected-item-chevron" aria-hidden="true"><use href="#icon-chevron-down"></use></svg></summary>`
+    : "";
+  return compactDisclosure
+    ? `<details class="collected-item collected-item--${escapeHtml(item.status)} collected-item--disclosure" data-collected-item="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}">${summary}${content}</details>`
+    : `<article class="collected-item collected-item--${escapeHtml(item.status)}" data-collected-item="${escapeHtml(item.documentId)}:${escapeHtml(item.id)}">${content}</article>`;
 }
 
 function collectedDuplicateLabel(kind) {
@@ -389,9 +394,9 @@ function collectedReconciliationMarkup(item, { factOptions, relationLabels }) {
 }
 
 /** Liste des informations relevées d'une session de collecte. */
-export function collectedItemsListMarkup({ items = [], factOptions = [], relationLabels = {}, documentLabels = {}, personLabels = {}, canReconcile = false, canEdit = true } = {}) {
+export function collectedItemsListMarkup({ items = [], factOptions = [], relationLabels = {}, documentLabels = {}, personLabels = {}, canReconcile = false, canEdit = true, compactDisclosure = false } = {}) {
   if (!items.length) return `<p class="document-unified-notice" data-collected-empty>Aucune information relevée pour l’instant. Utilisez les suggestions ou « Ajouter une information » ci-dessus.</p>`;
-  return items.map(item => collectedItemCardMarkup(item, { factOptions, relationLabels, documentLabels, personLabels, canReconcile, canEdit })).join("");
+  return items.map(item => collectedItemCardMarkup(item, { factOptions, relationLabels, documentLabels, personLabels, canReconcile, canEdit, compactDisclosure })).join("");
 }
 
 /** Section complète « Informations relevées » de la modale commune. */
@@ -416,7 +421,7 @@ export function collectedSectionMarkup({ summaryHtml, composerHtml, itemsHtml } 
 /** Rangée d'une connaissance documentaire avec hiérarchie lisible :
     « Intitulé : valeur », précisions, provenance, rattachement. Les codes
     techniques (kind, statuts) sont traduits par l'appelant. */
-export function documentaryInfoRowMarkup({ kindLabel, value, originalValue = "", dateLabel = "", subjectLabels = [], documentLabel = "", documentAction = null, comment = "", proofLabel = "", proofAction = null, iconHtml = "", footer = "" } = {}) {
+export function documentaryInfoRowMarkup({ kindLabel, value, originalValue = "", dateLabel = "", subjectLabels = [], documentLabel = "", documentAction = null, comment = "", proofLabel = "", proofAction = null, iconHtml = "", footer = "", compactDisclosure = false } = {}) {
   const normalizedShown = typeof value === "string" && value.trim() && value.trim() !== String(originalValue || "").trim();
   const headValue = value ? `<span class="collected-item-value">${escapeHtml(value)}</span>` : "";
   const originalLine = !normalizedShown || !value
@@ -430,6 +435,18 @@ export function documentaryInfoRowMarkup({ kindLabel, value, originalValue = "",
   const documentMarkup = documentAction
     ? `<button class="btn small" type="button" data-view-document="${escapeHtml(documentAction)}">Consulter le document</button>`
     : "";
+  if (compactDisclosure) {
+    return `<details class="collected-info-row collected-info-row--disclosure" data-documentary-info-row>
+      <summary class="collected-info-summary"><span><span class="collected-info-head"><strong>${escapeHtml(kindLabel)}</strong>${value ? `<span class="collected-sep" aria-hidden="true"> : </span><span class="collected-item-value">${escapeHtml(value)}</span>` : ""}</span>${documentLabel ? `<span class="card-meta collected-item-document">${iconHtml || ""}${escapeHtml(documentLabel)}</span>` : ""}</span><svg class="ui-icon collected-item-chevron" aria-hidden="true"><use href="#icon-chevron-down"></use></svg></summary>
+      <div class="collected-info-details">
+        ${originalLine}
+        <div class="collected-item-meta">${dateLabel ? `<span class="card-meta">${escapeHtml(dateLabel)}</span>` : ""}${subjectLabels.length ? `<span class="card-meta">${escapeHtml(subjectLabels.join(" · "))}</span>` : ""}</div>
+        ${comment ? `<p class="card-meta collected-info-comment">Commentaire : ${escapeHtml(comment)}</p>` : ""}
+        ${proofMarkup ? `<div class="collected-item-meta">${proofMarkup}</div>` : ""}
+        ${footer || documentMarkup ? `<div class="collected-item-footer">${footer}${documentMarkup}</div>` : ""}
+      </div>
+    </details>`;
+  }
   return `<div class="collected-info-row" data-documentary-info-row>
     <div class="collected-info-head">
       <strong>${escapeHtml(kindLabel)}</strong>${value ? `<span class="collected-sep" aria-hidden="true"> : </span>${headValue}` : ""}
