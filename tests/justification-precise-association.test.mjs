@@ -41,6 +41,7 @@ window.__preciseProofTest = {
   deleteCalls: [],
   reviseCalls: [],
   writes: [],
+  collectionWrites: [],
   createOfficial(payload) {
     window.__preciseProofTest.createCalls.push(JSON.parse(JSON.stringify(payload)));
     /* Les Preuves créées deviennent réellement consultables : la réouverture de
@@ -128,11 +129,47 @@ window.__preciseProofTest = {
     if (activePersonPageItem?.id === target.id) activePersonPageItem = updated;
     return true;
   },
+  /* R81 : interception de l'enregistrement d'une collecte « Relever » —
+     les informations relevées sont persistées sans écriture Firestore. */
+  registerCollection(state) {
+    const saved = structuredClone(state);
+    for (const item of saved.items) if (item.selected && item.status !== "registered") item.status = "registered";
+    window.__preciseProofTest.collectionWrites.push(saved);
+    return { state: saved, applied: saved.items.filter(item => item.selected).map(() => ({ status: "registered" })) };
+  },
+  collectedItems() {
+    return collectedAllItems().map(item => ({
+      documentId: item.documentId, id: item.id, label: item.label, kind: item.kind,
+      status: item.status, literalValue: item.entry && item.entry.literalValue ? item.entry.literalValue : null,
+      hasPlaceInfo: Boolean(item.entry && item.entry.placeInfo)
+    }));
+  },
+  /* R81 : la tentative explicite d'ajout d'une justification sans fait —
+     exactement le chemin emprunté par l'action d'ajout du panneau. */
+  attemptJustify() {
+    return addJourneyAssociation();
+  },
+  /* R81 : donnée historique pré-R81 (association autonome persistée) qui doit
+     rester relisible et éditable — compatibilité des données existantes. */
+  seedLegacyAutonomousProof() {
+    const proofId = "precise-proof-autonomous-residence";
+    if (genealogyRecords.genealogyProofs.some(record => record.id === proofId)) return false;
+    genealogyRecords.genealogyProofs.push({ id: proofId, data: {
+      id: proofId, factId: "fact~person~precise-b~person.residence.place",
+      factType: "person.residence.place", personIds: ["precise-b"], documentId: "precise-doc-3",
+      relation: "mentions", technicalStatus: "active",
+      sourceValue: { value: "Village historique libre" },
+      referenceDateInfo: null, citation: { textIt: null, translationFr: null },
+      interpretation: "", suspension: null, statusHistory: []
+    } });
+    return true;
+  },
   reset() {
     window.__preciseProofTest.createCalls = [];
     window.__preciseProofTest.deleteCalls = [];
     window.__preciseProofTest.reviseCalls = [];
     window.__preciseProofTest.writes = [];
+    window.__preciseProofTest.collectionWrites = [];
   },
   openGlobalCollection() { openDocumentCollectionDialog(null, { research: true }); },
   documentTitle(id) { return documents.find(item => item.id === id)?.title || ""; },
@@ -231,6 +268,48 @@ async function pickDocument(page, id) {
   await page.locator(`#personAttestationDialog [data-journey-document-pick="${id}"]`).click();
 }
 
+/* R81 : une création « Justifier » sans fait correspondant est refusée —
+   l'orientation « Relever » remplace le sélecteur, l'action d'ajout est
+   bloquée, et la tentative explicite déclenche le message de refus sans
+   ajouter de ligne à la liste des justificatifs. Referme ensuite le panneau
+   pour laisser place au parcours « Relever ». */
+async function refuseFactlessJustification(page, { rows }) {
+  const missing = page.locator("[data-journey-fact-missing]");
+  assert.equal(await missing.count(), 1,
+    "R81 : l’orientation « Relever » remplace le sélecteur de fait quand aucun fait n’existe");
+  assert.equal(await page.locator("[data-journey-fact-link-field]").count(), 0,
+    "R81 : aucun champ de rattachement n’existe sans fait correspondant");
+  assert.match(await missing.locator('[role="status"]').innerText(),
+    /utilisez « Relever » pour conserver cette information sans rattachement/,
+    "R81 : le message d’orientation invite à utiliser « Relever »");
+  assert.equal(await page.locator("[data-collection-next]").isEnabled(), false,
+    "R81 : l’action d’ajout est désactivée tant qu’aucun fait n’est rattaché");
+  assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), rows,
+    "R81 : la liste des justificatifs est inchangée avant la tentative");
+  assert.equal(await page.evaluate(() => window.__preciseProofTest.attemptJustify()), false,
+    "R81 : la création d’une justification sans fait est refusée");
+  assert.equal(await page.locator("#journeyError-association").isVisible(), true,
+    "R81 : le refus s’exprime par un message d’erreur visible");
+  assert.match(await page.locator("#journeyError-association").innerText(),
+    /Aucun fait correspondant n’est enregistré : utilisez « Relever » pour enregistrer cette information sans rattachement\./,
+    "R81 : message de refus exact invitant à utiliser « Relever »");
+  assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").count(), rows,
+    "R81 : la tentative refusée n’ajoute aucune ligne à la liste des justificatifs");
+  await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
+}
+
+/* R81 : l’information refusée par Justifier est ensuite conservée par le
+   parcours « Relever » (`[data-collected-action="record"]`). */
+async function recordViaRelever(page, { freeLabel, value, subjectId, subjectQuery }) {
+  await page.locator('[data-collected-action="record"]').click();
+  await page.locator("[data-collected-subject-search]").fill(subjectQuery);
+  await page.locator(`[data-collected-subject-pick="${subjectId}"]`).click();
+  await page.locator("[data-collected-kind-select]").selectOption("free-text");
+  await page.locator("[data-collected-field='freeLabel']").fill(freeLabel);
+  await page.locator("[data-collected-field='literalValue']").fill(value);
+  await page.locator("[data-collection-next]").click();
+}
+
 test("collecte globale en trois onglets : associations documentaires et relations précisées", { timeout: 180000 }, async t => {
   let browser;
   try { browser = await chromium.launch({ headless: true }); }
@@ -261,6 +340,9 @@ test("collecte globale en trois onglets : associations documentaires et relation
       const actorHook = "const actorUid = auth.currentUser?.uid || null;";
       assert.ok(source.includes(actorHook), "identifiant d’auteur appelable depuis le harnais");
       source = source.split(actorHook).join('const actorUid = "precise-test-admin";');
+      const collectionSave = 'await documentCollectionStore.registerSelection(state, { reason: "Relevé documentaire d’une fiche" });';
+      assert.ok(source.includes(collectionSave), "écriture de la collecte « Relever » appelable depuis le harnais");
+      source = source.split(collectionSave).join('await window.__preciseProofTest.registerCollection(state);');
       return route.fulfill({ response, body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}` });
     }
     return isAllowedRequest(url, server.baseURL) || url.includes("gstatic.com")
@@ -512,6 +594,13 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.locator("#journeyAssociationType").selectOption("event:baptism");
     assert.equal(await page.locator("#journeyAssociationFact").count(), 0,
       "R69 : aucun sélecteur d’occurrence n’existe quand Ada n’a aucun fait Baptême");
+    assert.equal(await page.locator("[data-journey-fact-link-field]").count(), 0,
+      "R81 : aucun champ de rattachement n’est proposé sans fait Baptême");
+    assert.equal(await page.locator("[data-journey-fact-missing]").count(), 1,
+      "R81 : l’orientation « Relever » remplace le sélecteur de fait quand aucun fait Baptême n’existe");
+    assert.match(await page.locator("[data-journey-fact-missing]").innerText(),
+      /utilisez « Relever » pour conserver cette information sans rattachement/,
+      "R81 : le message d’orientation vers « Relever » est affiché pour le Baptême");
     assert.equal(await page.evaluate(() => window.__preciseProofTest.personData("precise-a").lifeEvents.length), 1,
       "sélectionner le type Baptême ne crée aucune occurrence officielle");
     await page.locator("#journeyAssociationType").selectOption("relation:family.parentChild.parent");
@@ -523,6 +612,12 @@ test("collecte globale en trois onglets : associations documentaires et relation
       "R69 : le rattachement est affiché quand des faits de résidence existent");
     assert.equal(await page.locator("[data-journey-fact-link-field] label").innerText(), "Rattacher à un fait existant",
       "R69 : libellé exact, sans caractère facultatif");
+    /* R52 : un fait répété fournit au formulaire la copie initiale structurée
+       du lieu et de la date, sans toucher à la valeur officielle. */
+    const preciseResidence = await page.evaluate(() => window.__preciseProofTest.targetId(
+      "person.residence.place", "precise-a", "residences", "precise-res"
+    ));
+    assert.ok(preciseResidence, "résidence précise d’Ada disponible dans Recherches");
     const r69Control = await page.locator("#journeyAssociationFact").evaluate(select => ({
       background: getComputedStyle(select).backgroundColor,
       disabled: select.disabled,
@@ -534,14 +629,19 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.equal(r69Control.background, "rgb(243, 238, 229)",
       "R69 : contrôle interactif sur la surface neutre grisée");
     assert.equal(r69Control.disabled, false, "R69 : le contrôle demeure interactif");
-    assert.equal(r69Control.options[0].label, "Aucun rattachement", "R69 : aucune occurrence n’est sélectionnée par défaut");
-    assert.equal(r69Control.options.length, 3, "R69 : seules les deux occurrences de résidence correspondantes sont proposées");
-    const r69Occurrences = r69Control.options.slice(1);
-    assert.ok(r69Occurrences.every(option =>
-      option.value && /Résidence à Palermo, Sicilia, Italia · 1910/.test(option.label)
-    ), `R69 : options limitées aux faits existants précis (${JSON.stringify(r69Occurrences)})`);
-    assert.equal(new Set(r69Occurrences.map(option => option.value)).size, 2,
-      "R69 : deux occurrences restent techniquement distinctes même si leur libellé humain est identique");
+    assert.ok(r69Control.options.every(option => !option.label.includes("Aucun rattachement")),
+      `R81/R69 : aucune option « Aucun rattachement » n’est proposée en création (${JSON.stringify(r69Control.options)})`);
+    assert.ok(r69Control.options.every(option => option.value !== ""),
+      `R81/R69 : aucune option ne vaut « » — l’unique fait de résidence est renseigné, sans placeholder (${JSON.stringify(r69Control.options)})`);
+    assert.equal(r69Control.options.length, 1,
+      "R81/R69 : une seule option — une résidence réelle correspond à UN fait, sans double occurrence technique");
+    const r69Fact = r69Control.options[0];
+    assert.equal(r69Fact.value, preciseResidence,
+      "R81 : le fait unique de résidence d’Ada est présélectionné (identifiant réel de la résidence)");
+    assert.match(r69Fact.label, /Résidence à Palermo, Sicilia, Italia · 1910/,
+      `R69 : option limitée au fait existant précis (${JSON.stringify(r69Fact)})`);
+    assert.equal(new Set(r69Control.options.map(option => option.value)).size, 1,
+      "R81 : une seule option pour l’unique résidence réelle — aucune seconde occurrence technique n’est proposée");
     const r69Gap = await page.evaluate(() => {
       const label = document.querySelector('[data-journey-fact-link-field] label').getBoundingClientRect();
       const field = document.getElementById("journeyAssociationFact").getBoundingClientRect();
@@ -573,12 +673,8 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.deepEqual(r69ResponsiveMeasurements.map(item => item.viewport), [768, 1440]);
     await page.setViewportSize({ width: 1280, height: 900 });
 
-    /* R52 : un fait répété fournit au formulaire la copie initiale structurée
-       du lieu et de la date, sans toucher à la valeur officielle. */
-    const preciseResidence = await page.evaluate(() => window.__preciseProofTest.targetId(
-      "person.residence.place", "precise-a", "residences", "precise-res"
-    ));
-    assert.ok(preciseResidence, "résidence précise d’Ada disponible dans Recherches");
+    /* R52 : le fait unique (identifiant calculé plus haut) est sélectionné
+       pour charger la copie structurée du lieu et de la date. */
     await selectAssociationFact(page, "residence", preciseResidence);
     assert.equal(await page.locator("#journeyInfoPanel #journeySourceValue").inputValue(), "Palermo — Sicilia, Italia",
       "R52 : le lieu structuré de la résidence est prérempli sans perte de région ni de pays");
@@ -678,8 +774,10 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
     await page.locator("#journeyAssociationType").selectOption("birth");
     const factOptions = await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.map(node => ({ value: node.value, label: node.textContent })));
-    const birthFact = factOptions.find(option => option.label === "Date de naissance");
-    assert.ok(birthFact, "fait « Date de naissance » disponible");
+    const birthFact = factOptions.find(option => /^Naissance/.test(option.label));
+    assert.ok(birthFact, `fait Naissance disponible avec intitulé général R81 — ${JSON.stringify(factOptions)}`);
+    assert.equal(birthFact.value, "fact~person~precise-a~birth.date",
+      "R81 : identifiant canonique du fait naissance proposé au rattachement");
     await selectAssociationFact(page, "birth", birthFact.value);
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").first().fill("1890");
@@ -691,51 +789,97 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.match(qualifications, /Contredit/, "qualification propre à la nouvelle ligne");
     assert.match(qualifications, /Confirme/, "qualifications des autres lignes inchangées");
 
-    /* Une personne sans entrée professionnelle conserve la même catégorie et
-       reçoit une cible documentaire sans faux événement généalogique. */
+    /* R81 : une personne sans entrée professionnelle ne peut plus créer de
+       justification autonome depuis Justifier — le champ de fait n'existe pas,
+       l'orientation « Relever » s'affiche, la création est refusée, puis la
+       même information est conservée par « Relever » sans compteur de fait. */
     await page.locator('[data-collected-action="justify"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-1");
     await page.fill("#journeyAssociationSubjectSearch", "Bruno");
     await page.locator('[data-journey-subject-pick="person:precise-b"]').click();
     await page.locator("#journeyAssociationType").selectOption("profession");
-    assert.equal(await page.locator("[data-journey-fact-link-field]").count(), 0,
-      "R69 : aucun champ résiduel quand aucune profession existante ne correspond");
     await captureR69(page, "v73-r69-sans-fait.png");
-    await page.fill("#journeySourceValue", "Menuisier");
-    await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
-    await page.locator("#journeyDateYear").first().fill("1925");
-    await page.locator("[data-collection-next]").click();
-    assert.match(await page.locator("#journeyAssociationList").innerText(), /Profession \/ activité\s*:[\s\S]*Menuisier en 1925/, "valeur documentaire et période formulées naturellement");
-    assert.equal(await page.evaluate(() => window.__preciseProofTest.professions("precise-b")), undefined, "aucun événement professionnel généalogique fabriqué");
+    await refuseFactlessJustification(page, { rows: 3 });
+    await recordViaRelever(page, {
+      freeLabel: "Profession / activité", value: "Menuisier en 1925",
+      subjectId: "precise-b", subjectQuery: "Bruno"
+    });
+    assert.match(await page.locator("[data-collected-information-items]").innerText(),
+      /Profession \/ activité\s*:[\s\S]*Menuisier en 1925/,
+      "R81 : la valeur documentaire et sa période restent formulées naturellement dans les informations relevées");
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.professions("precise-b")), undefined,
+      "aucun événement professionnel généalogique fabriqué — aucun compteur de fait incrémenté");
+    /* R81 : l'enregistrement autonome ne fabrique aucun fait — Justifier
+       continue d'orienter vers « Relever » pour ce type. */
+    await page.locator('[data-collected-action="justify"]').click();
+    await page.fill("#journeyAssociationSubjectSearch", "Bruno");
+    await page.locator('[data-journey-subject-pick="person:precise-b"]').click();
+    await page.locator("#journeyAssociationType").selectOption("profession");
+    assert.equal(await page.locator("#journeyAssociationFact").count(), 0,
+      "R81 : aucun compteur de fait n’a été incrémenté — la profession relevée ne devient pas un fait justifiable");
+    assert.equal(await page.locator("[data-journey-fact-missing]").count(), 1,
+      "R81 : l’orientation « Relever » demeure après l’enregistrement autonome");
+    await page.locator("#journeyInfoPanel [data-journey-panel-close]").click();
+    /* R81 : résidence sans fait correspondant pour Bruno — orientation
+       « Relever », création refusée, puis la même information conservée par
+       « Relever » ; le composant de lieu partagé reste réservé à un fait réel. */
     await page.locator('[data-collected-action="justify"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-2");
     await page.fill("#journeyAssociationSubjectSearch", "Bruno");
     await page.locator('[data-journey-subject-pick="person:precise-b"]').click();
     await page.locator("#journeyAssociationType").selectOption("residence");
-    assert.equal(await page.locator("[data-journey-fact-link-field]").count(), 0,
-      "une preuve de résidence peut rester autonome, sans champ de fait inexistant");
-    assert.equal(await page.locator("#journeyInfoPanel [data-journey-source-place]").count(), 1, "le champ de lieu documentaire utilise le composant d’autocomplétion partagé");
-    await page.selectOption("#journeyAssociationDocument", "precise-doc-2");
+    assert.equal(await page.locator("#journeyInfoPanel [data-journey-source-place]").count(), 0,
+      "R81 : sans fait correspondant, aucun champ de lieu n’est ouvert dans Justifier — le composant d’autocomplétion partagé reste réservé à un fait réel");
+    await refuseFactlessJustification(page, { rows: 3 });
+    await recordViaRelever(page, {
+      freeLabel: "Résidence", value: "Metz",
+      subjectId: "precise-b", subjectQuery: "Bruno"
+    });
+    assert.match(await page.locator("[data-collected-information-items]").innerText(), /Metz/,
+      "R81 : le lieu refusé par Justifier est conservé comme information relevée");
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.residences("precise-b")), undefined,
+      "aucune résidence généalogique fictive n'est créée — aucun compteur de fait incrémenté");
+
+    /* R69/R81 : le champ de lieu documentaire utilise le composant
+       d’autocomplétion partagé et conserve ses métadonnées géographiques
+       dès qu’un fait de résidence réel est sélectionné. */
+    await page.locator('[data-collected-action="justify"]').click();
+    await page.fill("#journeyAssociationSubjectSearch", "Ada");
+    await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
+    await selectAssociationFact(page, "residence", preciseResidence);
+    assert.equal(await page.locator("#journeyInfoPanel [data-journey-source-place]").count(), 1,
+      "R69/R81 : le champ de lieu documentaire utilise le composant d’autocomplétion partagé dès qu’un fait de résidence réel est sélectionné");
+    await page.selectOption("#journeyAssociationDocument", "precise-doc-3");
     await page.fill("#journeySourceValue", "Metz");
     await page.locator("#journeySourceValue-suggestions .location-suggestion").waitFor({ state: "visible", timeout: 5000 });
     await page.locator("#journeySourceValue-suggestions .location-suggestion").click();
     await page.locator("[data-collection-next]").click();
+    assert.equal(await page.locator("#journeyInfoPanel").count(), 0, "panneau refermé après l’ajout du fait réel");
     assert.match(await page.locator("#journeyAssociationList").innerText(), /Metz \(FRA\)/, "le lieu choisi garde son code pays dans sourceValue");
-    assert.equal(await page.evaluate(() => window.__preciseProofTest.residences("precise-b")), undefined, "aucune résidence généalogique fictive n'est créée");
 
-    /* Saisie libre d'un lieu non référencé. */
+    /* R81 : saisie libre d'un lieu non référencé pour une personne sans
+       résidence — refusée par Justifier, puis conservée par « Relever ». */
     await page.locator('[data-collected-action="justify"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-3");
     await page.fill("#journeyAssociationSubjectSearch", "Bruno");
     await page.locator('[data-journey-subject-pick="person:precise-b"]').click();
     await page.locator("#journeyAssociationType").selectOption("residence");
-    await page.selectOption("#journeyAssociationDocument", "precise-doc-3");
-    await page.fill("#journeySourceValue", "Village historique libre");
-    await page.locator("[data-collection-next]").click();
-    assert.match(await page.locator("#journeyAssociationList").innerText(), /Village historique libre/, "saisie libre enregistrée sans suggestion géographique");
-    assert.equal(await page.evaluate(() => window.__preciseProofTest.residences("precise-b")), undefined, "aucune résidence généalogique créée pour la saisie libre");
-    const freeDraftSource = await page.evaluate(() => window.__preciseProofTest.associations().find(item => item.sourceValue?.value === "Village historique libre")?.sourceValue ?? null);
-    assert.ok(freeDraftSource && !freeDraftSource.placeInfo, "saisie libre conservée dans le brouillon sans métadonnée géographique");
+    await refuseFactlessJustification(page, { rows: 4 });
+    await recordViaRelever(page, {
+      freeLabel: "Résidence", value: "Village historique libre",
+      subjectId: "precise-b", subjectQuery: "Bruno"
+    });
+    assert.match(await page.locator("[data-collected-information-items]").innerText(), /Village historique libre/,
+      "R81 : la saisie libre est enregistrée comme information relevée, sans suggestion géographique imposée");
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.residences("precise-b")), undefined,
+      "aucune résidence généalogique créée pour la saisie libre — aucun compteur de fait incrémenté");
+    const freeDraftItem = await page.evaluate(() => window.__preciseProofTest.collectedItems()
+      .find(item => item.literalValue === "Village historique libre") || null);
+    assert.ok(freeDraftItem && freeDraftItem.status !== "registered",
+      `R81 : saisie libre conservée dans le brouillon de collecte, sans rattachement forcé (${JSON.stringify(freeDraftItem)})`);
+    assert.equal(await page.locator("#journeyAssociationList [data-journey-association]").evaluateAll(
+      nodes => nodes.filter(node => node.textContent.includes("Village historique libre")).length), 0,
+      "R81 : aucune association sans fait n’est fabriquée pour la saisie libre");
 
     /* Remplacement d'un lieu référencé par une saisie libre : les métadonnées
        géographiques de l'ancienne suggestion ne survivent pas à la frappe. */
@@ -760,14 +904,15 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.locator('[data-journey-subject-pick="person:precise-a"]').click();
     await page.selectOption("#journeyAssociationDocument", "precise-doc-2");
     await page.locator("#journeyAssociationType").selectOption("birth");
-    const stillBirth = (await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.map(node => ({ value: node.value, label: node.textContent })))).find(option => option.label === "Date de naissance");
+    const stillBirth = (await page.locator("#journeyAssociationFact option").evaluateAll(nodes => nodes.map(node => ({ value: node.value, label: node.textContent })))).find(option => /^Naissance/.test(option.label));
+    assert.ok(stillBirth, "fait Naissance toujours proposé avec son intitulé général R81");
     await selectAssociationFact(page, "birth", stillBirth.value);
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').first().click();
     await page.locator("#journeyDateYear").first().fill("1891");
     await page.selectOption("#journeyAssociationRelation", "supports");
     await page.locator("[data-collection-next]").click();
     assert.equal(await page.locator("#journeyError-association").isVisible(), false, "une affirmation distincte du même fait et document est acceptée");
-    assert.equal(await preparedAssociationRows().count(), 8, "huitième affirmation préparée séparément");
+    assert.equal(await preparedAssociationRows().count(), 6, "sixième affirmation préparée séparément");
     assert.equal(await persistedAssociationRows().count(), 1, "le justificatif existant reste dans son groupe documentaire");
     const sameFactDocument = await page.evaluate(() => window.__preciseProofTest.associations()
       .filter(item => item.factId === "fact~person~precise-a~birth.date" && item.documentId === "precise-doc-2" && !item.existing));
@@ -801,13 +946,22 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.fill("#journeyAttComment", "Registre communal consulté");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
-    assert.equal(await page.evaluate(() => window.__preciseProofTest.createCalls.length), 8,
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.createCalls.length), 6,
       "la collecte globale persiste directement les associations préparées");
     const createCalls = await page.evaluate(() => window.__preciseProofTest.createCalls);
-    assert.equal(createCalls.length, 8, "huit associations explicites, pas un produit cartésien");
-    assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Menuisier" && call.data.sourceValue?.dateInfo?.year === 1925), "sourceValue conserve la profession documentaire et sa période structurée");
+    assert.equal(createCalls.length, 6, "six associations explicites, pas un produit cartésien");
+    const collectedAtSave = await page.evaluate(() => window.__preciseProofTest.collectionWrites
+      .flatMap(write => write.items)
+      .map(item => ({
+        literalValue: item.entry ? item.entry.literalValue ?? null : null,
+        hasPlaceInfo: Boolean(item.entry && item.entry.placeInfo),
+        status: item.status
+      })));
+    assert.ok(collectedAtSave.some(item => item.literalValue === "Menuisier en 1925" && item.status === "registered"),
+      `R81 : la profession documentaire et sa période sont conservées par l’enregistrement de la collecte « Relever » (${JSON.stringify(collectedAtSave)})`);
     assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Metz" && call.data.sourceValue?.placeInfo), "lieu référencé persisté avec ses métadonnées géographiques");
-    assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Village historique libre" && !call.data.sourceValue?.placeInfo), "saisie libre persistée sans métadonnée géographique");
+    assert.ok(collectedAtSave.some(item => item.literalValue === "Village historique libre" && !item.hasPlaceInfo),
+      `R81 : saisie libre persistée comme information relevée, sans métadonnée géographique (${JSON.stringify(collectedAtSave)})`);
     assert.ok(createCalls.some(call => call.data.sourceValue?.value === "Hameau sans référentiel" && !call.data.sourceValue?.placeInfo), "lieu libre issu d'un remplacement persisté sans métadonnée obsolète");
     assert.ok(createCalls.every(call => call.type === "proof"));
     const revisionCalls = await page.evaluate(() => window.__preciseProofTest.reviseCalls);
@@ -816,15 +970,20 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.ok(createCalls.some(call => call.data.referenceDateInfo && call.data.referenceDateInfo.year === 1884),
       "date de référence persistée");
 
-    /* Modification : documents et associations rechargés sans duplication. */
+    /* Modification : documents et associations rechargés sans duplication.
+       R81 : une association autonome persistée avant le nouveau contrat
+       (donnée historique) est injectée ici pour vérifier qu'elle reste
+       relisible et éditable — compatibilité des données existantes. */
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.seedLegacyAutonomousProof()), true,
+      "R81 : donnée historique autonome (résidence sans fait) préparée pour la réouverture");
     await openAttestation(page);
     await pickDocument(page, "precise-doc-1");
     await pickDocument(page, "precise-doc-2");
     await pickDocument(page, "precise-doc-3");
     await openCollectionStep(page, "informations");
     assert.equal(await page.locator("#journeyDocumentSelection .attestation-document-chip").count(), 3, "documents restaurés");
-    assert.equal(await allAssociationRows().count(), 9,
-      "les neuf associations réellement persistées sont rechargées, jamais dupliquées");
+    assert.equal(await allAssociationRows().count(), 8,
+      "les huit associations réellement persistées sont rechargées, jamais dupliquées");
     assert.equal(await page.locator("#journeyAttComment").inputValue(), "",
       "une nouvelle collecte globale n’hérite pas du commentaire d’une session précédente");
 
@@ -878,7 +1037,7 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await pickDocument(page, "precise-doc-2");
     await pickDocument(page, "precise-doc-3");
     await openCollectionStep(page, "informations");
-    assert.equal(await allAssociationRows().count(), 9, "associations rechargées après révision sans duplication");
+    assert.equal(await allAssociationRows().count(), 8, "associations rechargées après révision sans duplication");
     assert.match(await allAssociationText(), /Hameau de la Fontaine/, "lieu libre modifié rechargé à la réouverture");
 
     /* Retrait contrôlé d’une association persistée. */
@@ -943,6 +1102,25 @@ test("collecte globale en trois onglets : associations documentaires et relation
     assert.ok(repeatedResidenceTargets.every(Boolean),
       `R54 : les deux identités exactes existent malgré leur libellé identique; cibles=${JSON.stringify({ repeatedResidenceTargets, repeatedResidenceDebug })}`);
     assert.equal(new Set(repeatedResidenceTargets).size, 2, "R54 : IDs de cible distincts");
+    /* R81 : deux résidences réelles = deux options distinctes, avec un unique
+       placeholder de choix quand plusieurs faits correspondent. */
+    await page.locator("#journeyAssociationType").selectOption("residence");
+    const repeatedResidenceOptions = await page.locator("#journeyAssociationFact option")
+      .evaluateAll(nodes => nodes.map(node => ({ value: node.value, label: node.textContent.trim() })));
+    const repeatedPlaceholderOptions = repeatedResidenceOptions.filter(option => !option.value);
+    const repeatedRealOptions = repeatedResidenceOptions.filter(option => option.value);
+    assert.equal(repeatedPlaceholderOptions.length, 1,
+      `R81/R54 : un seul placeholder porte la valeur vide quand plusieurs faits correspondent (${JSON.stringify(repeatedResidenceOptions)})`);
+    assert.match(repeatedPlaceholderOptions[0].label, /Choisissez le fait précis à justifier/,
+      "R81 : le placeholder exige un choix explicite entre plusieurs faits");
+    assert.equal(repeatedRealOptions.length, 2,
+      `R81/R54 : une option par résidence réelle — les deux résidences d’Ada sont proposées (${JSON.stringify(repeatedRealOptions)})`);
+    assert.equal(new Set(repeatedRealOptions.map(option => option.value)).size, 2,
+      "R81/R54 : deux résidences réelles = deux options aux identifiants distincts");
+    assert.deepEqual(new Set(repeatedRealOptions.map(option => option.value)), new Set(repeatedResidenceTargets),
+      "R81/R54 : les options correspondent exactement aux deux identités de cible");
+    assert.ok(repeatedResidenceOptions.every(option => !option.label.includes("Aucun rattachement")),
+      "R81 : aucune option « Aucun rattachement » même avec plusieurs faits correspondants");
     for (const [index, factId] of repeatedResidenceTargets.entries()) {
       if (index > 0) {
         await page.locator('[data-collected-action="justify"]').click();
@@ -976,8 +1154,10 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
 
-    /* R70 : le type documentaire Baptême autonome est enregistré puis relu
-       depuis les données synthétiques écrites par l’adapter, sans fait officiel. */
+    /* R70/R81 : le type documentaire Baptême autonome ne crée plus de
+       justification depuis Justifier — le fait manquant oriente vers
+       « Relever », la création est refusée, puis l'information est conservée
+       par « Relever » sans occurrence ni compteur de fait. */
     await page.evaluate(() => window.__preciseProofTest.reset());
     await openAttestation(page);
     await pickDocument(page, "precise-doc-2");
@@ -988,29 +1168,40 @@ test("collecte globale en trois onglets : associations documentaires et relation
     await page.locator("#journeyAssociationType").selectOption("event:baptism");
     assert.equal(await page.locator("#journeyAssociationFact").count(), 0,
       "R70 : Baptême autonome ne propose pas de fait officiel inexistant");
-    if (await page.locator("#journeySourceValue").count()) {
-      await page.fill("#journeySourceValue", "Baptême d’Ada, mention autonome");
-    }
-    await page.locator("[data-collection-next]").click();
+    assert.equal(await page.locator("#journeySourceValue").count(), 0,
+      "R81 : sans fait correspondant, Justifier n’offre aucun champ de valeur à saisir");
+    await refuseFactlessJustification(page, { rows: 0 });
+    await recordViaRelever(page, {
+      freeLabel: "Baptême", value: "Baptême d’Ada, mention autonome",
+      subjectId: "precise-a", subjectQuery: "Ada"
+    });
+    assert.match(await page.locator("[data-collected-information-items]").innerText(),
+      /Baptême d’Ada, mention autonome/,
+      "R81 : l’information autonome reste conservable via « Relever »");
+    const savedBaptismItemId = (await page.locator("[data-collected-information-items] [data-collected-item]")
+      .filter({ hasText: "Baptême d’Ada, mention autonome" }).getAttribute("data-collected-item")).split(":").pop();
+    assert.equal(await page.evaluate(() => window.__preciseProofTest.personData("precise-a").lifeEvents
+      .some(item => item.kind === "baptism")), false,
+      "R70/R81 : l’enregistrement autonome ne crée aucune occurrence — aucun compteur de fait incrémenté");
     await openCollectionStep(page, "summary");
     await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 5000 });
-    const savedBaptismProof = await page.evaluate(() => window.__preciseProofTest.createCalls
-      .map(call => call.data)
-      .find(data => data.factType === "person.lifeEvent.date" && data.sourceValue?.eventKind === "baptism") || null);
-    assert.ok(savedBaptismProof, "R70 : l’association documentaire autonome est enregistrée");
-    assert.ok(savedBaptismProof.factId, "R70 : l’association garde son identité documentaire stable");
-    assert.equal(await page.evaluate(() => window.__preciseProofTest.personData("precise-a").lifeEvents
-      .some(item => item.kind === "baptism")), false, "R70 : l’enregistrement de la preuve ne crée pas d’occurrence");
+    const savedBaptismWrite = await page.evaluate(() => window.__preciseProofTest.collectionWrites
+      .flatMap(write => write.items)
+      .find(item => item.entry && item.entry.literalValue === "Baptême d’Ada, mention autonome") || null);
+    assert.ok(savedBaptismWrite,
+      "R70/R81 : l’information relevée Baptême est persistée par l’enregistrement de la collecte, sans preuve fabriquée");
+    assert.equal((await page.evaluate(() => window.__preciseProofTest.createCalls)).length, 0,
+      "R81 : aucun justificatif n’est créé pour un type sans fait — la création depuis Justifier reste refusée");
     await openAttestation(page);
     await pickDocument(page, "precise-doc-2");
     await openCollectionStep(page, "informations");
-    const reopenedBaptismProof = await page.evaluate(() => window.__preciseProofTest.associations()
-      .find(item => item.existing && item.factType === "person.lifeEvent.date"
-        && item.sourceValue?.eventKind === "baptism"));
-    assert.ok(reopenedBaptismProof, "R70 : la preuve Baptême autonome est relue depuis les données synthétiques enregistrées");
-    assert.equal(reopenedBaptismProof.factId, savedBaptismProof.factId,
-      "R70 : la relecture conserve l’identité documentaire stable sans occurrence officielle");
+    const reopenedBaptismItem = await page.evaluate(() => window.__preciseProofTest.collectedItems()
+      .find(item => item.literalValue === "Baptême d’Ada, mention autonome") || null);
+    assert.ok(reopenedBaptismItem,
+      "R70/R81 : l’information relevée Baptême est relue depuis les données synthétiques enregistrées");
+    assert.equal(reopenedBaptismItem.id, savedBaptismItemId,
+      "R70/R81 : la relecture conserve l’identité stable de l’information sans occurrence officielle");
     await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
 

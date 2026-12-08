@@ -2101,7 +2101,8 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await page.locator(`#personPageResearch [data-view-proof="${r65PersonProofId}"]`).count(), 1,
       "R65 : après Enregistrer, la première personne voit la nouvelle preuve dans Recherches");
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-kind="residence"] .life-entry-attestation-count').innerText(),
-      "2 justificatifs", "R58 : le compteur du fait reflète les deux provenances enregistrées");
+      "4 justificatifs",
+      "R71/R58 : le compteur reflète les deux attestations historiques ET les deux provenances enregistrées — la liste accessible présente les quatre mêmes justificatifs");
     await page.evaluate(() => window.__personPageTest.seedR65IndependentRelation());
     await page.evaluate(() => window.__personPageTest.renderDocumentDetails("person-page-unlinked"));
     assert.deepEqual(await page.locator(".document-unified-people [data-unified-person]").evaluateAll(nodes => nodes.map(node => node.dataset.unifiedPerson).sort()),
@@ -2213,7 +2214,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(titleColors.titleColor, titleColors.referenceColor, "titre aligné sur la couleur des noms Parents");
     const consultedAttestations = page.locator('#personPageDetailedJourney [data-journey-kind="residence"]');
     assert.equal(await consultedAttestations.locator(".life-attestation").count(), 2, "les deux attestations legacy demeurent intactes après les annulations");
-    assert.match(await consultedAttestations.innerText(), /2 justificatifs/, "l’annulation conserve exactement les deux compteurs historiques, sans résidu");
+    assert.match(await consultedAttestations.innerText(), /3 justificatifs/, "R71 : l’annulation conserve les deux attestations historiques et le justificatif actif restant, sans résidu");
 
     /* Consultation du document depuis Personne, puis retour. */
     await page.locator('#personPageDocuments [data-view-document="person-page-document"]').first().click();
@@ -3564,8 +3565,12 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.equal(await desktopPanel.getAttribute("aria-labelledby"), await birthTrigger.getAttribute("id"), "panneau associé au déclencheur");
     assert.equal(await desktopPanel.locator(":scope > h4").innerText(), "Naissance", "type de l’événement affiché");
     assert.equal(await desktopPanel.locator(".life-event-attestations").count(), 0, "aucune section attestations vide");
-    assert.equal(await desktopPanel.locator('[data-view-document="person-page-document"]').count(), 1,
-      "R60 : le document reste accessible dans le panneau de détail de l’événement");
+    assert.equal(await desktopPanel.locator("[data-view-document]").count(), 0,
+      "R82 : plus de bouton documentaire isolé — le document du justificatif affiché se consulte depuis son détail");
+    assert.equal(await desktopPanel.locator('[data-view-proof="person-page-proof"]').count(), 1,
+      "R60/R82 : le justificatif reste accessible dans le panneau de détail de l’événement");
+    assert.equal(await desktopPanel.locator("[data-view-proof]").count(), 1,
+      "R82 : aucune double présentation du même document source dans le même bloc");
     const birthFacts = await desktopPanel.evaluate(panel => {
       const box = panel.querySelector(".life-event-primary-facts");
       const facts = [...panel.querySelectorAll(".life-event-primary-facts .source-detail-fact")];
@@ -5672,7 +5677,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       assert.equal(mobileFundamental.detailedOpen, false, `${width}px : seul un événement ouvert`);
       assert.doesNotMatch(mobileFundamental.nonProofText, /Naissance/, `${width}px : titre non répété dans le texte descriptif du panneau`);
       assert.ok(mobileFundamental.proofCount >= 1, `${width}px : justificatif exact consultable depuis l’événement (${mobileFundamental.text})`);
-      assert.match(mobileFundamental.text, /naissance/, `${width}px : document de Naissance accessible dans le panneau`);
+      assert.match(mobileFundamental.text, /naissance/i, `${width}px : justificatif de Naissance accessible dans le panneau (R82 : le document source se consulte depuis son détail)`);
       await page.locator('#personPageTimeline [data-life-event="birth"]').evaluate(button => button.click());
       await page.waitForFunction(() => document.querySelectorAll("#personPageTimeline .timeline-jalon.is-open").length === 0);
     }

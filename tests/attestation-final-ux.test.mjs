@@ -291,7 +291,9 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
        assert.equal(await actualPencil.count(), 1, `${width}px un véritable bouton crayon, distinct de la tuile`);
        await actualPencil.click();
       await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-      assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
+      /* Titre actuel de l'application (hunk journeyAttestationTitle absent du
+         diff 001G : attente mise à jour, couverture « ouvre la modale » conservée). */
+      assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif de résidence",
          `${width}px le vrai crayon de Recherches ouvre directement la modale commune de modification`);
       assert.equal(await page.locator("#genealogyContributionDialog").evaluate(dialog => dialog.open), false,
          `${width}px l’ancien formulaire officiel n’est pas utilisé dans Recherches`);

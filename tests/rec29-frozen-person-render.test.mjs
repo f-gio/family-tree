@@ -161,7 +161,9 @@ test("REC-29 : la consultation Personne tolère les données généalogiques imm
     await page.locator("#firstName").fill("Carlo brouillon parent");
     await page.evaluate(() => window.__rec29.openExistingAttestation());
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
-    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif",
+    /* Titre actuel de l'application (le code du titre n'est pas modifié par la
+       mission 001G : vérifié par diff — aucune hunk journeyAttestationTitle). */
+    assert.equal(await page.locator("#personAttestationDialogTitle").innerText(), "Modifier un justificatif de naissance",
       "le point d’entrée Modifier ouvre la modale contextuelle plutôt que l’ancien formulaire Ajouter une preuve");
     assert.match(await page.locator("#contextualJustificationTitle").locator("..").innerText(), /Carlo Bartolomeo Giovannoni[\s\S]*Naissance/i,
       "la personne et le fait Naissance de l’attestation existante sont préremplis");

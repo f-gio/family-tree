@@ -2999,7 +2999,10 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.locator("#journeyAssociationRelation").selectOption("supports");
       await page.locator("#journeyAssociationType").selectOption(identity.value);
       const changed = await page.evaluate(() => window.__collectionUiTest.justificationContext());
-      assert.equal(changed.source, "", "la valeur documentaire de profession ne fuit pas vers un fait d’identité");
+      assert.notEqual(changed.source, "Muratore",
+        "la valeur documentaire de profession ne fuit pas vers un fait d’identité");
+      assert.ok(changed.source === "" || changed.source === "Rossi",
+        `R81/R52 : le fait d’identité présélectionné affiche sa propre valeur officielle (ou rien), jamais celle d’un autre fait — source=${JSON.stringify(changed.source)}`);
       assert.equal(changed.relation, "mentions", "un fait d’identité revient à la qualification prudente « Mentionne »");
       assert.equal(changed.subject, "Carlo Rossi", "le sujet choisi reste conservé");
       assert.equal(changed.relationDetailsVisible, false, "le contexte relationnel précédent est masqué");

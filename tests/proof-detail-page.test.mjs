@@ -42,7 +42,8 @@ window.__proofPageTest = {
       transcriptionHeads: [], transcriptionRevisions: [],
       genealogyProofs: [proof, { id: relatedProofData.id, data: relatedProofData }],
       genealogyProofRevisions: [{ id: "proof-revision-fixture", objectId: proof.id, eventType: "proof.created", createdAt: firestoreTimestamp, authorUid: "fixture-author" }],
-      factConclusions: [], conclusionRevisions: [], genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
+      factConclusions: [], conclusionRevisions: [], genealogyAssertions: [], genealogyAssertionRevisions: [],
+      genealogyFacts: [], genealogyFactRevisions: [], genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
     };
     genealogyLoaded = true;
     genealogyCollectionsLoaded = new Set(["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyEvents", "genealogyNotifications"]);
@@ -320,7 +321,11 @@ test("la page Preuve restitue chaque origine et conserve les parcours métier", 
       assert.ok(state.technicalSummaryHeight >= 44, `Détails techniques ≥ 44 px à ${width}px`);
     }
     await page.evaluate(() => window.__proofPageTest.setUnassociatedProof());
-    assert.equal(await page.locator("#proofPageBreadcrumb .consultation-breadcrumb-root").textContent(), "Archives", "racine adaptée à une Preuve sans Document parent");
+    /* Libellé racine : la mention « Archives » n'existe plus nulle part dans
+       l'application (vérifié par recherche dépôt) — la racine courante est
+       l'espace Recherches. Couverture conservée : racine rendue, aucun
+       intermédiaire Document fabriqué (ligne suivante). */
+    assert.equal(await page.locator("#proofPageBreadcrumb .consultation-breadcrumb-root").textContent(), "Recherches", "racine adaptée à une Preuve sans Document parent");
     assert.equal(await page.locator("#proofPageBreadcrumb .consultation-breadcrumb-intermediate").count(), 0, "aucun Document non associé proposé");
     assert.match(await page.locator("#proofPageContent").innerText(), /Aucune personne n’est associée à cette preuve/);
     assert.match(await page.locator("#proofPageContent").innerText(), /Aucun document associé à cette preuve/);

@@ -2504,11 +2504,14 @@ function proofFactDisplayLabel(data) {
   if (!String(data?.factType || "").startsWith("person.lifeEvent.")) {
     return documentaryFactLabel(data?.factType) || data?.factId || "Information attestée";
   }
-  const targets = enumerateJustificationTargets({ people, families }).targets;
+  const labelPeople = personPageEditSession?.personId
+    ? [...people.filter(value => value.id !== personPageEditSession.personId), personPageEditSession.draftPerson]
+    : people;
+  const targets = enumerateJustificationTargets({ people: labelPeople, families }).targets;
   const target = targets.find(value => proofFactIdForTarget(value) === data.factId);
   const [collection, entryId] = target?.path?.fields || [];
   const owner = target?.owner?.kind === "person"
-    ? people.find(value => value.id === target.owner.id) : null;
+    ? journeyOwnerRecord(target.owner.id) : null;
   const event = owner?.[collection]?.find(value => value.id === entryId);
   if (event) return journeyLegacyAttestationLabel({ factType: "event", ownerId: owner.id, entryId });
   const eventKind = data.sourceValue && typeof data.sourceValue === "object"
@@ -2516,11 +2519,92 @@ function proofFactDisplayLabel(data) {
   return eventKind ? lifeEventKindLabel(eventKind) || String(eventKind) : "Événement de vie";
 }
 
+/* R80 : un justificatif préparé se présente et s'agit comme un justificatif
+   enregistré — même libellé de fait, même valeur attestée, même qualification,
+   consultation du document source et actions Modifier / Retirer. */
 function personPagePendingResearchMarkup(association) {
-  const targetLabel = journeyComposerTargets().find(target => proofFactIdForTarget(target) === association.factId)?.label
-    || proofFactLabel(association.factType) || "Justificatif";
+  const factLabel = proofFactDisplayLabel({
+    factType: association.factType,
+    factId: association.factId,
+    sourceValue: association.sourceValue ?? null
+  }) || proofFactLabel(association.factType) || "Justificatif";
   const documentItem = documents.find(value => value.id === association.documentId);
-  return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--pending"><strong>${esc(targetLabel)}</strong>${documentItem ? `<span class="person-detail-research-document">${icon("document")}<span>${esc(documentDisplayLabel(documentItem))}</span></span>` : ""}<span class="person-detail-research-meta">Dans le brouillon de la fiche</span>${association.sourceValue ? `<span class="card-meta">${esc(typeof association.sourceValue === "object" ? association.sourceValue.value || "" : association.sourceValue)}</span>` : ""}</article>`;
+  const reference = association.attestationId && association.key
+    ? `${association.attestationId}|${association.key}` : "";
+  const editable = Boolean(reference) && personPageInlineEditing && isAdminUser();
+  const actions = editable
+    ? `<span class="person-detail-research-actions person-detail-research-action">
+        <button class="btn icon-btn person-detail-research-edit" type="button" data-pending-proof-edit="${esc(reference)}" aria-label="Modifier ${esc(factLabel)}" title="Modifier le justificatif">${icon("edit")}</button>
+        <button class="btn icon-btn collection-draft-remove" type="button" data-pending-proof-remove="${esc(reference)}" aria-label="Retirer ${esc(factLabel)} du brouillon" title="Retirer du brouillon">${icon("minus")}</button>
+      </span>`
+    : "";
+  return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--pending">
+      <span class="person-detail-research-information">${documentaryValueMarkup(factLabel, association.sourceValue ?? null, association.referenceDateInfo || null)}</span>
+      ${documentItem ? `<span class="person-detail-research-document">${icon("document")}<span>${esc(documentDisplayLabel(documentItem))}</span></span>` : ""}
+      <span class="person-detail-research-meta">Dans le brouillon de la fiche</span>
+      <span class="person-detail-research-qualification">${documentaryQualificationMarkup(association.relation)}</span>
+      ${actions}
+    </article>`;
+}
+
+function pendingProofReference(reference) {
+  const [attestationId = "", ...rest] = String(reference || "").split("|");
+  return { attestationId, key: rest.join("|") };
+}
+
+/* R80 : ouvre le formulaire commun prérempli pour le justificatif préparé
+   choisi — même mécanisme que la modification d'un justificatif enregistré. */
+function openPendingResearchAssociation(reference) {
+  const { attestationId, key } = pendingProofReference(reference);
+  if (!personPageInlineEditing || !personPageEditSession) {
+    return toast("Ouvrez la fiche Personne en modification pour modifier ce justificatif.", "error");
+  }
+  const stashed = journeyDraftAssociations.get(attestationId);
+  const association = (stashed?.associations || []).find(item => item.key === key);
+  if (!stashed || !association) {
+    return toast("Ce justificatif préparé n’est plus disponible.", "error");
+  }
+  openDocumentCollectionDialog(null, {
+    research: true,
+    personId: personPageEditSession.personId,
+    personDraft: true
+  });
+  journeyAttestationDraft.documentIds = [...(stashed.documentIds || [])];
+  journeyAttestationDraft.associations = (stashed.associations || []).map(item => ({ ...item }));
+  journeyAttestationDraft.removedExisting = (stashed.removedExisting || []).map(item => ({ ...item }));
+  journeyAttestationDraft.composerDocumentId = association.documentId || "";
+  journeyAttestationDraft.step = "informations";
+  journeyAttestationDraft.panel = "info";
+  journeyAttestationDraft.collectionAction = "justify";
+  renderJourneyDocumentSelection();
+  renderJourneyAssociationList();
+  editJourneyAssociation(key);
+  refreshCollectionNavigation();
+}
+
+/* R80 : retrait d'un justificatif préparé, directement depuis la fiche. */
+function stagePendingResearchRemoval(reference) {
+  const { attestationId, key } = pendingProofReference(reference);
+  const stashed = journeyDraftAssociations.get(attestationId);
+  const association = (stashed?.associations || []).find(item => item.key === key);
+  if (!stashed || !association) {
+    return toast("Ce justificatif préparé n’est plus disponible.", "error");
+  }
+  if (association.existing && !window.confirm(
+    `Retirer l’information « ${association.factLabel || association.factType || "ce justificatif"} » ? Elle sera supprimée à l’enregistrement, avec sa Preuve.`)) return;
+  const kept = stashed.associations.filter(item => item.key !== key);
+  if (!kept.length && !(stashed.removedExisting || []).length) {
+    journeyDraftAssociations.delete(attestationId);
+    personPageEditSession?.pendingAssociationIds.delete(attestationId);
+  } else {
+    journeyDraftAssociations.set(attestationId, { ...stashed, associations: kept });
+  }
+  if (personPageEditSession) {
+    renderPersonDocuments(personPageEditSession.personId);
+  }
+  toast(association.existing
+    ? "Justificatif retiré : il sera supprimé à l’enregistrement."
+    : "Justificatif retiré du brouillon.", "info");
 }
 
 function renderPersonDocuments(personId) {
@@ -2683,8 +2767,9 @@ function personPageEventDocuments(item, event) {
 
 function personPageEventFactIds(item, event) {
   const targets = enumerateJustificationTargets({ people: [item], families }).targets.filter(target => {
-    if (event.type === "birth") return target.targetType === "person.birth.date";
-    if (event.type === "death") return target.targetType === "person.death.date";
+    if (event.type === "birth") return target.targetType.startsWith("person.birth.");
+    if (event.type === "death") return personPageVitalFactTargetFilter(target.targetType)
+      && target.targetType.startsWith("person.death.");
     if (event.type === "union") {
       const familyId = String(event.id).startsWith("union-") ? String(event.id).slice("union-".length) : "";
       return target.owner?.kind === "family" && target.owner.id === familyId
@@ -2728,18 +2813,39 @@ function personPageEventLegacyRows(item, event) {
   });
 }
 
+/* R71 : UNE logique de comptage partagée par la frise, les cartes du Parcours
+   détaillé et les cartes Famille. Compte les justificatifs distincts et actifs
+   rattachés au fait : attestations historiques, preuves persistées et
+   justificatifs préparés dans le brouillon — jamais les mentions ou les
+   relevés sans rattachement, jamais deux fois un même justificatif. */
+function activeJustificationCount(item, { factIds = [], proofs = [], legacyRows = [] } = {}) {
+  const linkedProofIds = new Set(proofs.map(record => record.id));
+  const linkedLegacyProofIds = new Set(legacyRows.flatMap(row => row.attestation?.proofIds || []));
+  const legacyCount = legacyRows
+    .filter(row => !(row.attestation?.proofIds || []).some(id => linkedProofIds.has(id))).length;
+  const independentProofCount = proofs
+    .filter(record => !linkedLegacyProofIds.has(record.id)).length;
+  const pendingCount = personPagePendingAssociationsForFacts(item, factIds).length;
+  return legacyCount + independentProofCount + pendingCount;
+}
+
+/* Décès et naissance : TOUS les attributs du fait entrent dans son compteur
+   (date, lieu), à l'exclusion des états de vie à une date, qui restent des
+   faits autonomes distincts. */
+function personPageVitalFactTargetFilter(type) {
+  if (type.startsWith("person.birth.")) return true;
+  if (type.startsWith("person.death.")) {
+    return !["person.death.aliveAt", "person.death.deceasedAt"].includes(type);
+  }
+  return false;
+}
+
 function personPageEventActiveJustificationCount(item, event) {
   const factIds = personPageEventFactIds(item, event);
   const proofs = personPageEventProofs(item, event)
     .filter(record => genealogyRecordData(record).technicalStatus !== "historical");
-  const linkedProofIds = new Set(proofs.map(record => record.id));
   const legacyRows = personPageEventLegacyRows(item, event);
-  const linkedLegacyProofIds = new Set(legacyRows.flatMap(row => row.attestation.proofIds || []));
-  const legacyCount = legacyRows.filter(row => !(row.attestation.proofIds || []).some(id => linkedProofIds.has(id))).length;
-  const independentProofCount = proofs.filter(record => !linkedLegacyProofIds.has(record.id)).length;
-  const pendingCount = personPagePendingAssociationsForFacts(item, factIds)
-    .length;
-  return legacyCount + independentProofCount + pendingCount;
+  return activeJustificationCount(item, { factIds, proofs, legacyRows });
 }
 
 function personPageEventProofs(item, event) {
@@ -2747,8 +2853,9 @@ function personPageEventProofs(item, event) {
   const familyId = event.type === "union" && String(event.id).startsWith("union-")
     ? String(event.id).slice("union-".length) : "";
   const targetIds = targets.filter(target => {
-    if (event.type === "birth") return target.targetType === "person.birth.date";
-    if (event.type === "death") return target.targetType === "person.death.date";
+    if (event.type === "birth") return target.targetType.startsWith("person.birth.");
+    if (event.type === "death") return personPageVitalFactTargetFilter(target.targetType)
+      && target.targetType.startsWith("person.death.");
     if (event.type === "union") return target.owner?.kind === "family" && target.owner.id === familyId
       && target.targetType.startsWith("family.union.");
     if (event.type === "journey-event") return target.owner?.id === item.id
@@ -2757,7 +2864,9 @@ function personPageEventProofs(item, event) {
   }).map(proofFactIdForTarget);
   if (["birth", "death"].includes(event.type)) targetIds.push(`fact~person~${item.id}~${event.type}`);
   const factProofs = genealogyProofsForFact(genealogyRecords.genealogyProofs, targetIds)
-    .filter(record => !familyId || genealogyRecordData(record).familyId === familyId);
+    /* La cible encode déjà le Foyer : un justificatif créé depuis la fiche
+       Personne sur le fait union reste rattaché même sans familyId porté. */
+    .filter(record => !familyId || (genealogyRecordData(record).familyId ?? familyId) === familyId);
   const explicitlyLinkedLegacyProofIds = new Set(personPageEventLegacyRows(item, event)
     .flatMap(row => row.attestation.proofIds || []));
   const legacyProofs = genealogyRecords.genealogyProofs
@@ -2803,11 +2912,25 @@ function attestationCountMarkup(count, className = "") {
 }
 
 function familyAttestationCounterData(kind, family, relative) {
-  const attestations = kind === "partner"
-    ? lifeAttestations({ attestations: family.marriageAttestations })
-    : lifeAttestations({ attestations: relative.birthAttestations });
-  const docs = [...new Set(attestations.flatMap(value => value.documentIds || []))].filter(id => documents.some(record => record.id === id));
-  return { count: attestations.length, docs };
+  if (!family || !relative) return null;
+  /* R71 : les cartes Famille utilisent la même résolution que la frise —
+     union pour un partenaire, naissance pour un enfant. */
+  const event = kind === "partner"
+    ? { type: "union", id: `union-${family.id}`, entryId: family.id }
+    : { type: "birth", id: relative.id, entryId: relative.id };
+  const factIds = personPageEventFactIds(relative, event);
+  const proofs = personPageEventProofs(relative, event)
+    .filter(record => genealogyRecordData(record).technicalStatus !== "historical");
+  const legacyRows = genealogyLegacyAttestationsForPerson(relative, [family])
+    .filter(row => kind === "partner"
+      ? row.field === "marriageAttestations" && row.ownerId === family.id
+      : row.field === "birthAttestations" && row.ownerId === relative.id);
+  const count = activeJustificationCount(relative, { factIds, proofs, legacyRows });
+  const docs = [...new Set([
+    ...proofs.map(record => genealogyRecordData(record).documentId),
+    ...legacyRows.flatMap(row => row.attestation?.documentIds || [])
+  ])].filter(id => documents.some(record => record.id === id));
+  return { count, docs };
 }
 
 function familyCounterMarkup(counter) {
@@ -3240,6 +3363,32 @@ function eventIdForJourneyKind(kind, item) {
   return ["birth", "death"].includes(kind) ? kind : item?.id || "";
 }
 
+/* R71/R78 : compteur d'une entrée du Parcours détaillé, aligné sur la liste
+   réellement accessible depuis ce fait (preuves persistées, attestations
+   historiques, justificatifs préparés dans le brouillon). */
+function journeyEntryActiveJustificationCount(item, kind, entryId) {
+  if (!item?.id || !entryId) return 0;
+  if (["birth", "death", "marriage"].includes(kind)) {
+    const eventType = kind === "marriage" ? "union" : kind;
+    const eventId = eventType === "union" ? `union-${entryId}` : eventIdForJourneyKind(eventType, item);
+    return personPageEventActiveJustificationCount(item, { type: eventType, id: eventId, entryId });
+  }
+  const collection = ({ residence: "residences", profession: "professions", event: "lifeEvents" })[kind];
+  if (!collection) return 0;
+  const factIds = journeyEntryProofFactIds(item, kind, entryId);
+  const removed = personPagePendingRemovedProofIds();
+  const entry = (Array.isArray(item[collection]) ? item[collection] : [])
+    .find(value => value.id === entryId) || {};
+  const linkedProofIds = (entry.proofIds || []).filter(id => !removed.has(id));
+  const resolvedIds = [...new Set([...factIds, ...linkedProofIds])];
+  const proofs = genealogyProofsForFact(genealogyRecords.genealogyProofs, resolvedIds)
+    .filter(record => genealogyRecordData(record).technicalStatus !== "historical"
+      && !removed.has(record.id));
+  const legacyRows = genealogyLegacyAttestationsForPerson(item, personPageEditFamilies())
+    .filter(row => row.field === collection && row.entryId === entryId);
+  return activeJustificationCount(item, { factIds: resolvedIds, proofs, legacyRows });
+}
+
 function journeyPendingFactLinks(item, factIds) {
   return personPagePendingAssociationsForFacts(item, factIds).map(association => {
     const documentItem = documents.find(value => value.id === association.documentId);
@@ -3420,7 +3569,9 @@ function journeyEntrySummary(kind, entry) {
 function journeyEntryMarkup(kind, entry, item, { editable = false } = {}) {
   const attestations = lifeAttestations(entry);
   const editingAttestation = Boolean(editable && journeyEditor?.type === "attestation" && journeyEditor.entryId === entry.id);
-  const countLabel = attestationCountMarkup(attestations.length, "life-entry-meta life-entry-attestation-count");
+  const countLabel = attestationCountMarkup(
+    journeyEntryActiveJustificationCount(item, kind, entry.id),
+    "life-entry-meta life-entry-attestation-count");
   const eventPlaceText = kind === "event" ? compactJourneyEventPlace(entry) : "";
   const attestationContent = journeyAttestationsMarkup(kind, entry, item, { editable });
   const extraFacts = journeyEntryFactsMarkup(kind, entry);
@@ -5048,6 +5199,29 @@ let journeyAttestationReturnValues = null;
 let journeyAttestationReturnEditor = null;
 let journeyAttestationDraftToken = "";
 let journeyAttestationAwaitingNewDocument = false;
+/* R77 : la validation d'un justificatif provoque des ré-rendus différés
+   (abonnements). La position capturée à l'ouverture est donc réappliquée au
+   prochain rendu de la fiche, sans jamais réapparaître au-delà de la fenêtre
+   de retour ni gêner une navigation ultérieure. */
+let pendingPersonPageScrollRestore = null;
+
+function queuePersonPageScrollRestore(snapshot) {
+  pendingPersonPageScrollRestore = snapshot
+    ? { snapshot, personId: activePersonPageItem?.id || "", until: Date.now() + 2500 }
+    : null;
+}
+
+function consumePersonPageScrollRestore() {
+  const pending = pendingPersonPageScrollRestore;
+  if (!pending) return false;
+  if (Date.now() > pending.until || (pending.personId && activePersonPageItem?.id !== pending.personId)) {
+    pendingPersonPageScrollRestore = null;
+    return false;
+  }
+  pendingPersonPageScrollRestore = null;
+  restorePersonPageScroll(pending.snapshot);
+  return true;
+}
 
 function journeyAttestationDraftTokenFor() {
   const editor = journeyEditor || {};
@@ -5269,9 +5443,20 @@ function journeyComposerTargets() {
   const targetPeople = personPageDraft
     ? [...people.filter(value => value.id !== subject.id), personPageDraft]
     : people;
-  return enumerateJustificationTargets({
-    people: targetPeople, families, includeFamilyTargets: false
-  }).targets.filter(target => target.owner.kind === "person" && target.owner.id === subject.id);
+  const enumerated = enumerateJustificationTargets({
+    people: targetPeople, families, includeFamilyTargets: true
+  }).targets;
+  /* R81 : le référentiel commun reprend exactement ce que la fiche Personne
+     permet de justifier. Les unions de la personne sont justifiables depuis la
+     modale « Détails de la relation » : elles doivent donc l'être aussi depuis
+     Justifier, avec le même identifiant de fait. Les autres cibles de Foyer
+     restent hors sujet (la filiação est couverte par les relations précises). */
+  const subjectFamilies = new Set(families
+    .filter(family => (family.partnerIds || []).includes(subject.id))
+    .map(family => family.id));
+  return enumerated.filter(target => target.owner.kind === "person" && target.owner.id === subject.id
+    || (target.owner.kind === "family" && subjectFamilies.has(target.owner.id)
+      && target.targetType.startsWith("family.union.")));
 }
 
 function journeyAttestedPrefillForTarget(target) {
@@ -5675,36 +5860,110 @@ function journeyPersonPickRowMarkup({ key, label, selected = false, detail = "",
     </button>`;
 }
 
+/* Personne réellement affichée : le brouillon de la session de modification
+   prime sur la collection — les faits créés pendant la session sont donc
+   immédiatement proposés (R81/R78). */
+function journeyOwnerRecord(ownerId) {
+  if (!ownerId) return null;
+  if (activePersonPageItem?.id === ownerId) return activePersonPageItem;
+  if (personPageEditSession?.personId === ownerId) return personPageEditSession.draftPerson;
+  return people.find(value => value.id === ownerId) || null;
+}
+
 function journeyFactTypeForTarget(target) {
   const type = target.targetType || "";
   const fields = target.path?.fields || [];
-  if (type.startsWith("person.birth.")) return { key: "birth", label: "Naissance", category: "birth", factKey: `${target.owner.id}:birth` };
+  if (type.startsWith("person.birth.")) return { key: "birth", label: "Naissance", category: "birth", factKey: `${target.owner.id}:birth`, factLabel: "Naissance" };
   if (type === "person.death.aliveAt" || type === "person.death.deceasedAt") {
-    return { key: type, label: target.label || proofFactLabel(type), category: "death", factKey: target.id };
+    return { key: type, label: target.label || proofFactLabel(type), category: "death", factKey: target.id, factLabel: target.label || proofFactLabel(type) };
   }
-  if (type.startsWith("person.death.")) return { key: "death", label: "Décès", category: "death", factKey: `${target.owner.id}:death` };
+  if (type.startsWith("person.death.")) return { key: "death", label: "Décès", category: "death", factKey: `${target.owner.id}:death`, factLabel: "Décès" };
   if (type.startsWith("family.union.end")) {
-    return { key: "union-end", label: "Fin d’union", category: "family", factKey: `${target.owner.id}:union-end` };
+    return { key: "union-end", label: "Fin d’union", category: "family", factKey: `${target.owner.id}:union-end`, factLabel: "Fin d’union" };
   }
-  if (type.startsWith("family.union.")) return { key: "marriage", label: "Mariage", category: "family", factKey: `${target.owner.id}:marriage` };
+  if (type.startsWith("family.union.")) return { key: "marriage", label: "Mariage", category: "family", factKey: `${target.owner.id}:marriage`, factLabel: "Mariage" };
   if (type.startsWith("person.residence.")) {
-    return { key: "residence", label: "Résidence", category: "residence", factKey: `${target.owner.id}:${type}:residence:${fields[1] || ""}` };
+    return { key: "residence", label: "Résidence", category: "residence", factKey: `${target.owner.id}:residence:${fields[1] || ""}`, factLabel: target.label };
   }
   if (type.startsWith("person.profession.")) {
-    return { key: "profession", label: "Profession / activité", category: "profession", factKey: `${target.owner.id}:${type}:profession:${fields[1] || ""}` };
+    return { key: "profession", label: "Profession / activité", category: "profession", factKey: `${target.owner.id}:profession:${fields[1] || ""}`, factLabel: target.label };
   }
   if (type.startsWith("person.lifeEvent.")) {
-    const event = people.find(value => value.id === target.owner.id)?.lifeEvents?.find(value => value.id === fields[1]);
+    const event = journeyOwnerRecord(target.owner.id)?.lifeEvents?.find(value => value.id === fields[1]);
+    const kind = event?.kind || "other";
     const label = event ? journeyLegacyAttestationLabel({ factType: "event", ownerId: target.owner.id, entryId: event.id })
       : target.label || "Événement personnalisé";
+    /* R81 : UNE entrée du parcours = UN fait, avec le type réel comme intitulé
+       de catégorie — jamais une catégorie par attribut (date, lieu…). */
     return {
-      key: `event:${event?.kind || "custom"}:${event?.kind === "other" ? event.label || "" : ""}`,
-      label, category: "journey", factKey: `${target.owner.id}:${type}:event:${fields[1] || ""}`,
-      eventKind: event?.kind || ""
+      key: `event:${kind}`,
+      label: lifeEventKindLabel(kind) || (kind === "other" ? "Événement personnalisé" : label),
+      category: "journey",
+      factKey: `${target.owner.id}:lifeEvent:${fields[1] || ""}`,
+      factLabel: label,
+      eventKind: event?.kind || kind
     };
   }
   const category = justificationTargetCategory(type);
-  return { key: `target:${type}`, label: target.label || type, category, factKey: target.id };
+  return { key: `target:${type}`, label: target.label || type, category, factKey: target.id, factLabel: target.label || type };
+}
+
+/* R81 : une cible n'est un fait justifiable que si un emplacement réel existe.
+   Les cibles de déclaration sans fait sous-jacent (chemin vide) décrivent une
+   information à relever : elles orientent vers Relever, jamais vers Justifier. */
+function journeyTargetIsJustifiableFact(target) {
+  if (JOURNEY_RELATION_FACT_KINDS.includes(target.targetType)) return true;
+  const fields = target?.path?.fields;
+  if (Array.isArray(fields) && fields.length) return true;
+  return target?.valueType === "reference-date";
+}
+
+/* Date/lieu portés par les cibles d'un fait scalaire : servent uniquement à
+   distinguer plusieurs faits d'un même type, jamais à créer une catégorie. */
+function journeyTargetDateHint(target) {
+  if (!target || target.valueType !== "date") return "";
+  const value = target.value;
+  const structured = value && typeof value === "object" && Object.hasOwn(value, "structured")
+    && Array.isArray(value.legacy) ? value.structured : value;
+  if (structured && typeof structured === "object") {
+    const formatted = formatGenealogyDate(structured);
+    return formatted === "—" ? "" : formatted;
+  }
+  if (value && typeof value === "object" && Array.isArray(value.legacy)) {
+    const text = value.legacy.map(entry => entry?.value).find(entry => typeof entry === "string" && entry.trim());
+    const date = text ? legacyGenealogyDate(text) : null;
+    const formatted = date ? formatGenealogyDate(date) : "";
+    return formatted === "—" ? "" : formatted;
+  }
+  return "";
+}
+
+function journeyFactOptionLabel(fact, primary, targets) {
+  const base = fact.factLabel || primary?.label || "Justificatif";
+  if (fact.factLabel && primary && fact.factLabel === primary.label) return base;
+  const dateTarget = targets.find(target => target.valueType === "date");
+  const placeTarget = targets.find(target => target.valueType === "place");
+  const placeText = placeTarget?.value && typeof placeTarget.value === "object"
+    ? String(placeTarget.value.text || "").trim() : "";
+  const hint = [journeyTargetDateHint(dateTarget), placeText].filter(Boolean).join(" · ");
+  return hint ? `${base} · ${hint}` : base;
+}
+
+/* Cible retenue pour un fait : la même que celle préremplie depuis un fait de
+   la fiche Personne, pour que les deux points d'entrée produisent exactement
+   le même rattachement (R72/R81). */
+const JOURNEY_PREFERRED_TARGET_TYPES = Object.freeze({
+  profession: "person.profession.label",
+  residence: "person.residence.place",
+  birth: "person.birth.date",
+  death: "person.death.date",
+  marriage: "family.union.date"
+});
+
+function journeyPreferredTargetType(groupKey = "") {
+  const key = String(groupKey);
+  if (key.startsWith("event:")) return "person.lifeEvent.label";
+  return JOURNEY_PREFERRED_TARGET_TYPES[key] || "";
 }
 
 function journeyFactChoiceGroups() {
@@ -5714,29 +5973,29 @@ function journeyFactChoiceGroups() {
     const descriptor = relationTarget
       ? {
           key: `relation:${target.targetType}`,
-          label: journeyRelationKindLabel(target.targetType, person(journeyParseSubjectKey(journeyAttestationDraft.composerSubject)?.id)) || target.label,
+          label: journeyRelationFactTypeLabel(target.targetType, journeyParseSubjectKey(journeyAttestationDraft.composerSubject)) || target.label,
           category: "family",
           factKey: target.id,
+          factLabel: target.label,
           relationKind: target.targetType
         }
       : journeyFactTypeForTarget(target);
+    if (!journeyTargetIsJustifiableFact(target)) continue;
     if (!byType.has(descriptor.key)) byType.set(descriptor.key, { ...descriptor, facts: new Map() });
     const type = byType.get(descriptor.key);
-    if (target.valueState === "absent"
-      && !["person.death.aliveAt", "person.death.deceasedAt"].includes(target.targetType)) continue;
-    const fact = type.facts.get(descriptor.factKey) || { key: descriptor.factKey, targets: [] };
+    const fact = type.facts.get(descriptor.factKey) || { key: descriptor.factKey, targets: [], factLabel: descriptor.factLabel };
     fact.targets.push(target);
     type.facts.set(descriptor.factKey, fact);
   }
   const subject = journeyParseSubjectKey(journeyAttestationDraft.composerSubject);
   if (subject?.kind === "person") {
     const standaloneTypes = [
-      { key: "birth", label: "Naissance", category: "birth", targetType: "person.birth.date" },
-      { key: "death", label: "Décès", category: "death", targetType: "person.death.date" },
-      { key: "person.death.aliveAt", label: "Vivant à cette date", category: "death", targetType: "person.death.aliveAt" },
-      { key: "person.death.deceasedAt", label: "Déjà décédé à cette date", category: "death", targetType: "person.death.deceasedAt" },
-      { key: "residence", label: "Résidence", category: "residence", targetType: "person.residence.place" },
-      { key: "profession", label: "Profession / activité", category: "profession", targetType: "person.profession.label" }
+      { key: "birth", label: "Naissance", category: "birth", targetType: "person.birth.date", factLabel: "Naissance" },
+      { key: "death", label: "Décès", category: "death", targetType: "person.death.date", factLabel: "Décès" },
+      { key: "person.death.aliveAt", label: "Vivant à cette date", category: "death", targetType: "person.death.aliveAt", factLabel: "Vivant à cette date" },
+      { key: "person.death.deceasedAt", label: "Déjà décédé à cette date", category: "death", targetType: "person.death.deceasedAt", factLabel: "Déjà décédé à cette date" },
+      { key: "residence", label: "Résidence", category: "residence", targetType: "person.residence.place", factLabel: "Résidence" },
+      { key: "profession", label: "Profession / activité", category: "profession", targetType: "person.profession.label", factLabel: "Profession / activité" }
     ];
     for (const type of standaloneTypes) {
       if (!byType.has(type.key)) byType.set(type.key, {
@@ -5753,6 +6012,7 @@ function journeyFactChoiceGroups() {
         factKey: "",
         targetType: "person.lifeEvent.date",
         eventKind,
+        factLabel: eventKind === "other" ? "Événement personnalisé" : lifeEventKindLabel(eventKind),
         facts: new Map(),
         synthetic: true
       });
@@ -5767,11 +6027,29 @@ function journeyFactChoiceGroups() {
   };
   return [...byType.values()].map(type => ({
     ...type,
-    facts: [...type.facts.values()].map(fact => ({
-      ...fact,
-      target: fact.targets.slice().sort((left, right) => targetPriority(left) - targetPriority(right))[0]
-    }))
+    facts: [...type.facts.values()].map(fact => {
+      const preferredType = journeyPreferredTargetType(type.key);
+      const target = fact.targets.slice().sort((left, right) => {
+        if (preferredType) {
+          const leftRank = left.targetType === preferredType ? 0 : 1;
+          const rightRank = right.targetType === preferredType ? 0 : 1;
+          if (leftRank !== rightRank) return leftRank - rightRank;
+        }
+        return targetPriority(left) - targetPriority(right);
+      })[0];
+      return { ...fact, target, label: journeyFactOptionLabel(fact, target, fact.targets) };
+    })
   }));
+}
+
+/* Intitulé général d'une famille de relations : le fait précis reste exprimé
+   en langage naturel dans le second sélecteur (R81). */
+function journeyRelationFactTypeLabel(kind, subject) {
+  if (kind === "family.parentChild.parent") return "Enfants";
+  if (kind === "family.parentChild.child") return "Parents";
+  if (kind === "family.sibling") return "Frères et sœurs";
+  if (kind === "family.union.spouse") return "Conjoints";
+  return journeyRelationKindLabel(kind, subject);
 }
 
 function journeySyntheticTargetForType(type) {
@@ -5828,21 +6106,104 @@ function journeyAssociationTypeOptionsMarkup() {
   return `<option value="">Choisissez un type d’information…</option>${body}`;
 }
 
+/* R81 : valeur d'option du sélecteur de fait — l'identité réelle et stable du
+   fait, jamais son type seul. Les relations portent leur extrémité. */
+function journeySelectedFactValue(fact, group) {
+  if (!fact?.target) return "";
+  return group?.relationKind ? `relation:${group.relationKind}|${fact.target.id}` : fact.target.id;
+}
+
+function journeyRelationSecondId(kind, target) {
+  const value = target?.value || {};
+  if (kind === "family.parentChild.parent") return value.childId || "";
+  if (kind === "family.parentChild.child") return value.parentId || "";
+  if (kind === "family.sibling") return (value.personIds || []).find(id => id !== target.owner?.id) || "";
+  if (kind === "family.union.spouse") return (value.partnerIds || []).find(id => id !== target.owner?.id) || "";
+  return "";
+}
+
+/** R81 : le second sélecteur n'offre que des faits réels. Un fait unique est
+    présélectionné ; plusieurs faits exigent un choix explicite ; aucun fait
+    n'autorise la création — l'information relève alors de « Relever ». */
+function journeyNormalizeComposerFactSelection() {
+  const draft = journeyAttestationDraft;
+  const group = journeyFactChoiceGroups().find(value => value.key === draft.composerFactType);
+  if (!group) return group;
+  const editingSynthetic = Boolean(draft.editingAssociationKey && draft.composerFactId
+    && draft.composerSyntheticTarget && draft.composerSyntheticTarget.id === draft.composerFactId);
+  if (!group.facts.length) {
+    if (!editingSynthetic) {
+      draft.composerFactId = "";
+      draft.composerSyntheticTarget = null;
+    }
+    return group;
+  }
+  const values = group.facts.map(fact => journeySelectedFactValue(fact, group));
+  if (draft.composerFactId && values.includes(draft.composerFactId)) return group;
+  if (group.facts.length > 1) {
+    draft.composerFactId = group.relationKind ? `relation:${group.relationKind}` : "";
+    draft.composerSyntheticTarget = null;
+    return group;
+  }
+  draft.composerFactId = values[0];
+  draft.composerSyntheticTarget = null;
+  if (group.relationKind) {
+    draft.composerSecondId = journeyRelationSecondId(group.relationKind, group.facts[0].target);
+  }
+  return group;
+}
+
+/* Préremplissage R52 dès qu'un fait concret est sélectionné, y compris par
+   présélection automatique d'un fait unique. */
+function journeyApplyFactSelectionEffects() {
+  const draft = journeyAttestationDraft;
+  const group = journeyFactChoiceGroups().find(value => value.key === draft.composerFactType);
+  if (!group) return null;
+  const chosen = group.facts.find(fact => journeySelectedFactValue(fact, group) === draft.composerFactId) || null;
+  if (!chosen) return null;
+  applyJourneyAttestedPrefill(chosen.target);
+  if (justificationTargetCategory(chosen.target.targetType) === "identity" && draft.composerRelation === "supports") {
+    draft.composerRelation = "mentions";
+  }
+  if (chosen.target.targetType.startsWith("person.lifeEvent.")) {
+    const event = journeyOwnerRecord(chosen.target.owner?.id)?.lifeEvents
+      ?.find(entry => entry.id === chosen.target.path?.fields?.[1]);
+    if (event?.kind) draft.composerEventKind = event.kind;
+  }
+  return chosen;
+}
+
 function journeyAssociationFactOptionsMarkup() {
   const draft = journeyAttestationDraft;
   const group = journeyFactChoiceGroups().find(value => value.key === draft.composerFactType);
   if (!group || !group.facts.length) return "";
-  return `<option value="">Aucun rattachement</option>${group.facts.map(fact => {
-    const target = fact.target;
-    const value = group.relationKind ? `relation:${group.relationKind}|${target.id}` : target.id;
-    const label = target.label || group.label;
+  const placeholder = group.facts.length > 1
+    ? `<option value="">Choisissez le fait précis à justifier…</option>` : "";
+  return `${placeholder}${group.facts.map(fact => {
+    const value = journeySelectedFactValue(fact, group);
+    const label = fact.label || fact.target?.label || group.label;
     return `<option value="${esc(value)}"${draft.composerFactId === value ? " selected" : ""}>${esc(label)}</option>`;
   }).join("")}`;
 }
 
 function journeyAssociationFactLinkMarkup() {
+  const draft = journeyAttestationDraft;
+  const group = journeyFactChoiceGroups().find(value => value.key === draft.composerFactType);
+  if (!group) return "";
+  if (!group.facts.length) {
+    const editingSynthetic = Boolean(draft.editingAssociationKey && draft.composerFactId
+      && draft.composerSyntheticTarget && draft.composerSyntheticTarget.id === draft.composerFactId);
+    if (editingSynthetic) return "";
+    /* Le champ de rattachement n'existe pas : il n'y a aucun fait. L'orientation
+       est affichée à sa place pour ne jamais laisser une création sans fait. */
+    return `<div class="attestation-field attestation-fact-missing" data-journey-fact-missing>
+      <div class="attestation-field-body">
+        <p class="card-meta" role="status">Aucun fait de ce type n’est encore enregistré pour cette personne.
+        Justifier exige un fait précis : utilisez « Relever » pour conserver cette information sans rattachement.</p>
+      </div>
+    </div>`;
+  }
   const options = journeyAssociationFactOptionsMarkup();
-  if (!options) return "";
   return `<div class="attestation-field attestation-fact-link-field" data-journey-fact-link-field>
     <div class="attestation-field-body">
       <label class="attestation-field-label" for="journeyAssociationFact">Rattacher à un fait existant</label>
@@ -6320,6 +6681,10 @@ function renderJourneyRelationPhrase() {
 }
 
 function renderJourneyAssociationFactOptions() {
+  /* R81 : la normalisation garantit qu'une création ne repose jamais sur un
+     identifiant synthétique — un fait unique est présélectionné, plusieurs
+     faits demandent un choix explicite. */
+  journeyNormalizeComposerFactSelection();
   const typeSelect = $("journeyAssociationType");
   if (typeSelect) {
     const options = journeyAssociationTypeOptionsMarkup();
@@ -6332,11 +6697,8 @@ function renderJourneyAssociationFactOptions() {
   if (select) {
     const selectedType = journeyFactChoiceGroups().find(value => value.key === journeyAttestationDraft.composerFactType);
     const selectedFact = selectedType?.facts.find(fact =>
-      (selectedType.relationKind ? `relation:${selectedType.relationKind}|${fact.target.id}` : fact.target.id)
-        === journeyAttestationDraft.composerFactId);
-    select.value = selectedFact
-      ? selectedType.relationKind ? `relation:${selectedType.relationKind}|${selectedFact.target.id}` : selectedFact.target.id
-      : "";
+      journeySelectedFactValue(fact, selectedType) === journeyAttestationDraft.composerFactId);
+    select.value = selectedFact ? journeySelectedFactValue(selectedFact, selectedType) : "";
   }
   renderJourneyReferenceDateVisibility();
   renderJourneyRelationBlockVisibility();
@@ -6658,9 +7020,13 @@ function addJourneyAssociation() {
     journeyFocusError("association");
     return false;
   }
-  /* 2. Information */
+  /* 2. Information — R81 : une création Justifier exige un fait précis. */
   if (!draft.composerFactId) {
-    showJourneyError("association", "Choisissez une information dans la liste.");
+    const missingFact = Boolean(draft.composerFactType)
+      && !journeyFactChoiceGroups().find(value => value.key === draft.composerFactType)?.facts.length;
+    showJourneyError("association", missingFact
+      ? "Aucun fait correspondant n’est enregistré : utilisez « Relever » pour enregistrer cette information sans rattachement."
+      : "Choisissez le fait précis à justifier dans la liste.");
     journeyFocusError("association");
     return false;
   }
@@ -7280,7 +7646,9 @@ function openDocumentCollectionDialog(documentId, { research = false, personId =
   journeyAttestationDialogReturnSelector = contextPerson
     ? personDraft ? "#genealogyProposeProofForPersonBtn" : `[data-person-research-collect="${CSS.escape(contextPerson.id)}"]`
     : `[data-collect-from-document]`;
-  journeyAttestationDialogScrollSnapshot = null;
+  /* R77 : la position de la fiche est capturée pour la restituer à la
+     fermeture, y compris pour le parcours documentaire de la fiche Personne. */
+  journeyAttestationDialogScrollSnapshot = personDraft ? personPageScrollSnapshot() : null;
   $("personAttestationDialog").showModal();
   refreshCollectionNavigation();
   $("personAttestationDialogTitle").focus({ preventScroll: true });
@@ -7410,11 +7778,22 @@ function closeJourneyAttestationDialog() {
   journeyAttestationDialogReturnFocus = null;
   journeyAttestationDialogReturnSelector = "";
   journeyAttestationDialogScrollSnapshot = null;
+  /* R77 : si un ré-rendu différé survient juste après la fermeture, la
+     position de navigation revient à celle capturée à l'ouverture. */
+  queuePersonPageScrollRestore(scrollSnapshot);
   requestAnimationFrame(() => {
     restorePersonPageScroll(scrollSnapshot);
     const target = returnFocus?.isConnected ? returnFocus : returnSelector ? document.querySelector(returnSelector) : null;
     target?.focus({ preventScroll: true });
   });
+  /* Le navigateur rétablit le focus de la modale après notre premier passage :
+     une seconde application courte ancre définitivement la position sur le
+     fait d'origine, sans attendre un ré-rendu différé. */
+  if (scrollSnapshot) {
+    setTimeout(() => {
+      if (!document.querySelector("dialog[open]")) restorePersonPageScroll(scrollSnapshot);
+    }, 160);
+  }
 }
 
 /* Lecture commune des professions : une seule représentation officielle par fait.
@@ -8205,6 +8584,11 @@ function renderPersonPage(item, returnContext = null, preserveScroll = false, re
   }
   if (!samePageVisible) requestAnimationFrame(() => $("personPageBackBtn").focus({ preventScroll: true }));
   requestAnimationFrame(() => requestAnimationFrame(observePersonPageStickyActions));
+  /* R77 : un ré-rendu différé juste après la validation d'un justificatif ne
+     déplace pas l'utilisateur — la position de navigation est réappliquée. */
+  if (pendingPersonPageScrollRestore) {
+    requestAnimationFrame(() => consumePersonPageScrollRestore());
+  }
 }
 
 function openPersonPage(item, returnContext = null) {
@@ -8769,6 +9153,10 @@ function handlePersonPageContentClick(event) {
   if (associationEdit) return editJourneyAssociation(associationEdit.dataset.journeyAssociationEdit);
   const associationRemove = event.target.closest("[data-journey-association-remove]");
   if (associationRemove) return removeJourneyAssociation(associationRemove.dataset.journeyAssociationRemove);
+  const pendingProofEdit = event.target.closest("[data-pending-proof-edit]");
+  if (pendingProofEdit) return openPendingResearchAssociation(pendingProofEdit.dataset.pendingProofEdit);
+  const pendingProofRemove = event.target.closest("[data-pending-proof-remove]");
+  if (pendingProofRemove) return stagePendingResearchRemoval(pendingProofRemove.dataset.pendingProofRemove);
   const journeyOpenSource = event.target.closest("[data-journey-open-source]");
   if (journeyOpenSource) return openGenealogyItem("source", journeyOpenSource.dataset.journeyOpenSource, null, null, personPageContext());
   const journeySummary = event.target.closest(".life-entry > summary");
@@ -9096,17 +9484,16 @@ $("personAttestationDialog").addEventListener("change", event => {
       draft.composerAttestedPlaceInfo = null;
       draft.composerReferenceDateInfo = null;
       draft.composerFactType = typeSelect.value;
-      draft.composerSyntheticTarget = type ? journeySyntheticTargetForType(type) : null;
       draft.composerEventKind = type?.eventKind || "";
-      draft.composerFactId = type?.relationKind ? `relation:${type.relationKind}` : draft.composerSyntheticTarget?.id || "";
-      if (draft.composerSyntheticTarget
-        && justificationTargetCategory(draft.composerSyntheticTarget.targetType) === "identity"
-        && draft.composerRelation === "supports") {
-        draft.composerRelation = "mentions";
-      }
       draft.composerSecondId = "";
       draft.composerSecondSearchOpen = false;
-      draft.composerSourceText = "";
+      /* R81 : aucune cible synthétique pour une nouvelle création. Le fait est
+         choisi dans le référentiel commun ; sans fait, la création est refusée
+         et l'information relève de « Relever ». */
+      draft.composerSyntheticTarget = null;
+      draft.composerFactId = type?.relationKind ? `relation:${type.relationKind}` : "";
+      journeyNormalizeComposerFactSelection();
+      journeyApplyFactSelectionEffects();
     }
     draft.justificationDirty = false;
     renderJourneyAssociationPanels();
@@ -9122,7 +9509,7 @@ $("personAttestationDialog").addEventListener("change", event => {
       || draft.composerSourceDateInfo || draft.composerAttestedPlace || draft.composerInterpretation;
     const currentTarget = journeyComposerSelectedTarget();
     if (!factSelect.value && currentTarget && !currentTarget.synthetic && hasEnteredValue
-      && !window.confirm("Ne pas rattacher effacera les valeurs préremplies du fait sélectionné. Continuer ?")) {
+      && !window.confirm("Vider le choix effacera les valeurs préremplies du fait sélectionné. Continuer ?")) {
       factSelect.value = selectedType?.relationKind
         ? `${draft.composerFactId}` : draft.composerFactId;
       return;
@@ -9131,8 +9518,8 @@ $("personAttestationDialog").addEventListener("change", event => {
       (selectedType.relationKind ? `relation:${selectedType.relationKind}|${fact.target.id}` : fact.target.id) === factSelect.value
     ) || null;
     draft.composerFactId = factSelect.value || (selectedType?.relationKind
-      ? `relation:${selectedType.relationKind}` : draft.composerSyntheticTarget?.id || "");
-    draft.composerSyntheticTarget = factSelect.value ? null : journeySyntheticTargetForType(selectedType);
+      ? `relation:${selectedType.relationKind}` : "");
+    draft.composerSyntheticTarget = null;
     if (chosen) applyJourneyAttestedPrefill(chosen.target);
     else {
       draft.composerSourceText = "";
@@ -9375,14 +9762,29 @@ function lifeEventConsultationMarkup(event, { compact = false } = {}) {
   const attestedDocumentIds = new Set(attestations.flatMap(value => value.documentIds || []));
   const attestedSourceIds = new Set(attestations.flatMap(value => value.sourceIds || []));
   const attestedProofIds = new Set(attestations.flatMap(value => value.proofIds || []));
-  const documentLinks = journeyDocumentLinks(documentIds.filter(id => !attestedDocumentIds.has(id)));
   const sourceLinks = journeySourceLinks(item, sourceIds.filter(id => !attestedSourceIds.has(id)), "source");
   const resolvedProofIds = [...new Set([
     ...proofIds,
     ...personPageEventProofs(item, event).map(record => record.id)
   ])];
-  const proofLinks = journeySourceLinks(item, resolvedProofIds.filter(id => !attestedProofIds.has(id)), "proof");
-  const pendingLinks = journeyPendingFactLinks(item, personPageEventFactIds(item, event));
+  const displayedProofIds = resolvedProofIds.filter(id => !attestedProofIds.has(id));
+  const proofLinks = journeySourceLinks(item, displayedProofIds, "proof");
+  const eventFactIds = personPageEventFactIds(item, event);
+  const pendingLinks = journeyPendingFactLinks(item, eventFactIds);
+  /* R82 : le document source d'un justificatif affiché reste accessible depuis
+     le détail de ce justificatif. Sa seconde présentation, sous forme de
+     bouton documentaire isolé dans le même bloc, serait redondante : elle est
+     retirée sans toucher au compteur, aux justificatifs ni aux associations. */
+  const coveredDocumentIds = new Set([
+    ...displayedProofIds.map(id => {
+      const record = genealogyRecords.genealogyProofs.find(proof => proof.id === id);
+      return record ? genealogyRecordData(record).documentId : "";
+    }),
+    ...personPagePendingAssociationsForFacts(item, eventFactIds)
+      .map(association => association.documentId)
+  ]);
+  const documentLinks = journeyDocumentLinks(documentIds
+    .filter(id => !attestedDocumentIds.has(id) && !coveredDocumentIds.has(id)));
   const links = [documentLinks, sourceLinks, proofLinks, pendingLinks].filter(Boolean).join("");
   const linksMarkup = links
     ? `<div class="life-attestation-links${attestations.length ? "" : " life-event-document-links"}">${links}</div>`
@@ -22631,6 +23033,45 @@ async function journeySaveEntry() {
    est appliqué à l'enregistrement, et un échec n'interrompt jamais la suite.
    `draft` permet d'écrire les associations d'une attestation déjà mise en
    attente par l'événement parent (voir `journeyDraftAssociations`). */
+/* R72/R79 : la restitution ne dépend jamais du prochain abonnement. La tête
+   officielle écrite est appliquée immédiatement en mémoire — même comportement
+   que les validations de transcription — pour que la fiche, la frise et
+   Recherches affichent le justificatif sans décalage ni disparition. */
+function applyLocalProofSnapshot({ id, data, revisionId = null, previousRevisionId = null, eventId = null, authorUid = null }) {
+  if (!id || !data) return;
+  const at = new Date().toISOString();
+  const previous = genealogyRecords.genealogyProofs.find(record => record.id === id) || null;
+  const head = {
+    id,
+    data: structuredClone(data),
+    version: (previous?.version || 0) + 1,
+    revisionId: revisionId || previous?.revisionId || null,
+    createdAt: previous?.createdAt || at,
+    createdBy: previous?.createdBy || authorUid,
+    updatedAt: at,
+    updatedBy: authorUid,
+    ...(eventId ? { eventId } : {})
+  };
+  genealogyRecords.genealogyProofs = previous
+    ? genealogyRecords.genealogyProofs.map(record => record.id === id ? head : record)
+    : [...genealogyRecords.genealogyProofs, head];
+  if (revisionId) {
+    const revision = {
+      id: revisionId,
+      objectId: id,
+      authorUid,
+      createdAt: at,
+      previousRevisionId,
+      data: structuredClone(data),
+      ...(eventId ? { eventId } : {})
+    };
+    const revisions = genealogyRecords.genealogyProofRevisions || [];
+    genealogyRecords.genealogyProofRevisions = revisions.some(record => record.id === revisionId)
+      ? revisions.map(record => record.id === revisionId ? revision : record)
+      : [...revisions, revision];
+  }
+}
+
 async function journeyPersistAttestationAssociations(draft = journeyAttestationDraft) {
   const summary = { created: 0, updated: 0, removed: 0, preserved: 0, existing: 0, failed: 0, blocked: false };
   const removals = [...draft.removedExisting];
@@ -22668,6 +23109,10 @@ async function journeyPersistAttestationAssociations(draft = journeyAttestationD
         type: "proof", id: removal.proofId, revisionId, eventId, data: archived,
         reason: "Association retirée depuis la modale Attestation", actorUid,
         expectedRevisionId: record.revisionId || null
+      });
+      applyLocalProofSnapshot({
+        id: removal.proofId, data: archived, revisionId,
+        previousRevisionId: record.revisionId || null, eventId, authorUid: actorUid
       });
       removedProofIds.add(removal.proofId);
       summary.removed += 1;
@@ -22709,6 +23154,11 @@ async function journeyPersistAttestationAssociations(draft = journeyAttestationD
         type: "proof", id: entry.proofId, revisionId, eventId, data: revised,
         reason: "Valeur documentaire modifiée depuis la modale Attestation", actorUid,
         expectedRevisionId: record.revisionId || entry.proofRevisionId || null
+      });
+      applyLocalProofSnapshot({
+        id: entry.proofId, data: revised, revisionId,
+        previousRevisionId: record.revisionId || entry.proofRevisionId || null,
+        eventId, authorUid: actorUid
       });
       summary.updated += 1;
     } catch (error) {
@@ -22760,6 +23210,7 @@ async function journeyPersistAttestationAssociations(draft = journeyAttestationD
         type: "proof", id: proof.id, revisionId, eventId, data: proof,
         reason: "Création officielle : information justifiée", actorUid
       });
+      applyLocalProofSnapshot({ id: proof.id, data: proof, revisionId, eventId, authorUid: actorUid });
       summary.created += 1;
     } catch (error) {
       summary.failed += 1;
