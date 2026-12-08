@@ -309,7 +309,7 @@ export function collectedItemCardMarkup(item, { factOptions = [], relationLabels
   const title = collectedItemTitle(item);
   const value = collectedItemValue(item);
   const dateLabel = collectedItemDateLabel(item);
-  const documentLabel = documentLabels[item.documentId] || item.documentId;
+  const documentLabel = documentLabels[item.documentId] || "Document indisponible";
   const errors = (item.errors || []).map(error => `<p class="field-error collected-error" role="alert">${escapeHtml(error.message)}</p>`).join("");
   const duplicates = (item.duplicates || []).map(match => `<span class="collected-duplicate">Doublon possible : ${escapeHtml(collectedDuplicateLabel(match.kind))}</span>`).join("");
   const registered = item.status === "registered";

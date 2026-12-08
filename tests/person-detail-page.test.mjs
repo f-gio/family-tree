@@ -2173,9 +2173,9 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     assert.ok(persistedResidenceProofs.some(proof => proof.interpretation?.includes("Lecture incertaine à contrôler")),
       "le commentaire propre au document bibliothèque non associé est conservé après écriture");
     const restoredResearch = await page.locator("#personPageResearch").innerText();
-    assert.match(restoredResearch, /Lieu de résidence\s*:\s*Orino[\s\S]*Registre PDF historique/,
-      "la valeur et la provenance du registre sont relues dans la fiche Personne après sauvegarde");
-    assert.match(restoredResearch, /Lieu de résidence\s*:\s*Varese[\s\S]*Document sans lien/,
+    assert.match(restoredResearch, /Résidence\s*:\s*Orino[\s\S]*Registre PDF historique/,
+      "la valeur et la provenance du registre sont relues dans la fiche Personne après sauvegarde (R88-B : libellé du fait)");
+    assert.match(restoredResearch, /Résidence\s*:\s*Varese[\s\S]*Document sans lien/,
       "la valeur et la provenance du document initialement non associé sont relues dans la fiche Personne après sauvegarde");
     const r65PersonProofId = await page.evaluate(() => window.__personPageTest.r65CreatedProofId());
     assert.ok(r65PersonProofId, "R65 : preuve issue du document bibliothèque retrouvée par identité");
@@ -5758,7 +5758,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       assert.equal(mobileFundamental.detailedOpen, false, `${width}px : seul un événement ouvert`);
       assert.doesNotMatch(mobileFundamental.nonProofText, /Naissance/, `${width}px : titre non répété dans le texte descriptif du panneau`);
       assert.ok(mobileFundamental.proofCount >= 1, `${width}px : justificatif exact consultable depuis l’événement (${mobileFundamental.text})`);
-      assert.match(mobileFundamental.text, /naissance/i, `${width}px : justificatif de Naissance accessible dans le panneau (R82 : le document source se consulte depuis son détail)`);
+      assert.match(mobileFundamental.text, /Acte[\s\S]*1890/, `${width}px : accès au justificatif de Naissance — type du document puis valeur attestée, sans préfixe (R88-A)`);
       await page.locator('#personPageTimeline [data-life-event="birth"]').evaluate(button => button.click());
       await page.waitForFunction(() => document.querySelectorAll("#personPageTimeline .timeline-jalon.is-open").length === 0);
     }

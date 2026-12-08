@@ -197,7 +197,7 @@ test("Recherches, qualifications et modale Attestation : finitions desktop et mo
     assert.equal(researchMetrics.labelSize, researchMetrics.valueSize, "catégorie et valeur de même taille");
     assert.equal(researchMetrics.labelColor, researchMetrics.valueColor, "catégorie et valeur de même couleur");
     assert.notEqual(researchMetrics.labelWeight, researchMetrics.valueWeight, "catégorie et valeur différenciées uniquement par la graisse");
-    assert.match(researchMetrics.information, /Lieu de résidence\s*:\s*Orino \(ITA\) en 1932/i, "lieu et temporalité formulés naturellement");
+    assert.match(researchMetrics.information, /Résidence\s*:\s*Orino \(ITA\) en 1932/i, "lieu et temporalité formulés naturellement, libellé du fait (R88-B)");
     assert.equal(researchMetrics.afterContent, "none", "consultation desktop : aucun chevron pseudo-élément (double chevron corrigé)");
     assert.equal(researchMetrics.chevronSpans, 1, "consultation desktop : exactement un chevron");
     assert.equal(researchMetrics.editIndicators, 0, "consultation desktop : aucun crayon");

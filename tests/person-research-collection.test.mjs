@@ -231,6 +231,17 @@ window.__mission001 = {
     return 1;
   }
   ,pendingDocumentCount() { return personPageEditSession?.pendingDocuments?.size || 0; }
+  ,debugDraftItems() {
+    const items = [];
+    for (const [docId, state] of activeDocumentCollectionStates) {
+      for (const item of state.items) items.push({
+        docId, id: item.id, selected: item.selected, status: item.status,
+        subjects: (item.entry?.subjects || []).map(s => s.personId),
+        assertion: item.assertion?.subjectPersonIds || null, label: item.label
+      });
+    }
+    return { items, documentIds: [...journeyAttestationDraft.documentIds], editing: personPageInlineEditing };
+  }
   ,assertionDraft(id = "mission-assertion-a") {
     const operation = personPageEditSession?.assertionDrafts.get(id);
     return operation && structuredClone(operation);
@@ -1047,10 +1058,12 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count(), 1,
       "T06 : affichage unique de l’information préparée");
     const pendingCard = page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]");
-    assert.equal(await pendingCard.evaluate(node => node.tagName), "DETAILS",
-      "R87 : la carte préparée est compacte et dépliable");
-    assert.equal(await pendingCard.locator(":scope > summary").count(), 1,
-      "R87 : le résumé de carte porte les informations principales");
+    assert.equal(await pendingCard.evaluate(node => node.tagName), "ARTICLE",
+      "R87 : la carte préparée est compacte, sans dépliage vertical");
+    assert.equal(await pendingCard.locator(".person-detail-research-information").count(), 1,
+      "R87 : l’information occupe la première ligne, sans répétition du titre");
+    assert.equal(await pendingCard.locator(".person-detail-research-info-actions [data-collected-edit]").count(), 1,
+      "R87 : le crayon de modification est présent sur la carte préparée");
     const staged = await page.evaluate(() => window.__mission001.context());
     assert.equal(staged.pendingAssociationIds.length, 1, "T07/T08 : relation documentaire elle aussi préparée");
 
@@ -1172,9 +1185,14 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "B28 : le document est restitué après rechargement du parcours synthétique");
     const revisedAssertionRow = page.locator('#personPageResearch [data-documentary-info-row]')
       .filter({ hasText: "Mention synthétique" });
-    await revisedAssertionRow.locator(":scope > summary").click();
-    assert.match(await revisedAssertionRow.innerText(), /Valeur révisée sans doublon/,
-      "B28 : la dernière version de l’information est restituée après rechargement");
+    assert.equal(await revisedAssertionRow.count(), 1,
+      "R87 : la carte d’information est présente après rechargement, sans dépliage requis");
+    await revisedAssertionRow.click();
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+    assert.match(await page.locator("#proofPageContent").innerText(), /Valeur révisée sans doublon/,
+      "B28/R87 : la dernière version de l’information est relue dans son détail de consultation");
+    await page.locator("#proofPageBackBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
 
     /* R63 : retirer depuis Recherches le dernier fondement actif du lien
        personne-document. L’ID manuel est absent; la preuve passe à l’historique

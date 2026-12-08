@@ -7693,6 +7693,16 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
   .person-detail-research-actions { gap: 0; }
   .person-detail-research-card--proof .person-detail-research-edit { width: var(--control-touch); }
 }
+/* R87 : carte d'information documentaire — actions alignées sur les cartes de
+   justificatifs, chevron de consultation conservé, mêmes cibles tactiles. */
+.person-detail-research-card--info .person-detail-research-info-actions { gap: var(--space-1); justify-content: flex-end; align-self: center; }
+.person-detail-research-card--info .person-detail-research-info-actions .person-detail-research-chevron { margin-left: var(--space-1); }
+#personPageResearch .person-detail-research-card--info .collection-draft-remove,
+.person-page-inline-research-card .person-detail-research-card--info .collection-draft-remove { border: 0; background: transparent; color: var(--color-brand); }
+#personPageResearch .person-detail-research-card--info .collection-draft-remove .ui-icon,
+.person-page-inline-research-card .person-detail-research-card--info .collection-draft-remove .ui-icon { color: var(--color-brand); }
+#personPageResearch .person-detail-research-card--info .collection-draft-remove:focus-visible,
+.person-page-inline-research-card .person-detail-research-card--info .collection-draft-remove:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .proof-documentary-value { color: var(--color-brand); font-size: var(--text-lg); font-weight: var(--weight-semibold); }
 .person-page-edit-host { width: 100%; max-width: none; }
 .person-page-edit-host[hidden] { display: none !important; }
