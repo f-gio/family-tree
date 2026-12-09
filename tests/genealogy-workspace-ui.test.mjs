@@ -638,7 +638,7 @@ test("la fiche unifiée du document réutilise le viewer et affiche détails fic
   assert.doesNotMatch(unified, /data-unified-document-edit=/, "le bouton Modifier a quitté le volet Informations");
   assert.match(unified, /<h4>Informations relevées<\/h4>/, "section Informations relevées dédiée présente (libellé du lot 01-F)");
   assert.match(unified, /data-unified-proof-card=/, "carte Preuve cliquable depuis le volet");
-  assert.match(unified, /<h5>Justificatifs<\/h5>/, "les preuves restent consultables dans le sous-bloc Justificatifs");
+  assert.match(unified, /<h5\b[^>]*>Justificatifs<\/h5>/, "les justificatifs autonomes restent consultables dans le sous-bloc Justificatifs");
   /* F-C04 : une seule action principale ; l'ancien CTA concurrent est retiré. */
   assert.doesNotMatch(unified, /data-create-proof-from-document=/, "l'action de création de preuve est unifiée dans la collecte");
   assert.doesNotMatch(unified, />Consulter la preuve</, "CTA de consultation redondant retiré");

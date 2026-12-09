@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { ROOT, startStaticServer } from "./helpers.mjs";
 
 const svg = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200"><rect width="800" height="200" fill="#b8c9be"/></svg>');
+const captureDir = process.env.MISSION_001_SCREENSHOT_DIR
+  || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001j-captures";
 
 const hooks = `
 window.__documentPageTest = {
@@ -18,7 +22,16 @@ window.__documentPageTest = {
       pages: [{ id: "doc-page-1", label: "Folio 1", photographs: [{ id: "doc-photo-1", preview: { dataUrl: "${svg}" } }] }]
     };
     const sourceData = { id: "doc-source-fixture", title: "Source du registre", status: "active", documentIds: [documentItem.id], personIds: ["doc-person-fixture"] };
-    const proofData = { id: "doc-proof-fixture", factId: "fact-doc", factType: "birth", personIds: ["doc-person-fixture"], documentId: documentItem.id, relation: "supports", technicalStatus: "active", sourceValue: "1891", citationIt: { textIt: "Nato nel 1891" }, citationFr: { textIt: "Nato nel 1891", translationFr: "Né en 1891" } };
+     const proofData = { id: "doc-proof-fixture", factId: "fact-doc", factType: "birth", personIds: ["doc-person-fixture"], documentId: documentItem.id, relation: "supports", technicalStatus: "active", sourceValue: "1891", citationIt: { textIt: "Nato nel 1891" }, citationFr: { textIt: "Nato nel 1891", translationFr: "Né en 1891" } };
+     const assertionData = {
+       schemaVersion: 1, documentId: documentItem.id, kind: "residence", infoLabel: "Lieu",
+       literalValue: "Orino", normalizedValue: "Orino", subjects: [{ personId: "doc-person-fixture", role: "subject", label: "Ada" }],
+       subjectPersonIds: ["doc-person-fixture"], references: [{ documentId: documentItem.id }],
+       comments: "", eventDateInfo: null, referenceDateInfo: null, actDateInfo: null,
+       collectionDateInfo: null, attestedPeriod: null, readingUncertainty: "certain",
+       identificationUncertainty: "certain", interpretationUncertainty: "certain"
+     };
+     const autonomousAssertionData = { ...assertionData, infoLabel: "Mention", literalValue: "Mention sans attribution", normalizedValue: "", subjects: [], subjectPersonIds: [] };
     people = [{ id: "doc-person-fixture", firstName: "Ada Maria Costanza Vittoria", lastName: "Consultazione Genealogica Internazionale", birthDate: "1890", deathDate: "1960", place: "", deathPlace: "", partnerIds: [], childIds: [], inTree: true }];
     documents = [documentItem];
     loadedPeople = loadedFamilies = loadedDocuments = loadedTasks = true;
@@ -28,7 +41,14 @@ window.__documentPageTest = {
       transcriptionHeads: [], transcriptionRevisions: [],
       genealogyProofs: [{ id: proofData.id, data: proofData }],
       genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [],
-      genealogyAssertions: [], genealogyAssertionRevisions: [], genealogyFacts: [], genealogyFactRevisions: [],
+       genealogyAssertions: [
+         { id: "doc-assertion-fixture", documentId: documentItem.id, subjectPersonIds: ["doc-person-fixture"], revisionId: "doc-assertion-revision", version: 1, state: "active" },
+         { id: "doc-autonomous-assertion-fixture", documentId: documentItem.id, subjectPersonIds: [], revisionId: "doc-autonomous-assertion-revision", version: 1, state: "active" }
+       ],
+       genealogyAssertionRevisions: [
+         { id: "doc-assertion-revision", objectId: "doc-assertion-fixture", data: assertionData },
+         { id: "doc-autonomous-assertion-revision", objectId: "doc-autonomous-assertion-fixture", data: autonomousAssertionData }
+       ], genealogyFacts: [], genealogyFactRevisions: [],
       genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
     };
     genealogyLoaded = true;
@@ -273,8 +293,72 @@ test("la page Document restitue ses origines et conserve les parcours métier", 
     assert.equal(state.imageVisible, true, "aperçu du document chargé");
     assert.equal(await page.locator("#viewerBreadcrumb").count(), 0, "fil d’Ariane supprimé de la fiche Document");
     assert.equal(await page.locator("#viewerTitle").textContent(), "Registre de consultation paroissial de la commune de Palermo — année 1891", "titre personnalisé prioritaire");
-    assert.equal(await page.locator("#viewerEditBtn").textContent(), "Modifier", "CTA Modifier dans l’en-tête");
-    assert.equal(await page.locator("#viewerDetailsExpandBtn").getAttribute("aria-label"), "Masquer les informations", "action annoncée lorsque le panneau desktop est ouvert");
+     assert.equal(await page.locator("#viewerEditBtn").textContent(), "Modifier", "CTA Modifier dans l’en-tête");
+     const documentResearchHeadings = await page.locator("#viewerDocumentDetailsContent .person-detail-research-group > h5").allTextContents();
+     assert.deepEqual(documentResearchHeadings, ["Justificatifs", "Informations documentaires"],
+       "R95 : les deux catégories non vides sont ordonnées et titrées dans la fiche Document");
+     const documentaryCard = page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]');
+     assert.match(await documentaryCard.innerText(), /Lieu\s*:\s*Orino/);
+     assert.match(await documentaryCard.innerText(), /Aucune association à un fait/,
+       "R95 : une personne associée sans fait n’est pas assimilée à une information sans personne");
+     assert.doesNotMatch(await documentaryCard.innerText(), /Confirme|Contredit/,
+       "R95 : aucune qualification de justificatif artificielle sur un relevé");
+     assert.equal(await documentaryCard.locator(".person-detail-research-chevron").count(), 1);
+     assert.equal(await documentaryCard.locator("[data-assertion-edit], [data-assertion-retract], [data-documentary-info-reconcile]").count(), 0,
+       "R95 : les actions ne surchargent pas la carte de consultation");
+     const autonomousCard = page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-autonomous-assertion-fixture"]');
+     assert.match(await autonomousCard.innerText(), /Aucune personne associée/,
+       "R95 : une information sans personne est indiquée explicitement");
+     await mkdir(captureDir, { recursive: true });
+     for (const width of [1440, 768, 320, 375, 390]) {
+       await page.setViewportSize({ width, height: 900 });
+       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+       if (width <= 760 && await page.locator("#documentUnifiedLayout").evaluate(node => node.classList.contains("is-details-collapsed"))) {
+         await page.locator("#viewerDetailsBtn").click();
+       }
+       for (const card of [documentaryCard, autonomousCard, page.locator('#viewerDocumentDetailsContent [data-unified-proof-card="doc-proof-fixture"]')]) {
+         const box = await card.boundingBox();
+         assert.ok(box && box.width >= 44 && box.height >= 44,
+           `R95 : carte utilisable au viewport ${width}px (${JSON.stringify(box)})`);
+         assert.ok(box.x >= -1 && box.x + box.width <= width + 1,
+           `R95 : carte contenue dans le viewport ${width}px (${JSON.stringify(box)})`);
+       }
+       assert.ok(await page.locator("#viewerDocumentDetailsContent .person-detail-research-chevron").count() >= 2,
+         `R95 : chevrons de consultation présents au viewport ${width}px`);
+     }
+     await page.setViewportSize({ width: 1280, height: 900 });
+     await documentaryCard.scrollIntoViewIfNeeded();
+     await page.screenshot({ path: join(captureDir, "T2-document-informations-justificatifs.png"), animations: "disabled" });
+     await documentaryCard.click();
+     await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+     assert.match(await page.locator("#proofPageContent").innerText(), /Orino/,
+       "R95 : le chevron ouvre le détail de l’information exacte");
+     await page.locator("#proofPageActions summary").click();
+     assert.ok(await page.locator('#proofPageActionsMenu [data-assertion-edit="doc-assertion-fixture"]').count() >= 1,
+       "R95 : modifier reste accessible depuis le détail");
+     assert.ok(await page.locator('#proofPageActionsMenu [data-assertion-retract="doc-assertion-fixture"]').count() >= 1,
+       "R95 : retirer reste accessible depuis le détail");
+     assert.ok(await page.locator('#proofPageActionsMenu [data-documentary-info-reconcile="doc-assertion-fixture"]').count() >= 1,
+       "R95 : rattacher à un fait reste accessible depuis le détail");
+     await page.locator('#proofPageActionsMenu [data-documentary-info-reconcile="doc-assertion-fixture"]').first().click();
+     assert.equal(await page.locator("#proofDetailView").isVisible(), false,
+       "R95 : le rattachement retourne à la fiche Document");
+     assert.equal(await page.locator("[data-collected-reconcile-panel]").count(), 1,
+       "R95 : l’action ouvre le panneau de rattachement existant");
+     await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+     const proofCard = page.locator('#viewerDocumentDetailsContent [data-unified-proof-card="doc-proof-fixture"]');
+     assert.match(await proofCard.innerText(), /Naissance\s*:\s*1891/,
+       "R95 : la carte de justificatif montre le fait et sa valeur attestée");
+     assert.match(await proofCard.innerText(), /Ada Maria/);
+     assert.match(await proofCard.innerText(), /Active/,
+       "R95 : le statut réel du justificatif est conservé");
+     await proofCard.click();
+     await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+     assert.match(await page.locator("#proofPageTitle").innerText(), /Naissance/,
+       "R95 : le chevron ouvre le détail du justificatif sélectionné");
+     await page.locator("#proofPageBackBtn").click();
+     await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+     assert.equal(await page.locator("#viewerDetailsExpandBtn").getAttribute("aria-label"), "Masquer les informations", "action annoncée lorsque le panneau desktop est ouvert");
     assert.equal(await page.locator("#viewerDetailsExpandBtn use").getAttribute("href"), "#icon-chevron-right", "chevron vers la droite lorsque le panneau est ouvert");
     await page.click("#viewerDetailsExpandBtn");
     await page.waitForFunction(() => document.getElementById("documentUnifiedLayout").classList.contains("is-details-collapsed"));

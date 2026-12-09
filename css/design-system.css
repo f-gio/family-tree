@@ -7636,6 +7636,15 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 /* Colonne simple : chaque tuile grandit avec son contenu (une grille de
    lignes auto rogne les cartes dont le texte enroule davantage). */
 .person-detail-research-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.person-detail-research-group { display: grid; gap: var(--space-2); min-width: 0; }
+.person-detail-research-group > h4,
+.person-detail-research-group > h5,
+.person-detail-research-group-title {
+  margin: 0;
+  color: var(--color-text-label);
+  font: var(--weight-semibold) var(--text-md)/1.25 var(--font-display);
+}
+.person-detail-research-group-title { margin-bottom: var(--space-2); }
 .person-detail-research-card { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: var(--border-subtle); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); text-align: left; }
 .person-detail-research-card[role="button"] { cursor: pointer; }
 .person-detail-research-card strong { overflow-wrap: anywhere; }
@@ -7645,7 +7654,7 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-card--proof {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) 4.5rem 6rem;
   grid-template-rows: auto auto;
   align-items: center;
   column-gap: var(--space-3);
@@ -7660,9 +7669,10 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-document { grid-area: 2 / 1 / 3 / 2; display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--color-text-muted); font-size: var(--text-xs); line-height: 1.35; }
 .person-detail-research-document .ui-icon { width: 0.875rem; height: 0.875rem; flex: 0 0 auto; }
 .person-detail-research-document > span { min-width: 0; overflow-wrap: anywhere; }
+.person-detail-research-document > .genealogy-status-badge { flex: 0 0 auto; white-space: nowrap; }
 .person-detail-research-action { grid-area: 1 / 3 / 3 / 4; display: inline-flex; align-items: center; justify-content: center; align-self: stretch; min-width: var(--control-touch); min-height: var(--control-touch); }
 .person-detail-research-actions { gap: var(--space-1); }
-.person-detail-research-chevron { color: var(--color-brand); font: var(--weight-medium) 1.75rem/1 var(--font-ui); }
+.person-detail-research-chevron { display: inline-flex; align-items: center; justify-content: center; min-width: var(--control-touch); color: var(--color-brand); font: var(--weight-medium) 1.75rem/1 var(--font-ui); }
 .person-detail-research-edit { width: var(--control-touch); height: var(--control-touch); padding: 0; border: 0; background: transparent; color: var(--color-brand); }
 .person-detail-research-edit:hover { border: 0; background: var(--color-surface-muted); }
 .person-detail-research-edit .ui-icon { width: 1.125rem; height: 1.125rem; }
@@ -7692,11 +7702,18 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
   .person-detail-research-card--proof .person-detail-research-action { grid-area: 1 / 2 / 4 / 3; align-self: center; min-width: var(--control-touch); min-height: var(--control-touch); }
   .person-detail-research-actions { gap: 0; }
   .person-detail-research-card--proof .person-detail-research-edit { width: var(--control-touch); }
+  .person-detail-research-card--info .person-detail-research-info-footer { grid-column: 1 / 2; grid-row: 4; }
+  .person-detail-research-card--document-proof .person-detail-research-action { grid-area: 1 / 2 / 4 / 3; }
 }
 /* R87 : carte d'information documentaire — actions alignées sur les cartes de
    justificatifs, chevron de consultation conservé, mêmes cibles tactiles. */
-.person-detail-research-card--info .person-detail-research-info-actions { gap: var(--space-1); justify-content: flex-end; align-self: center; }
-.person-detail-research-card--info .person-detail-research-info-actions .person-detail-research-chevron { margin-left: var(--space-1); }
+.person-detail-research-card--info .person-detail-research-info-actions { gap: var(--space-1); justify-content: center; align-self: center; }
+.person-detail-research-card--info .person-detail-research-qualification--empty { grid-area: 1 / 2 / 3 / 3; visibility: hidden; }
+.person-detail-research-card--info .person-detail-research-info-actions .person-detail-research-chevron { margin-left: 0; }
+.person-detail-research-card--info .person-detail-research-info-footer { grid-column: 1 / -1; grid-row: 3; min-width: 0; }
+.person-detail-research-card--info .person-detail-research-info-footer:empty { display: none; }
+.person-detail-research-card--document-proof .person-detail-research-document { grid-area: 2 / 1 / 3 / 2; }
+.person-detail-research-card--document-proof .person-detail-research-action { grid-column: 3; }
 #personPageResearch .person-detail-research-card--info .collection-draft-remove,
 .person-page-inline-research-card .person-detail-research-card--info .collection-draft-remove { border: 0; background: transparent; color: var(--color-brand); }
 #personPageResearch .person-detail-research-card--info .collection-draft-remove .ui-icon,
@@ -8773,6 +8790,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .genealogy-proof-guided-fields .proof-source-temporal-fields[hidden] { display: none; }
 .genealogy-proof-guided-fields .proof-source-temporal-fields .genealogy-date { min-width: 0; }
 @media (max-width: 760px) {
+  .person-detail-research-card--info .person-detail-research-qualification--empty { display: none; }
   .person-attestation-dialog .attestation-qualification-field { max-width: none; }
   .person-attestation-dialog .attestation-search-results { max-height: min(14rem, 32vh, calc(100dvh - 12rem)); }
 }

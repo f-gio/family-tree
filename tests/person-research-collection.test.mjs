@@ -237,7 +237,8 @@ window.__mission001 = {
       for (const item of state.items) items.push({
         docId, id: item.id, selected: item.selected, status: item.status,
         subjects: (item.entry?.subjects || []).map(s => s.personId),
-        assertion: item.assertion?.subjectPersonIds || null, label: item.label
+        assertion: item.assertion?.subjectPersonIds || null, label: item.label,
+        registration: item.registration?.assertionId || item.registration?.ids?.assertionId || null
       });
     }
     return { items, documentIds: [...journeyAttestationDraft.documentIds], editing: personPageInlineEditing };
@@ -287,6 +288,8 @@ window.__mission001 = {
     if (operation.action !== "revise") {
       head.state = "retracted";
       if (head.data) head.data = { ...head.data, state: "retracted" };
+    } else {
+      head.subjectPersonIds = [...(operation.data.subjectPersonIds || [])];
     }
     localStorage.setItem("mission001-saved-assertion", JSON.stringify({
       head, revisions: genealogyRecords.genealogyAssertionRevisions
@@ -346,11 +349,81 @@ window.__mission001 = {
     activeResearchTab = "withdrawn-informations";
     renderGenealogyWorkspace();
     return $("genealogyResults").innerText;
+  },
+  assertionDraftFor(id) {
+    const operation = personPageEditSession?.assertionDrafts.get(id);
+    return operation ? structuredClone(operation) : null;
+  },
+  assertionFor(id) {
+    const head = genealogyRecords.genealogyAssertions.find(value => value.id === id);
+    const revision = genealogyRecords.genealogyAssertionRevisions.find(value => value.id === head?.revisionId);
+    return { head: structuredClone(head), revision: structuredClone(revision), documentExists: documents.some(value => value.id === head?.documentId) };
+  },
+  currentAssertion(id) {
+    const current = this.assertionFor(id);
+    return { head: current.head, revision: current.revision };
+  },
+  seedAssertionCollectionCopies() {
+    let state = createDocumentCollection({ documentId: "mission-doc-a", now: "2026-12-09T12:00:00.000Z" });
+    state = addFreeItem(state, {
+      label: "Copie préparée liée à la personne",
+      entry: { literalValue: "Valeur révisée sans doublon", subjects: [{ personId: "mission-person" }] },
+      selected: true, now: "2026-12-09T12:00:00.000Z"
+    });
+    state = addFreeItem(state, {
+      label: "Autre information préparée",
+      entry: { literalValue: "Autre information préparée" },
+      selected: true, now: "2026-12-09T12:00:00.000Z"
+    });
+    state.items[0].registration = { assertionId: "mission-assertion-a" };
+    state.items[0].assertion = { id: "mission-assertion-a", subjectPersonIds: ["mission-person"] };
+    activeDocumentCollectionStates.set("mission-doc-a", state);
+    persistCollectionDraft("mission-doc-a");
+    return this.debugDraftItems();
+  },
+  seedR94Scenario({ withAssertion = false } = {}) {
+    const target = people.find(record => record.id === "mission-person");
+    target.residences = [];
+    target.lifeEvents = [];
+    genealogyRecords.genealogyProofs = [];
+    genealogyRecords.genealogyProofRevisions = [];
+    genealogyRecords.factConclusions = [];
+    genealogyRecords.conclusionRevisions = [];
+    genealogyRecords.genealogyFacts = [];
+    genealogyRecords.genealogyFactRevisions = [];
+    genealogyRecords.genealogyAssertions = withAssertion ? [{
+      id: "mission-r94-last-assertion",
+      documentId: "mission-doc-a",
+      subjectPersonIds: ["mission-person"],
+      revisionId: "mission-r94-last-revision",
+      version: 1,
+      state: "active"
+    }] : [];
+    genealogyRecords.genealogyAssertionRevisions = withAssertion ? [{
+      id: "mission-r94-last-revision",
+      objectId: "mission-r94-last-assertion",
+      data: {
+        kind: "free-text", infoLabel: "Lieu", literalValue: "Valeur synthétique R94",
+        normalizedValue: "Valeur synthétique R94", documentId: "mission-doc-a",
+        subjects: [{ personId: "mission-person", role: "subject" }],
+        subjectPersonIds: ["mission-person"], references: [{ documentId: "mission-doc-a" }]
+      }
+    }] : [];
+  },
+  generalAssertionText() {
+    Object.assign(researchInformationFilters, { person: "", document: "", kind: "", attachment: "" });
+    activeResearchTab = "informations";
+    renderGenealogyWorkspace();
+    return $("genealogyResults").innerText;
   }
 };
 const originalRefreshSignupAvailability = refreshSignupAvailability;
 refreshSignupAvailability = (...args) => { window.__authReadyForMission001 = true; return originalRefreshSignupAvailability(...args); };
-persistAssertionRetraction = async operation => window.__mission001.reviseAssertion(operation);
+persistAssertionRetraction = async operation => {
+  const result = await window.__mission001.reviseAssertion(operation);
+  if (operation.action === "revise") syncAssertionCollectionDrafts(operation);
+  return result;
+};
 `;
 
 async function openPerson(page) {
@@ -461,8 +534,23 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => window.__authReadyForMission001);
     await page.evaluate(() => window.__mission001.seed());
     await openPerson(page);
+    await page.locator("#personPageResearch").scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(captureDir, "T01-consultation-desktop.png"), animations: "disabled" });
 
+    assert.equal(await page.locator("#personPageResearch .person-detail-research-group > h4").first().innerText(), "Justificatifs",
+      "R87 : la rubrique Justificatifs précède les cartes");
+    assert.equal(await page.locator("#personPageResearch [data-person-documentary-block] > h4").innerText(), "Informations documentaires",
+      "R87 : la rubrique Informations documentaires est conservée");
+    const consultChevronAlignment = await page.evaluate(() => {
+      const proof = document.querySelector("#personPageResearch [data-view-proof] .person-detail-research-chevron");
+      const info = document.querySelector("#personPageResearch [data-documentary-info-row] .person-detail-research-chevron");
+      if (!proof || !info) return null;
+      const proofBox = proof.getBoundingClientRect();
+      const infoBox = info.getBoundingClientRect();
+      return { proof: (proofBox.left + proofBox.right) / 2, info: (infoBox.left + infoBox.right) / 2 };
+    });
+    assert.ok(consultChevronAlignment && Math.abs(consultChevronAlignment.proof - consultChevronAlignment.info) <= 1,
+      `R87 : chevrons de consultation alignés (${JSON.stringify(consultChevronAlignment)})`);
     assert.equal(await page.locator("#personPageResearch [data-person-research-collect]").count(), 0, "T01 : pas d’ajout en consultation");
     assert.equal(await page.locator("#personPageResearch [data-view-proof]").count(), 3,
       "R53 : preuve récente et justificatifs historiques de résidence et service militaire consultables sans duplication");
@@ -789,6 +877,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     for (const width of [1440, 768, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.locator('#personPageEditHost [data-documentary-info-row] .person-detail-research-chevron').count(), 0,
+        `R87 : aucune flèche sur l’information enregistrée en modification à ${width}px`);
       const r91Trash = await page.locator('#personPageEditHost [data-assertion-retract="mission-assertion-a"]').evaluate(button => {
         const style = getComputedStyle(button);
         const box = button.getBoundingClientRect();
@@ -797,6 +887,18 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       assert.equal(r91Trash.border, "none", `R91 : la corbeille enregistrée n’a pas de contour à ${width}px`);
       assert.ok(r91Trash.width >= 44 && r91Trash.height >= 44,
         `R91 : la cible tactile reste ≥ 44×44 px à ${width}px (${JSON.stringify(r91Trash)})`);
+      const alignedActions = await page.evaluate(() => {
+        const proof = document.querySelector('#personPageEditHost [data-remove-person-proof]');
+        const info = document.querySelector('#personPageEditHost [data-assertion-retract="mission-assertion-a"]');
+        if (!proof || !info) return null;
+        const proofBox = proof.getBoundingClientRect();
+        const infoBox = info.getBoundingClientRect();
+        const proofCard = proof.closest(".person-detail-research-card").getBoundingClientRect();
+        const infoCard = info.closest(".person-detail-research-card").getBoundingClientRect();
+        return { proof: proofCard.right - proofBox.right, info: infoCard.right - infoBox.right };
+      });
+      assert.ok(alignedActions && Math.abs(alignedActions.proof - alignedActions.info) <= 2,
+        `R87 : colonnes des corbeilles de justificatif et d’information alignées à ${width}px (${JSON.stringify(alignedActions)})`);
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     await assertionEdit.scrollIntoViewIfNeeded();
@@ -885,6 +987,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     assert.equal(await page.locator("#genealogyProposeProofForPersonBtn").getAttribute("aria-label"), "Ajouter une collecte documentaire",
       "T03 : action de collecte nommée et accessible en modification");
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.locator("#personGenealogyEvidenceSection").scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(captureDir, "T02-modification-desktop.png"), animations: "disabled" });
     await page.setViewportSize({ width: 768, height: 1024 });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -1057,6 +1161,8 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "R87 : aucun badge « Sans rattachement » ambigu n’est présenté");
     assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count(), 1,
       "T06 : affichage unique de l’information préparée");
+    assert.equal(await page.locator("#personGenealogyEvidenceList .empty-state").count(), 0,
+      "R94 : aucune carte vide lorsque seule une information documentaire est préparée");
     const pendingCard = page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]");
     assert.equal(await pendingCard.evaluate(node => node.tagName), "ARTICLE",
       "R87 : la carte préparée est compacte, sans dépliage vertical");
@@ -1064,6 +1170,12 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "R87 : l’information occupe la première ligne, sans répétition du titre");
     assert.equal(await pendingCard.locator(".person-detail-research-info-actions [data-collected-edit]").count(), 1,
       "R87 : le crayon de modification est présent sur la carte préparée");
+    assert.equal(await pendingCard.locator(".person-detail-research-info-actions .person-detail-research-chevron").count(), 0,
+      "R87 : aucune flèche de consultation sur une information en brouillon");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await pendingCard.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(captureDir, "T01-brouillon-mobile-cartes.png"), animations: "disabled" });
+    await page.setViewportSize({ width: 1280, height: 900 });
     const staged = await page.evaluate(() => window.__mission001.context());
     assert.equal(staged.pendingAssociationIds.length, 1, "T07/T08 : relation documentaire elle aussi préparée");
 
@@ -1187,12 +1299,75 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       .filter({ hasText: "Mention synthétique" });
     assert.equal(await revisedAssertionRow.count(), 1,
       "R87 : la carte d’information est présente après rechargement, sans dépliage requis");
+    assert.equal(await revisedAssertionRow.locator(".person-detail-research-chevron").count(), 1,
+      "R87 : la flèche de consultation reste visible sur la carte enregistrée");
     await revisedAssertionRow.click();
     await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
     assert.match(await page.locator("#proofPageContent").innerText(), /Valeur révisée sans doublon/,
       "B28/R87 : la dernière version de l’information est relue dans son détail de consultation");
     await page.locator("#proofPageBackBtn").click();
     await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
+
+    /* R96/T3 : la corbeille depuis Personne réutilise la révision des sujets
+       (R92), jamais la rétractation globale de l’information. */
+    const r96InitialCopies = await page.evaluate(() => window.__mission001.seedAssertionCollectionCopies());
+    assert.equal(r96InitialCopies.items.length, 2, "R96 : les copies de collecte synthétiques sont présentes avant le retrait");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    const r96Trash = page.locator('#personPageEditHost [data-assertion-retract="mission-assertion-a"]');
+    await r96Trash.waitFor({ state: "visible" });
+    await r96Trash.click();
+    assert.match(browserDialogs.at(-1) || "", /Dissocier cette information de cette personne/);
+    const r96Draft = await page.evaluate(() => window.__mission001.assertionDraftFor("mission-assertion-a"));
+    assert.equal(r96Draft.action, "revise", "R96 : la corbeille prépare une dissociation par révision, pas une rétractation");
+    assert.deepEqual(r96Draft.data.subjectPersonIds, [], "R96 : seule la personne courante est retirée des sujets");
+    assert.equal(await page.locator('#personPageEditHost [data-assertion-retract="mission-assertion-a"]').count(), 0,
+      "R96 : la carte disparaît immédiatement du brouillon Personne");
+    await openCollection(page);
+    await selectDocument(page, "mission-doc-a", "Acte de naissance synthétique");
+    assert.doesNotMatch(await page.locator("#collectionInformations").innerText(), /Valeur révisée sans doublon/,
+      "R96 : une nouvelle collecte ne repropose pas le relevé dissocié comme information préparée pour cette personne");
+    assert.match(await page.locator("#collectionInformations").innerText(), /Autre information préparée/,
+      "R96 : les autres informations préparées restent intactes");
+    await page.locator("[data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__mission001.assertionWrites.length), 0,
+      "R96 : ni la confirmation ni l’annulation de la fiche n’écrivent une révision officielle");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    assert.equal(await page.locator('#personPageEditHost [data-assertion-retract="mission-assertion-a"]').count(), 1,
+      "R96 : Annuler rétablit l’association et sa carte");
+    await page.locator('#personPageEditHost [data-assertion-retract="mission-assertion-a"]').click();
+    assert.deepEqual((await page.evaluate(() => window.__mission001.assertionDraftFor("mission-assertion-a"))).data.subjectPersonIds, [],
+      "R96 : le second retrait est également préparé comme dissociation");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => window.__mission001.assertionWrites.length === 1);
+    let r96Saved = await page.evaluate(() => window.__mission001.assertionFor("mission-assertion-a"));
+    assert.equal(r96Saved.head.state, "active", "R96 : l’information autonome reste active");
+    assert.deepEqual(r96Saved.head.subjectPersonIds, [], "R96 : la révision ne conserve plus la personne dissociée");
+    assert.equal(r96Saved.revision.data.literalValue, "Valeur révisée sans doublon",
+      "R96 : la valeur et l’identité de l’information sont préservées");
+    assert.equal(r96Saved.documentExists, true, "R96 : le document source est conservé");
+    const r96CopiesAfterSave = await page.evaluate(() => window.__mission001.debugDraftItems());
+    const r96UnlinkedCopy = r96CopiesAfterSave.items.find(item => item.registration === "mission-assertion-a");
+    assert.deepEqual(r96UnlinkedCopy.assertion, [], "R96 : la copie locale est synchronisée avec la dissociation");
+    assert.ok(r96CopiesAfterSave.items.some(item => item.label === "Autre information préparée"),
+      "R96 : la synchronisation ne supprime pas les autres brouillons");
+    assert.match(await page.evaluate(() => window.__mission001.generalAssertionText()), /Valeur révisée sans doublon/,
+      "R96 : l’information reste visible dans Recherches général");
+    await page.reload({ waitUntil: "load" });
+    await page.waitForFunction(() => window.__authReadyForMission001);
+    await page.evaluate(() => window.__mission001.showResearchHome());
+    await page.evaluate(() => window.__mission001.seed());
+    await openPerson(page);
+    assert.equal(await page.locator('#personPageResearch [data-documentary-info-row]').filter({ hasText: "Mention synthétique" }).count(), 0,
+      "R96 : après rechargement, l’information n’est plus associée à la personne");
+    assert.match(await page.evaluate(() => window.__mission001.generalAssertionText()), /Valeur révisée sans doublon/,
+      "R96 : après rechargement, le relevé autonome reste dans Recherches général");
 
     /* R63 : retirer depuis Recherches le dernier fondement actif du lien
        personne-document. L’ID manuel est absent; la preuve passe à l’historique
@@ -1321,6 +1496,31 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "T13 : l’ancienne modale reste fonctionnelle depuis son parcours autonome");
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.getElementById("genealogyContributionDialog").open);
+
+    /* R94 : le grand état vide revient après le retrait du seul relevé associé,
+       puis reste présent quand la section entière est vraiment vide. */
+    await page.evaluate(() => window.__mission001.seedR94Scenario({ withAssertion: true }));
+    await page.locator('[data-view="directory"]').click();
+    await page.waitForFunction(() => !document.getElementById("directoryView").hidden);
+    await openPerson(page);
+    assert.equal(await page.locator("#personPageResearch .empty-state").count(), 0,
+      "R94 : le relevé seul empêche l’état vide avant retrait");
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.locator('#personPageEditHost [data-assertion-retract="mission-r94-last-assertion"]').click();
+    assert.match(browserDialogs.at(-1) || "", /Dissocier cette information de cette personne/);
+    assert.equal(await page.locator("#personGenealogyEvidenceList .empty-state").count(), 1,
+      "R94 : l’état vide revient après le retrait du dernier élément associé");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    await page.locator("#personPageBackBtn").click();
+    await page.waitForFunction(() => !document.getElementById("directoryView").hidden);
+
+    await page.evaluate(() => window.__mission001.seedR94Scenario());
+    await openPerson(page);
+    assert.equal(await page.locator("#personPageResearch .empty-state").count(), 1,
+      "R94 : un état vide pertinent est visible lorsque toute la section Recherches est vide");
     assert.deepEqual(errors, [], "aucune erreur JavaScript dans le parcours");
   } finally {
     await context.close();
