@@ -109,6 +109,16 @@ window.__documentPageTest = {
   },
   openSourceFromPage() { openUnifiedSource("doc-page-fixture", "doc-source-fixture"); },
   openProofFromPage() { openUnifiedProof("doc-page-fixture", "doc-proof-fixture"); },
+  openDocumentaryInfo() {
+    renderDocumentaryInfoPage(documentaryInfoDetailFor("doc-assertion-fixture"), { kind: "document" });
+  },
+  documentaryHistoryMarkup(state) {
+    genealogyCollectionsLoaded.add("genealogyAssertionRevisions");
+    genealogyCollectionErrors.delete("genealogyAssertionRevisions");
+    genealogyRecords.genealogyAssertionRevisions = [];
+    if (state === "unavailable") genealogyCollectionErrors.set("genealogyAssertionRevisions", { description: "fixture test", code: "unavailable" });
+    return documentaryInfoHistoryMarkup({ assertionId: "doc-assertion-fixture" });
+  },
   transcribe() {
     const button = document.querySelector("#viewerDocumentDetails [data-transcribe-document]");
     if (button) button.click();
@@ -859,6 +869,60 @@ test("la page Document restitue ses origines et conserve les parcours métier", 
     assert.ok((await page.locator("#viewerExternalBtn").getAttribute("href"))?.endsWith("/broken-image.jpg"),
       "la référence au fichier original reste disponible au téléchargement");
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("R95-D/R98 : états d’historique vides ou indisponibles et focus clavier des menus", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => { window.__documentPageTest.show(); window.__documentPageTest.seed(); });
+
+    const historyStates = await page.evaluate(() => ({
+      empty: window.__documentPageTest.documentaryHistoryMarkup("empty"),
+      unavailable: window.__documentPageTest.documentaryHistoryMarkup("unavailable")
+    }));
+    assert.match(historyStates.empty, /Aucune révision historique disponible/,
+      "R95-D : une collection chargée sans révision produit un état vide explicite");
+    assert.match(historyStates.unavailable, /temporairement indisponible/,
+      "R95-D : une erreur de chargement est distincte de l’absence de révision");
+
+    await page.evaluate(() => window.__documentPageTest.openDocumentaryInfo());
+    const desktopSummary = page.locator("#proofPageActions summary");
+    await desktopSummary.click();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#proofPageActions").evaluate(node => node.open), false,
+      "R98 : Échap ferme le menu desktop");
+    assert.equal(await desktopSummary.evaluate(node => node === document.activeElement), true,
+      "R98 : Échap restitue le focus au déclencheur desktop");
+
+    await page.setViewportSize({ width: 375, height: 812 });
+    const mobileMenu = page.locator("#proofMobileActions");
+    const mobileSummary = mobileMenu.locator("summary");
+    await mobileSummary.click();
+    await page.keyboard.press("Escape");
+    assert.equal(await mobileMenu.evaluate(node => node.open), false,
+      "R98 : Échap ferme le menu mobile");
+    assert.equal(await mobileSummary.evaluate(node => node === document.activeElement), true,
+      "R98 : Échap restitue le focus au déclencheur mobile");
   } finally {
     await context.close();
     await browser.close();
