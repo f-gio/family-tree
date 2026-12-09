@@ -908,6 +908,19 @@ test("R95-D/R98 : états d’historique vides ou indisponibles et focus clavier 
     await page.evaluate(() => window.__documentPageTest.openDocumentaryInfo());
     const desktopSummary = page.locator("#proofPageActions summary");
     await desktopSummary.click();
+    const menuPresentation = await page.locator("#proofPageActionsMenu").evaluate(menu => ({
+      borderStyle: getComputedStyle(menu).borderTopStyle,
+      rowHeights: [...menu.querySelectorAll("button")].map(button => button.getBoundingClientRect().height),
+      rowBorders: [...menu.querySelectorAll("button")].map(button => getComputedStyle(button).borderTopWidth)
+    }));
+    assert.equal(menuPresentation.borderStyle, "solid", "R98 : le menu possède un conteneur extérieur bordé");
+    assert.ok(menuPresentation.rowHeights.length > 0 && menuPresentation.rowHeights.every(height => height >= 44),
+      `R98 : les lignes menu desktop ont une cible d’au moins 44 px (${menuPresentation.rowHeights.join(",")})`);
+    assert.ok(menuPresentation.rowBorders.every(width => width === "0px"),
+      "R98 : les entrées ne portent pas de bordure individuelle");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("#proofPageActionsMenu").evaluate(menu => menu.contains(document.activeElement)), true,
+      "R98 : la navigation clavier place le focus dans les actions du menu");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#proofPageActions").evaluate(node => node.open), false,
       "R98 : Échap ferme le menu desktop");
@@ -918,6 +931,12 @@ test("R95-D/R98 : états d’historique vides ou indisponibles et focus clavier 
     const mobileMenu = page.locator("#proofMobileActions");
     const mobileSummary = mobileMenu.locator("summary");
     await mobileSummary.click();
+    const mobileRows = await mobileMenu.locator("button").evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height));
+    assert.ok(mobileRows.length > 0 && mobileRows.every(height => height >= 44),
+      `R98 : les lignes menu mobile simulé ont une cible d’au moins 44 px (${mobileRows.join(",")})`);
+    await page.keyboard.press("Tab");
+    assert.equal(await mobileMenu.evaluate(menu => menu.contains(document.activeElement)), true,
+      "R98 : la navigation clavier place le focus dans les actions du menu mobile");
     await page.keyboard.press("Escape");
     assert.equal(await mobileMenu.evaluate(node => node.open), false,
       "R98 : Échap ferme le menu mobile");
