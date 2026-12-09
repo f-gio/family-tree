@@ -3190,7 +3190,7 @@ function personPageResearchMarkup(item) {
      les informations documentaires ci-dessous comptent comme éléments. */
   const documentaryBlock = personDocumentaryBlockMarkup(item);
   return `<section id="personPageResearch" aria-labelledby="personPageResearchTitle"><h3 id="personPageResearchTitle">Recherches</h3>${justificationCards.length || otherCards.length || documentaryBlock
-    ? `${justificationCards.length ? `<section class="person-detail-research-group" aria-labelledby="personPageJustificationsTitle"><h4 id="personPageJustificationsTitle">Justificatifs</h4><div class="person-detail-research-list">${justificationCards.join("")}</div></section>` : ""}${otherCards.length ? `<div class="person-detail-research-list">${otherCards.join("")}</div>` : ""}${documentaryBlock}`
+    ? `${justificationCards.length ? `<section class="person-detail-research-group" aria-labelledby="personPageJustificationsTitle"><h4 id="personPageJustificationsTitle" class="person-detail-research-group-title">Justificatifs</h4><div class="person-detail-research-list">${justificationCards.join("")}</div></section>` : ""}${otherCards.length ? `<div class="person-detail-research-list">${otherCards.join("")}</div>` : ""}${documentaryBlock}`
     : emptyState({ iconName: "document", title: "Aucune preuve ou conclusion associée", description: "Les recherches concernant cette personne apparaîtront ici." })}</section>`;
 }
 
@@ -3493,9 +3493,11 @@ function renderDocumentaryInfoPage(model, returnContext = null, preserveScroll =
   const assertionHead = canEditFromDocument
     ? genealogyRecords.genealogyAssertions.find(record => record.id === model.assertionId)
     : null;
+  /* R98 : l'action destructive ferme la liste — elle reste en dernière
+     position, après le rattachement à un fait. */
   const documentaryActions = assertionHead
-    ? `<button class="btn small danger" type="button" data-assertion-retract="${esc(model.assertionId)}" data-assertion-context="document">${icon("trash")}Retirer l’information</button>
-      <button class="btn small" type="button" data-documentary-info-reconcile="${esc(model.assertionId)}">${icon("link")}Rattacher à un fait</button>`
+    ? `<button class="btn small" type="button" data-documentary-info-reconcile="${esc(model.assertionId)}">${icon("link")}Rattacher à un fait</button>
+      <button class="btn small danger" type="button" data-assertion-retract="${esc(model.assertionId)}" data-assertion-context="document">${icon("trash")}Retirer l’information</button>`
     : "";
   $("proofPageReviseBtn").hidden = !assertionHead;
   $("proofPageReviseBtn").dataset.assertionEdit = assertionHead ? model.assertionId : "";
@@ -20619,7 +20621,9 @@ function renderUnifiedDocumentDetails(item) {
             const probativeStatus = PROOF_RELATION_LABELS[proofData.relation]
               ? documentaryQualificationMarkup(proofData.relation)
               : `<span class="genealogy-status-badge">Qualification non renseignée</span>`;
-            return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--document-proof" tabindex="0" role="button" data-unified-proof-card="${esc(proof.id)}" aria-label="Consulter le justificatif : ${esc(title)}${value ? ` : ${esc(value)}` : ""}"><span class="person-detail-research-information">${heading}</span><span class="person-detail-research-document">${icon("user")}<span>${esc(peopleText)}</span>${probativeStatus}</span><span class="person-detail-research-action"><span class="person-detail-research-chevron" aria-hidden="true">›</span></span></article>`;
+            /* R95-B : le badge occupe la colonne de qualification, avant le
+               chevron — même disposition que les cartes de la fiche Personne. */
+            return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--document-proof" tabindex="0" role="button" data-unified-proof-card="${esc(proof.id)}" aria-label="Consulter le justificatif : ${esc(title)}${value ? ` : ${esc(value)}` : ""}"><span class="person-detail-research-information">${heading}</span><span class="person-detail-research-document">${icon("user")}<span>${esc(peopleText)}</span></span><span class="person-detail-research-qualification">${probativeStatus}</span><span class="person-detail-research-action"><span class="person-detail-research-chevron" aria-hidden="true">›</span></span></article>`;
          }).join("")
          : "";
    const analysisLabel = approvedUser
@@ -23967,6 +23971,10 @@ async function journeySaveAttestationApply() {
     if (!globalRevision) personDraftCollectionSessionBaseline = null;
     closeJourneyAttestationDialog();
     refreshAssertionSurfaces();
+    /* R95-C/R95-D : le détail ouvert de l'information est la surface qui
+       porte la valeur, l'historique et le compteur — il se résout à nouveau
+       depuis l'état canonique déjà mis à jour par la persistance. */
+    refreshOpenProofPage();
     toast(globalRevision
       ? "Information modifiée. La version précédente est conservée."
       : "Modification préparée. Enregistrez la fiche pour appliquer la nouvelle révision.", "info");
@@ -25918,6 +25926,9 @@ $("documentaryRetractionConfirmBtn").onclick = async () => {
     $("documentaryRetractionDialog").close();
     refreshAssertionSurfaces();
     toast("Information retirée. Son historique est conservé.");
+    /* R100 : seule une réussite réelle déclenche le retour contextuel — le
+       détail retiré ne reste pas accessible avec des actions obsolètes. */
+    if (activeProofPageItem?.documentaryInfo?.recordKey === operation.id) returnFromProofPage();
   } catch (error) {
     pendingAssertionRetractions.delete(operation.id);
     $("documentaryRetractionDialog").close();

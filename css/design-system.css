@@ -7642,15 +7642,29 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 /* Colonne simple : chaque tuile grandit avec son contenu (une grille de
    lignes auto rogne les cartes dont le texte enroule davantage). */
 .person-detail-research-list { display: flex; flex-direction: column; gap: var(--space-2); }
-.person-detail-research-group { display: grid; gap: var(--space-2); min-width: 0; }
+.person-detail-research-group { display: grid; min-width: 0; }
 .person-detail-research-group > h4,
 .person-detail-research-group > h5,
 .person-detail-research-group-title {
-  margin: 0;
+  margin: 0 0 var(--space-2);
   color: var(--color-text-label);
   font: var(--weight-semibold) var(--text-md)/1.25 var(--font-ui);
 }
 .person-detail-research-group-title { margin-bottom: var(--space-2); }
+/* R87 : le panneau Documents legacy (règle `.person-documents h4` en Georgia
+   16 px, marge 9 px) l'emporte par sa spécificité sur la classe commune. Le
+   titre de rubrique reprend exactement la typographie et la marge du
+   composant : consultation et modification rendent les mêmes valeurs
+   calculées, l'écartement sous le titre étant tenu par la marge unique de
+   8 px sur tous les supports. */
+.person-documents h4.person-detail-research-group-title {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-label);
+  font: var(--weight-semibold) var(--text-md)/1.25 var(--font-ui);
+}
+/* R87 : en modification, l'écartement du conteneur ne doit pas s'additionner
+   à la marge de 8 px déjà portée par le sous-titre (héritage `.mini-docs`). */
+.person-page-edit-host #personGenealogyEvidenceSection .mini-docs { display: grid; gap: 0; }
 .person-detail-research-card { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: var(--border-subtle); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); text-align: left; }
 .person-detail-research-card[role="button"] { cursor: pointer; }
 .person-detail-research-card strong { overflow-wrap: anywhere; }
@@ -8319,7 +8333,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   /* En modification desktop, l'en-tête inline « Recherches » remplace le titre
      de section (masqué ici) ; sur mobile, le h4 reste la référence. */
   .person-page-edit-host #personGenealogyEvidenceSection > h4 { display: none; }
-  .person-page-edit-host #personGenealogyEvidenceSection .mini-docs { display: grid; gap: var(--space-2); }
+  .person-page-edit-host #personGenealogyEvidenceSection .mini-docs { display: grid; }
 
   .person-detail-content #personPageDocuments .person-doc-gallery,
   .person-page-edit-host #personDocumentsPanel .person-doc-gallery { grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 19rem)); justify-content: start; gap: var(--space-4); }

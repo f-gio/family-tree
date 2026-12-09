@@ -10,6 +10,25 @@ const captureDir = process.env.MISSION_001_SCREENSHOT_DIR
   || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001k-captures";
 
 const hooks = `
+/* V80 : la persistance réelle appelle Firestore, indisponible dans le harnais
+   statique. Le stub reproduit les seules écritures locales de
+   persistAssertionRetraction (tête + révision) pour qualifier la
+   synchronisation après révision et le retour après retrait. */
+persistAssertionRetraction = async operation => {
+  const head = genealogyRecords.genealogyAssertions.find(record => record.id === operation.id);
+  if (!head) throw new Error("fixture V80 : assertion absente");
+  const headData = genealogyRecordData(head);
+  const previous = genealogyRecords.genealogyAssertionRevisions.find(record => record.id === headData.revisionId);
+  const previousData = previous ? genealogyRecordData(previous) : {};
+  const snapshot = previousData && typeof previousData === "object" && "kind" in previousData ? previousData : (previousData.data || {});
+  const data = operation.action === "revise" ? operation.data : snapshot;
+  const nextHead = { ...head, revisionId: operation.revisionId, version: (head.version || 1) + 1, state: operation.action === "retract" ? "retracted" : "active" };
+  genealogyRecords.genealogyAssertions = genealogyRecords.genealogyAssertions.map(record => record.id === operation.id ? nextHead : record);
+  const revision = { id: operation.revisionId, objectId: operation.id, authorUid: "admin-fixture", createdAt: new Date().toISOString(), data: structuredClone(data) };
+  genealogyRecords.genealogyAssertionRevisions.push(revision);
+  if (operation.action === "revise") syncAssertionCollectionDrafts(operation);
+  return { head: nextHead, revision };
+};
 window.__documentPageTest = {
   show(view = "genealogy") { $("authScreen").hidden = true; $("topbar").hidden = false; setView(view); },
   seed() {
@@ -111,6 +130,15 @@ window.__documentPageTest = {
   openProofFromPage() { openUnifiedProof("doc-page-fixture", "doc-proof-fixture"); },
   openDocumentaryInfo() {
     renderDocumentaryInfoPage(documentaryInfoDetailFor("doc-assertion-fixture"), { kind: "document" });
+  },
+  /* R95-B : même composant de badge que sur les cartes Personne, rendu par
+     la même fonction — comparaison directe sans navigation croisée. */
+  personProofBadgeClass() {
+    const record = genealogyRecords.genealogyProofs.find(value => value.id === "doc-proof-fixture");
+    if (!record) return "";
+    const holder = document.createElement("div");
+    holder.innerHTML = personPageProofResearchTileMarkup(record);
+    return holder.querySelector(".documentary-qualification")?.className || "";
   },
   documentaryHistoryMarkup(state) {
     genealogyCollectionsLoaded.add("genealogyAssertionRevisions");
@@ -1044,6 +1072,232 @@ test("T4 : le détail Document ne déborde pas aux largeurs de référence aprè
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
         `aucun débordement dans Preuve à ${width}px`);
     }
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+/* ── V80 / mission 001L : tests ciblés T1 à T3 ───────────────────────────── */
+
+test("T1 : badge probatoire des cartes Document et ordre du menu détail (R95-B, R98)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => { window.__documentPageTest.show(); window.__documentPageTest.seed(); });
+    await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+
+    const proofCard = page.locator('#viewerDocumentDetailsContent [data-unified-proof-card="doc-proof-fixture"]');
+    await proofCard.scrollIntoViewIfNeeded();
+    const badgeState = await proofCard.evaluate(card => {
+      const rectOf = node => {
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, centerY: (rect.top + rect.bottom) / 2 };
+      };
+      const qualification = card.querySelector(".person-detail-research-qualification");
+      const badge = qualification?.querySelector(".documentary-qualification");
+      const documentLine = card.querySelector(".person-detail-research-document");
+      return {
+        badgeText: badge?.textContent || "",
+        badgeClass: badge?.className || "",
+        badgeInDocumentLine: Boolean(documentLine?.querySelector(".documentary-qualification")),
+        information: rectOf(card.querySelector(".person-detail-research-information")),
+        qualification: rectOf(qualification),
+        action: rectOf(card.querySelector(".person-detail-research-action"))
+      };
+    });
+    assert.equal(badgeState.badgeText, "Confirme",
+      "R95-B : la carte de justificatif de la fiche Document affiche la qualification probatoire réelle");
+    assert.equal(badgeState.badgeInDocumentLine, false,
+      "R95-B : le badge n'est plus posé dans la ligne du nom, sous la valeur");
+    const personBadgeClass = await page.evaluate(() => window.__documentPageTest.personProofBadgeClass());
+    assert.ok(personBadgeClass.includes("documentary-qualification"),
+      "harnais : la carte Personne rend bien le badge de référence");
+    assert.equal(badgeState.badgeClass, personBadgeClass,
+      "R95-B : composant de badge identique à celui des cartes Personne");
+    assert.ok(badgeState.qualification.left >= badgeState.information.right - 1,
+      `R95-B : le badge occupe la colonne de qualification après la ligne de valeur (${JSON.stringify(badgeState)})`);
+    assert.ok(badgeState.qualification.right <= badgeState.action.left + 1,
+      "R95-B : le badge reste avant le chevron de consultation");
+    assert.ok(Math.abs(badgeState.qualification.centerY - badgeState.action.centerY) <= 2,
+      "R95-B : le badge est centré verticalement avec la zone d'action");
+
+    const infoCard = page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]');
+    await infoCard.scrollIntoViewIfNeeded();
+    await infoCard.click();
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+    await page.locator("#proofPageActions summary").click();
+    const menuOrder = await page.locator("#proofPageActionsMenu button").evaluateAll(buttons => buttons.map(button =>
+      button.hasAttribute("data-documentary-info-reconcile") ? "rattacher"
+        : button.hasAttribute("data-assertion-retract") ? "retirer" : "autre"));
+    assert.deepEqual(menuOrder, ["rattacher", "retirer"],
+      "R98 : le menu détail présente Rattacher à un fait avant l'action destructive Retirer l'information");
+    const menuRows = await page.locator("#proofPageActionsMenu button")
+      .evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height));
+    assert.ok(menuRows.length === 2 && menuRows.every(height => height >= 44),
+      `R98 : les deux lignes du menu ont une cible d'au moins 44 px (${menuRows.join(",")})`);
+
+    const captureDirV80 = process.env.MISSION_001L_SCREENSHOT_DIR
+      || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001l-captures";
+    await mkdir(captureDirV80, { recursive: true });
+    await page.screenshot({ path: join(captureDirV80, "T1-badge-cartes-et-menu-detail.png"), animations: "disabled" });
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("T2 : la révision enregistrée synchronise valeur et historique sans rechargement (R95-C, R95-D)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => {
+      window.__documentPageTest.show();
+      window.__documentPageTest.seed();
+      window.__v80Marker = "avant-revision";
+    });
+    await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+    const infoCard = page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]');
+    await infoCard.scrollIntoViewIfNeeded();
+    await infoCard.click();
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+    assert.match(await page.locator("#proofPageHistoryTitle").innerText(), /\(2\)/,
+      "R95-D : l'historique de départ affiche les deux révisions réelles");
+
+    await page.locator("#proofPageReviseBtn").click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#collectedComposerValue").inputValue(), "Orino",
+      "R95-C : le formulaire mutualisé est prérempli avec la valeur documentaire réelle");
+    /* Ouverture sur l'étape Documents (comportement existant du formulaire
+       commun) : l'information est déjà sélectionnée, on poursuit vers la
+       saisie puis le récapitulatif. */
+    await page.locator('#personAttestationDialog [data-collection-next]').click();
+    await page.waitForFunction(() => !document.getElementById("collectionInformations").hidden);
+    await page.locator("#collectedComposerValue").fill("Orino V80 — relevé");
+    await page.locator("#collectedComposerNormalizedValue").fill("Orino V80");
+    await page.locator('#personAttestationDialog [data-collection-next]').click();
+    await page.waitForFunction(() => !document.querySelector('#personAttestationDialog [data-journey-attestation-save]').hidden);
+    await page.locator('#personAttestationDialog [data-journey-attestation-save]').click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.waitForFunction(() => document.getElementById("proofPageContent").innerText.includes("Orino V80"));
+
+    assert.equal(await page.evaluate(() => window.__v80Marker), "avant-revision",
+      "R95-C : la nouvelle valeur est visible sans aucun rechargement de page");
+    assert.match(await page.locator("#proofPageContent").innerText(), /mention originale/i,
+      "R95-C : la valeur documentaire d'origine reste affichée à côté de la nouvelle valeur");
+    assert.match(await page.locator("#proofPageHistoryTitle").innerText(), /\(3\)/,
+      "R95-D : la nouvelle révision apparaît immédiatement avec le compteur actualisé");
+    assert.equal(await page.locator("#proofPageHistoryTitle + ol time").count(), 3,
+      "R95-D : les trois révisions sont listées dans l'ordre chronologique");
+    assert.match(await page.locator("#toastMessage").innerText(), /Information modifiée/,
+      "R95-C : l'enregistrement de la révision est confirmé");
+
+    const captureDirV80 = process.env.MISSION_001L_SCREENSHOT_DIR
+      || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001l-captures";
+    await mkdir(captureDirV80, { recursive: true });
+    await page.screenshot({ path: join(captureDirV80, "T2-revision-valeur-historique.png"), animations: "disabled" });
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("T3 : le retrait réussi ferme la confirmation et retourne au document d'origine (R100)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => {
+      window.__documentPageTest.show();
+      window.__documentPageTest.seed();
+      window.__v80Marker = "avant-retrait";
+    });
+    await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+    const infoCard = page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]');
+    await infoCard.scrollIntoViewIfNeeded();
+    await infoCard.click();
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+    await page.locator("#proofPageActions summary").click();
+    await page.locator('#proofPageActionsMenu [data-assertion-retract="doc-assertion-fixture"]').click();
+    await page.waitForFunction(() => document.getElementById("documentaryRetractionDialog").open);
+    const message = await page.locator("#documentaryRetractionMessage").textContent();
+    assert.match(message, /Lieu : Orino/, "R100 : la confirmation nomme l'information concernée");
+    assert.match(message, /ni une dissociation de personne/, "R100 : la confirmation distingue les opérations voisines");
+
+    await page.locator("#documentaryRetractionConfirmBtn").click();
+    await page.waitForFunction(() => !document.getElementById("documentaryRetractionDialog").open);
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+    assert.equal(await page.evaluate(() => window.__v80Marker), "avant-retrait",
+      "R100 : le retour au document se fait sans rechargement de page");
+    assert.match(await page.locator("#toastMessage").innerText(), /Information retirée/,
+      "R100 : le message de confirmation est conservé après la fermeture de la modale");
+    assert.equal((await page.evaluate(() => window.__documentPageTest.state())).assertionState, "retracted",
+      "R100 : le retrait est réellement appliqué à l'information");
+    assert.equal(await page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]').count(), 0,
+      "R100 : la rubrique Recherches du document est actualisée, l'information retirée n'y figure plus");
+    assert.equal(await page.evaluate(() => !document.getElementById("proofDetailView").hidden), false,
+      "R100 : le détail retiré ne reste pas affiché");
+
+    const captureDirV80 = process.env.MISSION_001L_SCREENSHOT_DIR
+      || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001l-captures";
+    await mkdir(captureDirV80, { recursive: true });
+    await page.screenshot({ path: join(captureDirV80, "T3-retour-document-apres-retrait.png"), animations: "disabled" });
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
   } finally {
     await context.close();
     await browser.close();

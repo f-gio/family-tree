@@ -541,6 +541,34 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       "R87 : la rubrique Justificatifs précède les cartes");
     assert.equal(await page.locator("#personPageResearch [data-person-documentary-block] > h4").innerText(), "Informations documentaires",
       "R87 : la rubrique Informations documentaires est conservée");
+    /* R87/V80 : les deux titres de rubrique doivent rendre exactement les
+       mêmes valeurs calculées en consultation. */
+    const consultTitleStyles = await page.evaluate(() => {
+      const pick = selector => {
+        const node = document.querySelector(selector);
+        if (!node) return null;
+        const style = getComputedStyle(node);
+        return {
+          classes: node.className,
+          fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
+          lineHeight: style.lineHeight, color: style.color, textAlign: style.textAlign,
+          marginBottom: style.marginBottom
+        };
+      };
+      return {
+        proofs: pick("#personPageResearch .person-detail-research-group > h4"),
+        info: pick("#personPageResearch [data-person-documentary-block] > h4")
+      };
+    });
+    assert.ok(consultTitleStyles.proofs && consultTitleStyles.info,
+      "R87 : les deux titres de rubrique sont présents en consultation");
+    const { classes: consultProofClasses, ...consultProofStyle } = consultTitleStyles.proofs;
+    const { classes: consultInfoClasses, ...consultInfoStyle } = consultTitleStyles.info;
+    assert.ok(consultProofClasses.includes("person-detail-research-group-title")
+      && consultInfoClasses.includes("person-detail-research-group-title"),
+    "R87 : les deux titres partagent la classe commune en consultation");
+    assert.deepEqual(consultProofStyle, consultInfoStyle,
+      "R87 : styles calculés identiques en consultation (famille, taille, graisse, couleur, ligne, marge, alignement)");
     const consultChevronAlignment = await page.evaluate(() => {
       const proof = document.querySelector("#personPageResearch [data-view-proof] .person-detail-research-chevron");
       const info = document.querySelector("#personPageResearch [data-documentary-info-row] .person-detail-research-chevron");
@@ -1176,6 +1204,34 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await pendingCard.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(captureDir, "T01-brouillon-mobile-cartes.png"), animations: "disabled" });
     await page.setViewportSize({ width: 1280, height: 900 });
+    /* R87/V80 : même comparaison en modification — le panneau Documents
+       legacy (Georgia 16 px) ne doit plus diverger du bloc documentaire. */
+    const editTitleStyles = await page.evaluate(() => {
+      const pick = selector => {
+        const node = document.querySelector(selector);
+        if (!node) return null;
+        const style = getComputedStyle(node);
+        return {
+          classes: node.className,
+          fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight,
+          lineHeight: style.lineHeight, color: style.color, textAlign: style.textAlign,
+          marginBottom: style.marginBottom
+        };
+      };
+      return {
+        proofs: pick("#personPageEditHost #personGenealogyEvidenceSection h4.person-detail-research-group-title"),
+        info: pick("#personPageEditHost [data-person-documentary-block] > h4")
+      };
+    });
+    assert.ok(editTitleStyles.proofs && editTitleStyles.info,
+      "R87 : les deux titres de rubrique sont présents en modification");
+    const { classes: editProofClasses, ...editProofStyle } = editTitleStyles.proofs;
+    const { classes: editInfoClasses, ...editInfoStyle } = editTitleStyles.info;
+    assert.ok(editProofClasses.includes("person-detail-research-group-title")
+      && editInfoClasses.includes("person-detail-research-group-title"),
+    "R87 : les deux titres partagent la classe commune en modification");
+    assert.deepEqual(editProofStyle, editInfoStyle,
+      "R87 : styles calculés identiques en modification (famille, taille, graisse, couleur, ligne, marge, alignement)");
     const staged = await page.evaluate(() => window.__mission001.context());
     assert.equal(staged.pendingAssociationIds.length, 1, "T07/T08 : relation documentaire elle aussi préparée");
 
