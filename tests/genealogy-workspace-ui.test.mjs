@@ -636,13 +636,13 @@ test("la fiche unifiée du document réutilise le viewer et affiche détails fic
   assert.doesNotMatch(unified, /fileSize|storedSize|Taille/);
   assert.match(unified, /Date du document/);
   assert.doesNotMatch(unified, /data-unified-document-edit=/, "le bouton Modifier a quitté le volet Informations");
-  assert.match(unified, /<h4>Informations relevées<\/h4>/, "section Informations relevées dédiée présente (libellé du lot 01-F)");
+  assert.match(unified, /<h4>Recherches<\/h4>/, "section Recherches présente (terminologie R95-A)");
   assert.match(unified, /data-unified-proof-card=/, "carte Preuve cliquable depuis le volet");
   assert.match(unified, /<h5\b[^>]*>Justificatifs<\/h5>/, "les justificatifs autonomes restent consultables dans le sous-bloc Justificatifs");
   /* F-C04 : une seule action principale ; l'ancien CTA concurrent est retiré. */
   assert.doesNotMatch(unified, /data-create-proof-from-document=/, "l'action de création de preuve est unifiée dans la collecte");
   assert.doesNotMatch(unified, />Consulter la preuve</, "CTA de consultation redondant retiré");
-  assert.match(unified, /data-collect-from-document=/, "action principale « Relever des informations » en en-tête de section");
+  assert.match(unified, /data-collect-from-document=/, "action principale « Ajouter » en en-tête de section");
   assert.match(unified, /linkedProofs\.filter|genealogyRecordData\(proof\)\.documentId === item\.id/);
   assert.doesNotMatch(unified, /JSON\.stringify/);
   assert.match(app, /async function openStoredDocument\(item, returnContext = "previous"\)/);

@@ -88,9 +88,9 @@ function buildAssertionReconciliationProof({ assertionId, assertionRevisionId, a
     affirmations et de la validation des faits officiels. */
 export const DOCUMENT_EXPLOITATION_STATES = Object.freeze(["not-started", "in-progress", "exploited"]);
 export const DOCUMENT_EXPLOITATION_LABELS = Object.freeze({
-  "not-started": "Non exploité",
-  "in-progress": "En cours d’exploitation",
-  "exploited": "Exploité"
+  "not-started": "À analyser",
+  "in-progress": "Analyse en cours",
+  "exploited": "Analyse terminée"
 });
 
 function requireNonEmptyString(value, label) {

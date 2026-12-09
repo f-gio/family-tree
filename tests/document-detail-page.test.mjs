@@ -7,7 +7,7 @@ import { ROOT, startStaticServer } from "./helpers.mjs";
 
 const svg = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200"><rect width="800" height="200" fill="#b8c9be"/></svg>');
 const captureDir = process.env.MISSION_001_SCREENSHOT_DIR
-  || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001j-captures";
+  || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001k-captures";
 
 const hooks = `
 window.__documentPageTest = {
@@ -45,9 +45,10 @@ window.__documentPageTest = {
          { id: "doc-assertion-fixture", documentId: documentItem.id, subjectPersonIds: ["doc-person-fixture"], revisionId: "doc-assertion-revision", version: 1, state: "active" },
          { id: "doc-autonomous-assertion-fixture", documentId: documentItem.id, subjectPersonIds: [], revisionId: "doc-autonomous-assertion-revision", version: 1, state: "active" }
        ],
-       genealogyAssertionRevisions: [
-         { id: "doc-assertion-revision", objectId: "doc-assertion-fixture", data: assertionData },
-         { id: "doc-autonomous-assertion-revision", objectId: "doc-autonomous-assertion-fixture", data: autonomousAssertionData }
+        genealogyAssertionRevisions: [
+          { id: "doc-assertion-revision-old", objectId: "doc-assertion-fixture", authorUid: "admin-fixture", createdAt: "2025-01-01T10:00:00.000Z", data: assertionData },
+          { id: "doc-assertion-revision", objectId: "doc-assertion-fixture", authorUid: "admin-fixture", createdAt: "2026-01-01T10:00:00.000Z", data: assertionData },
+          { id: "doc-autonomous-assertion-revision", objectId: "doc-autonomous-assertion-fixture", authorUid: "admin-fixture", createdAt: "2026-01-02T10:00:00.000Z", data: autonomousAssertionData }
        ], genealogyFacts: [], genealogyFactRevisions: [],
       genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
     };
@@ -141,6 +142,7 @@ window.__documentPageTest = {
       documentsCount: documents.length,
       sourceCount: genealogyRecords.sourceDocuments.length,
       proofCount: genealogyRecords.genealogyProofs.length,
+      assertionState: genealogyRecords.genealogyAssertions.find(record => record.id === "doc-assertion-fixture")?.state,
       returnContext: documentPageReturnContext ? { ...documentPageReturnContext } : null,
       search: $("genealogySearch").value,
       filter: $("genealogyKindFilter").value,
@@ -294,9 +296,19 @@ test("la page Document restitue ses origines et conserve les parcours métier", 
     assert.equal(await page.locator("#viewerBreadcrumb").count(), 0, "fil d’Ariane supprimé de la fiche Document");
     assert.equal(await page.locator("#viewerTitle").textContent(), "Registre de consultation paroissial de la commune de Palermo — année 1891", "titre personnalisé prioritaire");
      assert.equal(await page.locator("#viewerEditBtn").textContent(), "Modifier", "CTA Modifier dans l’en-tête");
-     const documentResearchHeadings = await page.locator("#viewerDocumentDetailsContent .person-detail-research-group > h5").allTextContents();
-     assert.deepEqual(documentResearchHeadings, ["Justificatifs", "Informations documentaires"],
-       "R95 : les deux catégories non vides sont ordonnées et titrées dans la fiche Document");
+      const documentResearchHeadings = await page.locator("#viewerDocumentDetailsContent .person-detail-research-group > h5").allTextContents();
+      assert.deepEqual(documentResearchHeadings, ["Justificatifs", "Informations documentaires"],
+        "R95 : les deux catégories non vides sont ordonnées et titrées dans la fiche Document");
+      assert.equal(await page.locator("#viewerDocumentDetailsContent").getByRole("heading", { name: "Recherches", exact: true }).textContent(), "Recherches",
+        "R95-A : l'en-tête unifié porte le titre Recherches");
+      assert.equal(await page.locator("#viewerDocumentDetailsContent [data-collect-from-document]").innerText(), "Ajouter",
+        "R95-A : le point d'entrée de collecte est nommé Ajouter");
+      assert.equal(await page.locator("#documentAnalysisState").getAttribute("aria-label"), "État de l’analyse",
+        "R95-A : le sélecteur conserve un nom accessible explicite");
+      assert.deepEqual(await page.locator("#documentAnalysisState option").allTextContents(),
+        ["À analyser", "Analyse en cours", "Analyse terminée"], "R95-A : libellés lisibles sans changer les valeurs internes");
+      assert.deepEqual(await page.locator("#documentAnalysisState option").evaluateAll(options => options.map(option => option.value)),
+        ["not-started", "in-progress", "exploited"], "R95-A : valeurs métier persistées inchangées");
      const documentaryCard = page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]');
      assert.match(await documentaryCard.innerText(), /Lieu\s*:\s*Orino/);
      assert.match(await documentaryCard.innerText(), /Aucune association à un fait/,
@@ -334,24 +346,53 @@ test("la page Document restitue ses origines et conserve les parcours métier", 
      assert.match(await page.locator("#proofPageContent").innerText(), /Orino/,
        "R95 : le chevron ouvre le détail de l’information exacte");
      await page.locator("#proofPageActions summary").click();
-     assert.ok(await page.locator('#proofPageActionsMenu [data-assertion-edit="doc-assertion-fixture"]').count() >= 1,
-       "R95 : modifier reste accessible depuis le détail");
-     assert.ok(await page.locator('#proofPageActionsMenu [data-assertion-retract="doc-assertion-fixture"]').count() >= 1,
+      assert.ok(await page.locator('#proofPageActionsMenu [data-assertion-retract="doc-assertion-fixture"]').count() >= 1,
        "R95 : retirer reste accessible depuis le détail");
-     assert.ok(await page.locator('#proofPageActionsMenu [data-documentary-info-reconcile="doc-assertion-fixture"]').count() >= 1,
-       "R95 : rattacher à un fait reste accessible depuis le détail");
-     await page.locator('#proofPageActionsMenu [data-documentary-info-reconcile="doc-assertion-fixture"]').first().click();
-     assert.equal(await page.locator("#proofDetailView").isVisible(), false,
-       "R95 : le rattachement retourne à la fiche Document");
-     assert.equal(await page.locator("[data-collected-reconcile-panel]").count(), 1,
-       "R95 : l’action ouvre le panneau de rattachement existant");
-     await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
-     const proofCard = page.locator('#viewerDocumentDetailsContent [data-unified-proof-card="doc-proof-fixture"]');
+      assert.ok(await page.locator('#proofPageActionsMenu [data-documentary-info-reconcile="doc-assertion-fixture"]').count() >= 1,
+        "R95 : rattacher à un fait reste accessible depuis le détail");
+      assert.equal(await page.locator('#proofPageActionsMenu [data-assertion-edit="doc-assertion-fixture"]').count(), 0,
+        "R95-C : aucune action Modifier redondante ne subsiste dans le menu");
+      const revise = page.locator("#proofPageReviseBtn");
+      assert.equal(await revise.isVisible(), true, "R95-C : Réviser est une action principale du détail");
+      await page.locator("#proofPageActions summary").click();
+      await page.locator("#proofPageTitle").click();
+      assert.equal(await page.locator("#proofPageActions").evaluate(node => node.open), false,
+        "R98 : le clic extérieur ferme le menu du détail");
+      await page.locator("#proofPageActions summary").click();
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator("#proofPageActions").evaluate(node => node.open), false,
+        "R98 : Échap ferme le menu du détail");
+      await revise.click();
+      assert.equal(await page.locator("#personAttestationDialog").isVisible(), true,
+        "R95-C : Réviser ouvre le formulaire mutualisé sans étape intermédiaire");
+      assert.equal(await page.locator("#collectedComposerValue").inputValue(), "Orino",
+        "R95-C : le formulaire est prérempli avec la valeur documentaire réelle");
+      await page.evaluate(() => { window.confirm = () => true; });
+      await page.locator("#closePersonAttestationDialogBtn").click();
+      await page.locator("#proofPageActions summary").click();
+      await page.locator('#proofPageActionsMenu [data-assertion-retract="doc-assertion-fixture"]').click();
+      assert.equal(await page.locator("#documentaryRetractionDialog").isVisible(), true,
+        "R100 : Retirer l’information ouvre la confirmation de l’application");
+      const retractionMessage = await page.locator("#documentaryRetractionMessage").textContent();
+      assert.match(retractionMessage, /Lieu : Orino/);
+      assert.match(retractionMessage, /historique seront conservés/);
+      assert.match(retractionMessage, /ni une dissociation de personne.*ni le retrait.*ni une suppression définitive/);
+      await page.locator("#documentaryRetractionDialog").getByRole("button", { name: "Annuler" }).click();
+      assert.equal(await page.locator("#documentaryRetractionDialog").isVisible(), false,
+        "R100 : Annuler ferme sans persister");
+      assert.equal((await page.evaluate(() => window.__documentPageTest.state())).assertionState, "active",
+        "R100 : Annuler laisse l’information active");
+      const historyDates = await page.locator("#proofPageContent #proofPageHistoryTitle + ol time").evaluateAll(nodes => nodes.map(node => node.textContent));
+      assert.deepEqual(historyDates, ["01/01/2025", "01/01/2026"],
+        "R95-D : les révisions réelles sont affichées dans l’ordre chronologique");
+      await page.locator("#proofPageBackBtn").click();
+      await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+      const proofCard = page.locator('#viewerDocumentDetailsContent [data-unified-proof-card="doc-proof-fixture"]');
      assert.match(await proofCard.innerText(), /Naissance\s*:\s*1891/,
        "R95 : la carte de justificatif montre le fait et sa valeur attestée");
      assert.match(await proofCard.innerText(), /Ada Maria/);
-     assert.match(await proofCard.innerText(), /Active/,
-       "R95 : le statut réel du justificatif est conservé");
+      assert.match(await proofCard.innerText(), /Confirme/,
+        "R95-B : la carte de justificatif affiche la qualification probatoire");
      await proofCard.click();
      await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
      assert.match(await page.locator("#proofPageTitle").innerText(), /Naissance/,

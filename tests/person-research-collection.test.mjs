@@ -1457,8 +1457,9 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     assert.equal(orphanState.assertionCount, 1, "R85/T1 : association et dissociation conservent l’identifiant unique");
 
     await page.locator(`.research-information-list [data-assertion-retract="${orphanId}"]`).click();
-    assert.match(browserDialogs.at(-1) || "", /Retirer l’information/,
-      "R85/T1 : le retrait utilise la confirmation existante");
+    await page.waitForFunction(() => document.getElementById("documentaryRetractionDialog").open);
+    assert.match(await page.locator("#documentaryRetractionMessage").innerText(), /Mention anonyme synthétique|Information documentaire/);
+    await page.locator("#documentaryRetractionConfirmBtn").click();
     await page.waitForFunction(id => window.__mission001.orphanState(id).head.state === "retracted", orphanId);
     assert.equal(await page.locator(`.research-information-list [data-assertion-edit="${orphanId}"]`).count(), 0,
       "R85/T1 : le relevé retiré disparaît de la liste active");

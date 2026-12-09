@@ -7596,6 +7596,12 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .source-detail-actions { position: relative; }
 .source-detail-actions-menu { position: absolute; z-index: 40; top: calc(100% + var(--space-1)); right: 0; display: grid; gap: var(--space-1); width: min(18rem, calc(100vw - 2rem)); padding: var(--space-1); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--shadow-medium); }
 .source-detail-actions-menu .btn { justify-content: flex-start; width: 100%; min-height: var(--control-touch); white-space: normal; text-align: left; }
+.proof-detail-actions-menu .btn { border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text); }
+.proof-detail-actions-menu .btn:hover,
+.proof-detail-actions-menu .btn:focus-visible { border: 0; background: var(--color-surface-muted); color: var(--color-text); }
+.proof-detail-actions-menu .btn.danger { color: var(--color-danger); }
+.proof-detail-actions-menu .btn.danger:hover,
+.proof-detail-actions-menu .btn.danger:focus-visible { background: var(--color-danger-soft); color: var(--color-danger); }
 .proof-detail-header-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); }
 .proof-detail-revise { min-height: var(--control-touch); white-space: nowrap; }
 .source-detail-content { display: grid; gap: var(--space-4); min-width: 0; }
@@ -7642,7 +7648,7 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-group-title {
   margin: 0;
   color: var(--color-text-label);
-  font: var(--weight-semibold) var(--text-md)/1.25 var(--font-display);
+  font: var(--weight-semibold) var(--text-md)/1.25 var(--font-ui);
 }
 .person-detail-research-group-title { margin-bottom: var(--space-2); }
 .person-detail-research-card { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: var(--border-subtle); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); text-align: left; }
@@ -8823,7 +8829,8 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 /* Les suggestions et actions du composer restent des cibles tactiles : la
    combinaison bat la spécificité de `.btn.small` (32 px). */
 .btn.small.collected-suggestion, .collected-composer-actions .btn.small, .collected-subject-result { min-height: var(--control-touch); }
-.collected-composer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.collected-composer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+.collected-composer-grid .collected-field { display: grid; align-content: start; gap: 6px; min-width: 0; }
 .collected-field--kind, .collected-field--label { grid-column: span 1; }
 .collected-field--value, .collected-field--document { grid-column: 1 / -1; }
 .collected-field--kind,
@@ -8921,7 +8928,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .document-unified-subblock { margin-top: var(--space-3); }
 .document-unified-subblock h5 { margin: 0 0 var(--space-2); }
 .person-detail-documentary-block { margin-top: var(--space-4); }
-.person-detail-documentary-block h4 { margin: 0 0 var(--space-1); }
+.person-detail-documentary-block h4 { margin: 0 0 var(--space-2); }
 #personPageEditHost .person-detail-research-edit { color: var(--color-success, var(--color-brand)); }
 #personPageEditHost .person-detail-research-delete { border: 0; background: transparent; color: var(--color-danger); }
 #personPageEditHost .person-detail-research-delete:hover { border: 0; background: var(--color-danger-soft); color: var(--color-danger-hover); }
@@ -8929,6 +8936,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .collected-exploitation-control { display: flex; align-items: center; gap: var(--space-2); }
 .collected-exploitation-control .field { min-height: var(--control-touch); width: auto; }
 .document-unified-section-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
+.document-analysis-state { display: grid; align-content: start; gap: 6px; min-width: min(100%, 12rem); }
 .document-unified-section-title .collected-exploitation-control .field { max-width: 12rem; }
 /* ── Finalisation LOT 01-F (F-C02 à F-C07) ─────────────────────────────────
    Sections dépliables de la modale commune : le conteneur, sa bordure et son

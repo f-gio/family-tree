@@ -474,8 +474,7 @@ export function exploitationChipMarkup({ label, updatedAt = null } = {}) {
     automatique, chaque changement est une décision de l'utilisateur. */
 export function exploitationControlMarkup({ value, states, labels, uid = null } = {}) {
   return `<label class="collected-exploitation-control" data-exploitation-control>
-    <span class="sr-only">Statut d’exploitation du document</span>
-    <select class="field" aria-label="Statut d’exploitation du document" data-exploitation-select${uid ? ` data-exploitation-uid="${escapeHtml(uid)}"` : ""}>
+    <select class="field" id="documentAnalysisState" aria-label="État de l’analyse" data-exploitation-select${uid ? ` data-exploitation-uid="${escapeHtml(uid)}"` : ""}>
       ${states.map(state => `<option value="${escapeHtml(state)}"${state === value ? " selected" : ""}>${escapeHtml(labels[state] || state)}</option>`).join("")}
     </select>
   </label>`;
