@@ -948,3 +948,105 @@ test("R95-D/R98 : états d’historique vides ou indisponibles et focus clavier 
     await server.close();
   }
 });
+
+test("T4 : le détail Document ne déborde pas aux largeurs de référence après le point d’arrêt historique", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => { window.__documentPageTest.show(); window.__documentPageTest.seed(); });
+    /* Attente de l’initialisation complète (callback d’authentification et
+       listeners) avant la première ouverture : évite un ouverture avortée. */
+    await page.waitForFunction(() => !document.getElementById("topbar").hidden
+      && document.getElementById("authScreen").hidden);
+    await page.evaluate(() => window.__documentPageTest.settle());
+
+    /* Le parcours complet s’arrête au toast historique avant ces contrôles :
+       on les rejoue ici sur le même fixture, sans modifier le test historique. */
+    for (const width of [1440, 768, 390, 375, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+      await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+      await page.waitForFunction(() => { const img = document.getElementById("viewerImage"); return !img.hidden && img.naturalWidth > 0; });
+      await page.evaluate(() => window.__documentPageTest.settle());
+      const state = await page.evaluate(() => window.__documentPageTest.state());
+      assert.equal(state.horizontalOverflow, false, `aucun débordement horizontal du document à ${width}px`);
+      assert.equal(state.pageWidth, width, `la page Document utilise toute la largeur à ${width}px`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `aucun débordement du document à ${width}px`);
+      if (width <= 390) {
+        assert.equal(state.infoToggleVisible, true, `bascule Informations visible à ${width}px`);
+        assert.equal(state.tabsAbsent, true, `aucun onglet Original/Informations à ${width}px`);
+        assert.equal(state.pageMaxHeight, "none", `aucune hauteur maximale de modale à ${width}px`);
+        assert.equal(state.mobileHeaderVisible, true, `header mobile de consultation visible à ${width}px`);
+        assert.ok(state.mobileBackHeight >= 44, `chevron de retour ≥ 44 px à ${width}px (${state.mobileBackHeight}px)`);
+        assert.ok(state.backHeight >= 44, `Retour ≥ 44 px à ${width}px (${state.backHeight}px)`);
+        assert.ok(Math.abs(state.mobileTitleCenterDelta) <= 1,
+          `titre centré à ${width}px (${state.mobileTitleCenterDelta}px)`);
+        assert.equal(state.titleWhiteSpace, "normal", `titre Document long renvoyé à la ligne à ${width}px`);
+        assert.equal(state.titleLabel, state.title, `titre complet accessible à ${width}px`);
+        /* R95-A : l’en-tête Recherches reste lisible une fois le volet ouvert. */
+        if (await page.locator("#viewerDetailsBtn").isVisible()
+          && await page.locator("#documentUnifiedLayout").evaluate(node => node.classList.contains("is-details-collapsed"))) {
+          await page.locator("#viewerDetailsBtn").click();
+          await page.waitForFunction(() => !document.getElementById("documentUnifiedLayout").classList.contains("is-details-collapsed"));
+        }
+        const researchHead = await page.locator("#viewerDocumentDetailsContent .document-unified-section-head")
+          .filter({ has: page.locator("h4", { hasText: /^Recherches$/ }) }).first().evaluate(head => {
+          const rect = head.getBoundingClientRect();
+          const title = head.querySelector("h4")?.getBoundingClientRect();
+          const action = head.querySelector("[data-collect-from-document]")?.getBoundingClientRect();
+          const stateBox = head.querySelector(".document-analysis-state")?.getBoundingClientRect();
+          return {
+            contained: rect.left >= -1 && rect.right <= innerWidth + 1,
+            titleText: head.querySelector("h4")?.textContent ?? "",
+            titleContained: !!title && title.left >= -1 && title.right <= innerWidth + 1,
+            actionContained: !action || (action.left >= -1 && action.right <= innerWidth + 1),
+            stateContained: !stateBox || (stateBox.left >= -1 && stateBox.right <= innerWidth + 1),
+            actionHeight: action ? Math.round(action.height) : 0
+          };
+        });
+        assert.equal(researchHead.titleText, "Recherches", `titre Recherches présent à ${width}px`);
+        assert.equal(researchHead.contained, true, `en-tête Recherches contenu à ${width}px`);
+        assert.equal(researchHead.titleContained, true, `titre Recherches contenu à ${width}px`);
+        assert.equal(researchHead.actionContained, true, `action Ajouter contenue à ${width}px`);
+        assert.equal(researchHead.stateContained, true, `état de l’analyse contenu à ${width}px`);
+        if (researchHead.actionHeight) assert.ok(researchHead.actionHeight >= 44,
+          `action Ajouter ≥ 44 px à ${width}px (${researchHead.actionHeight}px)`);
+      }
+    }
+
+    /* Vues Source et Preuve, atteintes après l’arrêt historique : R95/R98 ont
+       modifié leurs actions de détail, on vérifie l’absence de débordement. */
+    for (const width of [1440, 768, 390, 375, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+      await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+      await page.evaluate(() => window.__documentPageTest.openHeaderSource());
+      await page.waitForFunction(() => !document.getElementById("sourceDetailView").hidden);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `aucun débordement dans Source à ${width}px`);
+      await page.evaluate(() => window.__documentPageTest.openProofFromPage());
+      await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        `aucun débordement dans Preuve à ${width}px`);
+    }
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
