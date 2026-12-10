@@ -2092,6 +2092,21 @@ async function v82ConsultLabels(page) {
   return page.locator("#personPageResearch [data-documentary-info-row] .documentary-fact-label").allInnerTexts();
 }
 
+/* Marqueur unique visible dans l'image : chaque capture s'identifie elle-même
+   (l'outil de lecture avait desservi des images permutées en V81). */
+async function v82Stamp(page, label) {
+  await page.evaluate(marker => {
+    document.querySelectorAll(".v82-marker").forEach(node => node.remove());
+    const div = document.createElement("div");
+    div.className = "v82-marker";
+    div.textContent = marker;
+    div.style.cssText = "position:fixed;right:8px;bottom:8px;z-index:2147483647;"
+      + "background:#C62828;color:#FFFFFF;padding:6px 10px;font:700 13px sans-serif;"
+      + "border-radius:4px;letter-spacing:0.5px;";
+    document.body.append(div);
+  }, label);
+}
+
 /* Référence de survol V80 (R101) : valeur normalisée du token --shadow-medium
    — le navigateur normalise lui-même la déclaration du token. */
 async function v82HoverReference(page) {
@@ -2143,6 +2158,7 @@ test("V82-T1 : alignements, survol de référence et espacements des capsules Pe
     await openPerson(page);
     await page.locator("#personPageResearch").scrollIntoViewIfNeeded();
     await mkdir(v82CaptureDir, { recursive: true });
+    await v82Stamp(page, "V82-T1 CONSULTATION R95-B");
     await page.screenshot({ path: join(v82CaptureDir, "T1-capsules-personne-consultation.png"), animations: "disabled" });
 
     /* R95-B : mesures DOM réelles en consultation desktop (1440 px). */
@@ -2309,6 +2325,10 @@ test("V82-T1 : alignements, survol de référence et espacements des capsules Pe
     const draftCard = page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").first();
     await v82AssertHover(page, draftCard, hoverReference, "brouillon");
 
+    /* Capture du survol de référence (le pointeur reste sur la capsule). */
+    await v82Stamp(page, "V82-T1 SURVOL R101");
+    await page.screenshot({ path: join(v82CaptureDir, "T1-survol-reference-v82.png"), animations: "disabled" });
+
     /* R106 en mobile : mêmes espacements réels (commun desktop/tablette/mobile). */
     await page.setViewportSize({ width: 375, height: 812 });
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -2322,6 +2342,7 @@ test("V82-T1 : alignements, survol de référence et espacements des capsules Pe
 
     /* Capture : dispositions de modification conservées + espacement 8 px. */
     await page.locator("#personPageEditHost [data-person-documentary-block]").scrollIntoViewIfNeeded();
+    await v82Stamp(page, "V82-T1 MODIFICATION R106");
     await page.screenshot({ path: join(v82CaptureDir, "T1-capsules-personne-modification.png"), animations: "disabled" });
 
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
@@ -2372,6 +2393,7 @@ test("V82-T2 : suggestions guidées et conservation du type d'information (R105,
       "R108 : le type est fixé par la suggestion, sans sélecteur concurrent");
     assert.equal(await page.locator(".collected-field--kind strong").innerText(), "Témoins",
       "R108 : le libellé précis est présenté au relevé");
+    await v82Stamp(page, "V82-T2 SUGGESTIONS TEMOIN R105-R108");
     await page.screenshot({ path: join(v82CaptureDir, "T2-suggestions-temoin.png"), animations: "disabled" });
 
     /* R105 : changement de document — suggestions actualisées, sans résidu. */
@@ -2526,6 +2548,10 @@ test("V82-T2 : suggestions guidées et conservation du type d'information (R105,
     assert.equal(temoin.state, "active", "R107 : l'information est active");
     assert.equal(temoin.literalValue, "Luigi Verdi", "R108 : la valeur relevée est conservée");
 
+    await v82Stamp(page, "V82-T2 APRES ENREGISTREMENT R107-R108");
+    await page.evaluate(() => document.getElementById("personPageResearch")
+      ?.scrollIntoView({ block: "start", behavior: "instant" }));
+    await page.waitForTimeout(150);
     await page.screenshot({ path: join(v82CaptureDir, "T2-personne-apres-enregistrement.png"), animations: "disabled" });
 
     /* Cohérence : fiche Document puis espace Recherches. */
@@ -2680,6 +2706,7 @@ test("V82-T3 : enregistrement du brouillon, actualisation immédiate et espaceme
       `R106 : 8 px entre deux capsules du brouillon (${desktopGaps.draftToDraft.toFixed(1)} px)`);
     assert.equal(desktopGaps.proofGap, "8px", "R106 : la liste de justificatifs garde l'écartement de 8 px");
     await page.locator("#personPageEditHost [data-person-documentary-block]").scrollIntoViewIfNeeded();
+    await v82Stamp(page, "V82-T3 ESPACEMENT R106");
     await page.screenshot({ path: join(v82CaptureDir, "T3-espacement-enregistre-brouillon.png"), animations: "disabled" });
 
     /* R106 en mobile + CTA (R103) : mêmes espacements, dernière capsule
@@ -2769,6 +2796,10 @@ test("V82-T3 : enregistrement du brouillon, actualisation immédiate et espaceme
       assert.deepEqual(entry.subjectPersonIds, ["mission-person"],
         `R107 : associations de sujets conservées pour ${entry.id}`);
     }
+    await v82Stamp(page, "V82-T3 APRES SANS RECHARGEMENT R107");
+    await page.evaluate(() => document.getElementById("personPageResearch")
+      ?.scrollIntoView({ block: "start", behavior: "instant" }));
+    await page.waitForTimeout(150);
     await page.screenshot({ path: join(v82CaptureDir, "T3-apres-enregistrement-sans-rechargement.png"), animations: "disabled" });
 
     /* Compteur de l'espace Recherches. */
