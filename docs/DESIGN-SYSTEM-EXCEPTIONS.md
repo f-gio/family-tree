@@ -148,3 +148,11 @@ Le test `tests/document-collection-ui.test.mjs` est suivi par Git (et non non-su
 ## Portée de la revue
 
 Sources croisées : `DESIGN_SYSTEM.md`, `AGENTS.md`, `css/design-system.css`, `css/print-sheet.css`, `index.html`, `js/ui-components.js`, `js/app.js`, `js/document-collection-form.js`, `docs/TECHNICAL_MAP.md`, contrat et acceptation UX V64. La revue est documentaire/statique : pas d’exécution générale, build, navigateur, mesure de contraste ni essai sur appareil. Les références d’audit détaillées se trouvent dans `maintenance-recette/AUDIT-UX-01-CONTRACT.md` et l’artefact local `AUDIT-UX-01-V64`.
+
+### Ajustement ciblé V83 — suggestions guidées mobiles (10 décembre 2026)
+
+Adaptation N2 limitée au formulaire existant `#personAttestationDialog` sous 760 px. Le composant mobile expose le même catalogue de suggestions dans un sélecteur natif pleine largeur, avec la surface de sélection DS (`--color-brand-soft`), sans remplacer le composant desktop ni créer d’écran supplémentaire. Le champ documentaire conserve son ordre préalable au bloc mobile quand plusieurs documents sont proposés; le reste du formulaire conserve ses champs et son moteur commun.
+
+**Qualification :** simulation Playwright Chromium à 375 px (sélecteur visible, hauteur ≥ 44 px, largeur de contenu complète, aucun débordement, choix Témoins prérempli); les parcours V82 desktop et collecte libre sont rejoués. Capture locale V83 examinée. Pas d’essai physique Safari/iPhone ni de validation lecteur d’écran.
+
+**Statut :** adaptation locale N2 autorisée par le parcours utilisateur V83; aucun changement aux tokens globaux, modèles ou suggestions.

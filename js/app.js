@@ -9987,6 +9987,22 @@ $("personAttestationDialog").addEventListener("change", event => {
     renderJourneyPanelActions();
     return renderCollectedSection({ rebuildComposer: true });
   }
+  const collectedSuggestionSelect = event.target.closest("[data-collected-suggestion-select]");
+  if (collectedSuggestionSelect) {
+    if (!collectedComposer) collectedComposer = defaultCollectedComposer();
+    const templateKey = collectedSuggestionSelect.value;
+    const descriptor = templateKey
+      ? findCollectionTemplate(collectedTemplateId())?.items.find(item => item.key === templateKey)
+      : null;
+    collectedComposer.templateKey = descriptor ? templateKey : "";
+    collectedComposer.kind = descriptor?.kind || "";
+    collectedComposer.customKind = false;
+    collectedComposer.freeLabel = "";
+    journeyAttestationDraft.collectionAction = "record";
+    journeyAttestationDraft.step = "informations";
+    renderJourneyPanelActions();
+    return renderCollectedSection({ rebuildComposer: true });
+  }
   const collectedReconcile = event.target.closest("[data-collected-reconcile]");
   if (collectedReconcile) {
     const [documentId, itemId] = collectedReconcile.dataset.collectedReconcile.split(":");
@@ -22484,14 +22500,39 @@ function refreshPersonPageCollectionDraftDisplay() {
   const current = document.querySelector("[data-person-documentary-block]");
   if (current) {
     if (markup) current.outerHTML = markup;
-    else current.remove();
+    else {
+      current.remove();
+      renderPersonDocuments(personPageEditSession.personId);
+      return;
+    }
+  }
+  if (!current && !markup) return;
+  if (!current) {
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const researchCard = document.querySelector(".person-page-inline-research-card");
+    if (researchCard) {
+      researchCard.append(template.content.firstElementChild);
+      return;
+    }
+    const evidenceSection = $("personGenealogyEvidenceSection");
+    const addProofButton = $("genealogyProposeProofForPersonBtn");
+    if (evidenceSection) evidenceSection.insertBefore(template.content.firstElementChild, addProofButton || null);
     return;
   }
-  if (!markup) return;
-  const template = document.createElement("template");
-  template.innerHTML = markup;
-  const host = document.querySelector(".person-page-inline-research-card") || $("personPageEditHost");
-  host?.append(template.content.firstElementChild);
+  const refreshedBlock = document.querySelector("[data-person-documentary-block]");
+  const researchCard = document.querySelector(".person-page-inline-research-card");
+  if (researchCard) {
+    if (!refreshedBlock.closest(".person-page-inline-research-card")) researchCard.append(refreshedBlock);
+    return;
+  }
+  /* R103 : lorsque la rubrique Recherches était vide à l'entrée en modification,
+     aucun bloc n'avait été déplacé dans le formulaire. Le premier brouillon
+     ne doit pas être ajouté à la fin de l'hôte (après les CTA), mais avant
+     « Ajouter » dans le conteneur Recherches déjà présent. */
+  const evidenceSection = $("personGenealogyEvidenceSection");
+  const addProofButton = $("genealogyProposeProofForPersonBtn");
+  if (evidenceSection) evidenceSection.insertBefore(refreshedBlock, addProofButton || null);
 }
 
 function applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan) {

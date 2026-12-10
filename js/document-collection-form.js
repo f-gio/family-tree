@@ -142,6 +142,19 @@ export function collectedSuggestionChips(templateId, selectedKey = "") {
   return items.map(descriptor => `<button class="btn small collected-suggestion" type="button" data-collected-suggest="${escapeHtml(descriptor.key)}" aria-pressed="${descriptor.key === selectedKey}" title="${escapeHtml(descriptor.hint || "")}">${escapeHtml(descriptor.label)}</button>`).join("");
 }
 
+function collectedSuggestionSelect(templateId, selectedKey = "") {
+  const items = templateId ? findCollectionTemplate(templateId)?.items || [] : [];
+  if (!items.length) return "";
+  return `<div class="collected-suggestion-mobile">
+    <label class="field-label" for="collectedSuggestionSelect">Suggestions pour cet acte</label>
+    <select class="field" id="collectedSuggestionSelect" data-collected-suggestion-select>
+      <option value="">Choisir une suggestion</option>
+      ${items.map(item => `<option value="${escapeHtml(item.key)}"${item.key === selectedKey ? " selected" : ""}>${escapeHtml(item.label)}</option>`).join("")}
+    </select>
+    <p class="card-meta">Facultatif — vous pouvez aussi saisir une information libre.</p>
+  </div>`;
+}
+
 function dateInfoEditorMarkup(prefix, dateInfo) {
   const types = ["exact", "year", "about", "before", "after", "between", "unknown"];
   const typeLabels = {
@@ -169,6 +182,7 @@ function dateInfoEditorMarkup(prefix, dateInfo) {
     sans être exposées dans ce formulaire simplifié. */
 export function collectedComposerMarkup({ composer, documentOptions = [], templateId = null, editing = false, dateEditor = dateInfoEditorMarkup } = {}) {
   const suggestions = collectedSuggestionChips(templateId, composer.templateKey);
+  const mobileSuggestions = collectedSuggestionSelect(templateId, composer.templateKey);
   const template = templateId ? findCollectionTemplate(templateId) : null;
   const descriptor = template?.items.find(item => item.key === composer.templateKey) || null;
   /* GF06 : aucun type présélectionné à l'ouverture — l'utilisateur choisit
@@ -225,9 +239,10 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
        </div>`
      : "";
   return `<div class="collected-composer" data-collected-composer>
-     ${suggestions ? `<details class="collected-suggestions" data-collected-suggestions${composer.suggestionsOpen ? " open" : ""}>
-       <summary data-collected-suggestions-summary>${template?.id.endsWith("-act") ? "Suggestions pour cet acte" : "Suggestions pour ce document"}</summary>
-       <div class="collected-suggestion-list">${suggestions}</div>
+      ${mobileSuggestions}
+      ${suggestions ? `<details class="collected-suggestions" data-collected-suggestions${composer.suggestionsOpen ? " open" : ""}>
+        <summary data-collected-suggestions-summary>${template?.id.endsWith("-act") ? "Suggestions pour cet acte" : "Suggestions pour ce document"}</summary>
+        <div class="collected-suggestion-list">${suggestions}</div>
      </details>` : ""}
     <div class="collected-composer-grid">
        <div class="collected-field collected-field--kind${fixedSuggestion ? " hidden" : ""}">

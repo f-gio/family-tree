@@ -7775,7 +7775,11 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
    vertical, avec ou sans badge. Desktop et tablette uniquement ; le mode
    modification, le brouillon et le mobile restent sur leurs grilles. */
 @media (min-width: 761px) {
-  #viewerDocumentDetailsContent .person-detail-research-card--proof,
+  #viewerDocumentDetailsContent .person-detail-research-card--proof {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+}
+@media (min-width: 760px) {
   #personPageResearch .person-detail-research-card--proof {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
@@ -7802,6 +7806,35 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-card--info .person-detail-research-info-footer:empty { display: none; }
 .person-detail-research-card--document-proof .person-detail-research-document { grid-area: 2 / 1 / 3 / 2; }
 .person-detail-research-card--document-proof .person-detail-research-action { grid-column: 3; }
+.collected-suggestion-mobile { display: none; }
+@media (max-width: 759px) {
+  #personAttestationDialog .collected-composer { display: flex; flex-direction: column; }
+  #personAttestationDialog .collected-composer-grid { display: contents; }
+  #personAttestationDialog .collected-field--document { order: -1; }
+  #personAttestationDialog .collected-suggestion-mobile {
+    order: 0;
+    display: grid;
+    gap: 6px;
+    margin: 0 0 var(--space-4);
+    padding: var(--space-3);
+    border: var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--color-brand-soft);
+  }
+  #personAttestationDialog .collected-suggestion-mobile .field {
+    width: 100%;
+    min-width: 0;
+    min-height: var(--control-touch);
+    background: var(--color-surface-raised);
+    font-size: 16px;
+    white-space: normal;
+  }
+  #personAttestationDialog .collected-suggestion-mobile .card-meta {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  #personAttestationDialog .collected-suggestions { display: none; }
+}
 #personPageResearch .person-detail-research-card--info .collection-draft-remove,
 .person-page-inline-research-card .person-detail-research-card--info .collection-draft-remove { border: 0; background: transparent; color: var(--color-brand); }
 #personPageResearch .person-detail-research-card--info .collection-draft-remove .ui-icon,

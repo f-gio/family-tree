@@ -106,6 +106,17 @@ test("les suggestions restent non restrictives et sans écriture automatique", (
   assert.ok(chips.includes("Date du décès"));
   assert.ok(chips.includes("data-collected-suggest=\"death-date\""));
   assert.equal(collectedSuggestionChips(null), "", "sans modèle, aucune suggestion inventée");
+  const composer = collectedComposerMarkup({
+    composer: { kind: "", templateKey: "", subjects: [], dates: {} },
+    templateId: "birth-act"
+  });
+  assert.match(composer, /data-collected-suggestion-select/);
+  assert.match(composer, /Choisir une suggestion/);
+  assert.match(composer, /value="birth-date-place"/);
+  assert.match(composer, /Facultatif/);
+  assert.doesNotMatch(collectedComposerMarkup({
+    composer: { kind: "", subjects: [], dates: {} }, templateId: null
+  }), /data-collected-suggestion-select/);
 });
 
 test("le composer générique expose le formulaire simplifié sans perdre les contrôles historiques", () => {

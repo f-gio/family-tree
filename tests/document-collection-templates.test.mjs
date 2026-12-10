@@ -191,15 +191,11 @@ test("R105/R108 : correspondances catalogue ↔ modèle ↔ suggestions ↔ inti
       const item = validateCollectionSelection(state, { now: NOW }).state.items[0];
       assert.equal(item.status, "valid", `${template.id}.${descriptor.key} se valide avec une valeur`);
       assert.equal(item.assertion.kind, descriptor.kind, `${template.id}.${descriptor.key} : type technique conservé`);
-      const expectsPreciseLabel = descriptor.mode === "free" || descriptor.kind === "free-text"
-        || descriptor.kind === "relationship";
-      assert.equal(item.assertion.infoLabel, expectsPreciseLabel ? item.label : null,
+      assert.equal(item.assertion.infoLabel, item.label || null,
         `${template.id}.${descriptor.key} (${descriptor.kind}) : intitulé persisté conforme`);
     }
   }
-  /* 3. Cas représentatifs documentés : témoin et déclarant gardent leur rôle ;
-     date et grade restent sur leur type générique (contrat « le type suffit »
-     de la suite d'émulation). */
+  /* 3. Cas représentatifs : le libellé précis coexiste avec le type technique. */
   let birth = createDocumentCollection({ documentId: "catalog-birth", documentType: "Acte de naissance", now: NOW });
   birth = addGuidedItem(birth, { templateKey: "witnesses", entry: { literalValue: "Luigi Verdi" }, selected: true, now: NOW });
   birth = addGuidedItem(birth, { templateKey: "declarants", entry: { literalValue: "Carlo Bianchi" }, selected: true, now: NOW });
@@ -212,14 +208,16 @@ test("R105/R108 : correspondances catalogue ↔ modèle ↔ suggestions ↔ inti
     "R108 : le type technique relationship est conservé");
   assert.equal(byKey.get("declarants").assertion.infoLabel, "Déclarants",
     "R108 : « Déclarants » conservé — second cas représentatif");
-  assert.equal(byKey.get("birth-date-place").assertion.infoLabel, null,
-    "R108 : la date conserve son type générique (« le type suffit »)");
-  assert.equal(byKey.get("profession").assertion.infoLabel, null,
-    "R108 : la profession conserve son type générique");
+  assert.equal(byKey.get("birth-date-place").assertion.infoLabel, "Date de naissance",
+    "R108 : l’intitulé métier précis coexiste avec kind=date");
+  assert.equal(byKey.get("birth-date-place").assertion.kind, "date",
+    "R108 : la catégorie technique de la date reste inchangée");
+  assert.equal(byKey.get("profession").assertion.infoLabel, "Profession",
+    "R108 : libellé précis des suggestions de profession conservé");
   let military = createDocumentCollection({ documentId: "catalog-military", documentType: "Registre matricule", now: NOW });
   military = addGuidedItem(military, { templateKey: "rank", entry: { literalValue: "Soldato" }, selected: true, now: NOW });
   const rank = validateCollectionSelection(military, { now: NOW }).state.items[0];
-  assert.equal(rank.assertion.infoLabel, null,
-    "R108 : le grade reste « Profession » — contrat « le type suffit » de la suite d'émulation");
+  assert.equal(rank.assertion.infoLabel, "Grade",
+    "R108 : le libellé métier Grade est conservé");
   assert.equal(rank.assertion.kind, "occupation", "R108 : le type technique du grade est occupation");
 });

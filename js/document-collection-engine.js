@@ -365,16 +365,9 @@ function buildAssertionData(state, item) {
     documentId: state.documentId,
     sourceId: state.sourceId,
     kind: item.kind,
-    /* Intitulé libre persisté : obligatoire quand le type générique ne suffit
-       pas (type libre, information commune à intitulé propre) ; nul pour une
-       suggestion dont le type générique suffit (« Grade » reste « Profession »
-       — contrat documenté par la suite d'émulation). R108 : les suggestions de
-       type « relationship » portent un rôle précis (Témoins, Déclarants,
-       Conjoint…) que « Lien familial » dénaturerait sur le plan généalogique —
-       leur libellé est donc conservé à l'enregistrement. */
-    infoLabel: (item.kind === "free-text" || !item.templateKey || item.kind === "relationship")
-      ? (item.label || null)
-      : null,
+    /* Intitulé métier exact conservé via le champ existant, indépendamment
+       du type technique. Aucun libellé n'est déduit pour les anciennes données. */
+    infoLabel: item.label || null,
     literalValue: item.entry.literalValue ?? null,
     normalizedValue: item.entry.normalizedValue ?? null,
     translation: item.entry.translation ?? null,

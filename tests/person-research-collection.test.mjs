@@ -186,12 +186,43 @@ window.__mission001 = {
       genealogyRecords.genealogyAssertions = saved.heads || [saved.head];
       genealogyRecords.genealogyAssertionRevisions = saved.revisions;
     }
+    this.researchFixture = structuredClone({
+      proofs: genealogyRecords.genealogyProofs,
+      proofRevisions: genealogyRecords.genealogyProofRevisions,
+      assertions: genealogyRecords.genealogyAssertions,
+      assertionRevisions: genealogyRecords.genealogyAssertionRevisions
+    });
+    this.personFixture = structuredClone(people);
     currentUserProfile = { role: "admin", status: "approved", displayName: "Compte de test" };
     treeCatalogState = "ready";
     $("authScreen").hidden = true;
     $("topbar").hidden = false;
     renderTree();
     setView("directory");
+  },
+  seedEmptyPersonResearch() {
+    people = people.map(value => value.id === "mission-person"
+      ? { ...value, residences: [], lifeEvents: [] }
+      : value);
+    genealogyRecords.genealogyProofs = [];
+    genealogyRecords.genealogyProofRevisions = [];
+    genealogyRecords.genealogyAssertions = [];
+    genealogyRecords.genealogyAssertionRevisions = [];
+    genealogyRecords.factConclusions = [];
+    genealogyRecords.conclusionRevisions = [];
+  },
+  configureResearchCombination({ proofs, assertions }) {
+    people = structuredClone(this.personFixture);
+    if (!proofs) people = people.map(value => value.id === "mission-person"
+      ? { ...value, residences: [], lifeEvents: [] }
+      : value);
+    genealogyRecords.genealogyProofs = proofs ? structuredClone(this.researchFixture.proofs) : [];
+    genealogyRecords.genealogyProofRevisions = proofs ? structuredClone(this.researchFixture.proofRevisions) : [];
+    genealogyRecords.genealogyAssertions = assertions ? structuredClone(this.researchFixture.assertions) : [];
+    genealogyRecords.genealogyAssertionRevisions = assertions ? structuredClone(this.researchFixture.assertionRevisions) : [];
+    genealogyRecords.factConclusions = [];
+    genealogyRecords.conclusionRevisions = [];
+    renderPersonPage(person("mission-person"), null, true);
   },
   context() {
     return {
@@ -2047,6 +2078,8 @@ test("V81-T2 : collecte mobile et retour au brouillon (R102, R103)", async t => 
 
 const v82CaptureDir = process.env.MISSION_001N_SCREENSHOT_DIR
   || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001n-captures";
+const v83CaptureDir = process.env.MISSION_001O_SCREENSHOT_DIR
+  || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001o-captures";
 
 /* Types synthétiques représentatifs des types réellement reconnus par le
    catalogue de modèles (R105) : deux modèles guidés « -act », un modèle
@@ -2226,8 +2259,8 @@ test("V82-T1 : alignements, survol de référence et espacements des capsules Pe
     assert.ok(tablet.proof.card.right - tablet.proof.chevron.right <= 24,
       `R95-B : chevron proche du bord en tablette (${(tablet.proof.card.right - tablet.proof.chevron.right).toFixed(1)} px)`);
 
-    /* Transition mobile/tablette : le seuil historique 760/761 est conservé
-       (aucun nouveau seuil introduit par R95-B). */
+    /* R95-B : le mode tablette de consultation commence exactement à 760 px;
+       sous ce seuil, la grille mobile reste inchangée. */
     const columnsAt = async width => {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -2235,7 +2268,7 @@ test("V82-T1 : alignements, survol de référence et espacements des capsules Pe
       return state.proof.columns.length;
     };
     assert.equal(await columnsAt(761), 3, "R95-B : grille de consultation active dès 761 px");
-    assert.equal(await columnsAt(760), 2, "R95-B : disposition mobile conservée à 760 px");
+    assert.equal(await columnsAt(760), 3, "R95-B : disposition tablette activée dès 760 px");
     assert.equal(await columnsAt(759), 2, "R95-B : disposition mobile conservée à 759 px");
 
     /* Mobile : badge en bas à gauche, chevron à droite centré, sans débordement. */
@@ -2382,8 +2415,31 @@ test("V82-T2 : suggestions guidées et conservation du type d'information (R105,
     assert.equal(await page.locator('[data-collected-suggest="witnesses"]').count(), 1,
       "R105 : la suggestion « Témoins » du modèle de naissance est proposée");
 
+    /* V83 R105 : même moteur, sélecteur mobile pleine largeur et choix guidé. */
+    await page.setViewportSize({ width: 375, height: 812 });
+    const mobileSuggestion = page.locator("#personAttestationDialog [data-collected-suggestion-select]");
+    assert.equal(await mobileSuggestion.isVisible(), true, "R105 mobile : le sélecteur guidé est visible");
+    const mobileSuggestionSize = await mobileSuggestion.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element.parentElement);
+      return {
+        width: rect.width,
+        height: rect.height,
+        parentContentWidth: element.parentElement.clientWidth
+          - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      };
+    });
+    assert.ok(mobileSuggestionSize.height >= 44, "R105 mobile : hauteur tactile minimale de 44 px");
+    assert.ok(Math.abs(mobileSuggestionSize.width - mobileSuggestionSize.parentContentWidth) <= 1,
+      "R105 mobile : sélecteur sur toute la largeur disponible");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 1,
+      "R105 mobile : aucun débordement horizontal");
+    await mkdir(v83CaptureDir, { recursive: true });
+    await page.screenshot({ path: join(v83CaptureDir, "T1-suggestions-mobile.png"), animations: "disabled" });
+    await mobileSuggestion.selectOption("witnesses");
+    await page.setViewportSize({ width: 1280, height: 900 });
+
     /* R108 : sélection de « Témoins » — type technique et libellé précis. */
-    await page.locator('[data-collected-suggest="witnesses"]').click();
     let templateState = await page.evaluate(() => window.__mission001.templateState());
     assert.deepEqual(
       { templateId: templateState.templateId, templateKey: templateState.templateKey, kind: templateState.kind },
@@ -2526,6 +2582,8 @@ test("V82-T2 : suggestions guidées et conservation du type d'information (R105,
     const consultLabels = await v82ConsultLabels(page);
     assert.ok(consultLabels.includes("Témoins") && consultLabels.includes("Déclarants"),
       `R108 : la consultation présente les libellés relevés (${consultLabels.join(" | ")})`);
+    assert.ok(consultLabels.includes("Date de naissance"),
+      `R108 : la date conserve son intitulé précis en consultation (${consultLabels.join(" | ")})`);
     assert.equal(consultLabels.includes("Lien familial"), false,
       "R108 : aucune requalification d'un témoin en lien familial");
     assert.equal(await page.locator("#personPageResearch").getByText("Préparée dans le brouillon").count(), 0,
@@ -2553,6 +2611,7 @@ test("V82-T2 : suggestions guidées et conservation du type d'information (R105,
       ?.scrollIntoView({ block: "start", behavior: "instant" }));
     await page.waitForTimeout(150);
     await page.screenshot({ path: join(v82CaptureDir, "T2-personne-apres-enregistrement.png"), animations: "disabled" });
+    await page.screenshot({ path: join(v83CaptureDir, "T1-intitule-date-apres-enregistrement.png"), animations: "disabled" });
 
     /* Cohérence : fiche Document puis espace Recherches. */
     assert.equal(await page.evaluate(() => window.__mission001.showDocumentDetail("mission-doc-a")), true,
@@ -2870,6 +2929,113 @@ test("V82-T3 : enregistrement du brouillon, actualisation immédiate et espaceme
       assert.ok(overflow <= 1, `${width}px : aucun débordement horizontal (${overflow}px)`);
     }
 
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V83-T2 : premier brouillon dans Recherches initialement vide (R103)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const setup = await v81SetupPage(browser, server, { width: 375, height: 812 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    for (const [label, configuration] of [
+      ["vide", { proofs: false, assertions: false }],
+      ["justificatifs seulement", { proofs: true, assertions: false }],
+      ["informations seulement", { proofs: false, assertions: true }],
+      ["les deux catégories", { proofs: true, assertions: true }]
+    ]) {
+      await page.evaluate(configuration => window.__mission001.configureResearchCombination(configuration), configuration);
+      const state = await page.evaluate(() => ({
+        researchContainers: document.querySelectorAll("#personPageResearch").length,
+        proofHeading: [...document.querySelectorAll("#personPageResearch h4")].some(node => node.textContent === "Justificatifs"),
+        documentaryBlock: Boolean(document.querySelector("#personPageResearch [data-person-documentary-block]"))
+      }));
+      assert.equal(state.researchContainers, 1, `R103 (${label}) : conteneur Recherches unique`);
+      assert.equal(state.proofHeading, configuration.proofs, `R103 (${label}) : rubrique Justificatifs selon contenu`);
+      assert.equal(state.documentaryBlock, configuration.assertions, `R103 (${label}) : rubrique Informations selon contenu`);
+    }
+    await page.evaluate(() => window.__mission001.configureResearchCombination({ proofs: false, assertions: false }));
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block]").count(), 0,
+      "R103 : une rubrique vide ne crée pas de bloc documentaire superflu");
+
+    await openCollection(page);
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Premier brouillon mobile V83");
+    await page.locator("#personAttestationDialog [data-collection-step='summary']").click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    const placement = await page.evaluate(() => {
+      const evidence = document.getElementById("personGenealogyEvidenceSection");
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      const add = document.getElementById("genealogyProposeProofForPersonBtn");
+      const actions = document.querySelector("#personPageEditHost .person-actions");
+      return {
+        inEvidence: Boolean(block?.closest("#personGenealogyEvidenceSection")),
+        beforeAdd: Boolean(block && add && (block.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        beforeActions: Boolean(block && actions && (block.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        noDuplicate: document.querySelectorAll("#personPageEditHost [data-person-documentary-block]").length === 1,
+        afterCta: Boolean(evidence && actions && (evidence.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING))
+      };
+    });
+    assert.deepEqual(placement, {
+      inEvidence: true, beforeAdd: true, beforeActions: true, noDuplicate: true, afterCta: true
+    }, "R103 : le premier brouillon reste dans l’unique conteneur Recherches avant Ajouter et les CTA");
+    await page.evaluate(() => document.getElementById("personPageEditHost [data-person-documentary-block]")
+      ?.scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.screenshot({ path: join(v83CaptureDir, "T2-premier-brouillon-mobile.png"), animations: "disabled" });
+
+    await page.locator('#personPageEditHost [data-person-documentary-block] [data-collected-remove]').click();
+    await page.waitForFunction(() => !document.querySelector("#personPageEditHost [data-person-documentary-block]"));
+    const emptyResearchText = await page.locator("#personGenealogyEvidenceList").innerText();
+    assert.match(emptyResearchText, /Aucune preuve/,
+      `R103 : retirer le dernier brouillon rétablit l’état vide (${emptyResearchText})`);
+
+    /* Premier justificatif préparé après retour à la rubrique vide. */
+    await openCollection(page);
+    await selectDocument(page, "mission-doc-a", "Acte de naissance synthétique");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    await page.locator('[data-collected-action="justify"]').click();
+    await page.locator("#journeyAssociationSubjectSearch").click();
+    await page.locator('#journeySubjectResults [data-journey-subject-pick]').first().click();
+    await page.locator("#journeyAssociationType").selectOption("birth");
+    await page.locator("#journeyAssociationFact").selectOption("fact~person~mission-person~birth.date");
+    await page.locator('[data-journey-date-type="year"]:visible').first().click();
+    await page.locator("#journeyDateYear:visible").first().fill("1910");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.waitForFunction(() => document.querySelectorAll("#collectionInformations .collected-item--justification").length >= 1);
+    await page.locator("#personAttestationDialog [data-collection-step='summary']").click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    const firstProofPlacement = await page.evaluate(() => {
+      const evidence = document.getElementById("personGenealogyEvidenceSection");
+      const card = evidence?.querySelector(".person-detail-research-card--proof");
+      const add = document.getElementById("genealogyProposeProofForPersonBtn");
+      const actions = document.querySelector("#personPageEditHost .person-actions");
+      return {
+        cardInResearch: Boolean(card),
+        beforeAdd: Boolean(card && add && (card.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        beforeActions: Boolean(card && actions && (card.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        noDocumentaryBlock: !document.querySelector("#personPageEditHost [data-person-documentary-block]")
+      };
+    });
+    assert.deepEqual(firstProofPlacement, {
+      cardInResearch: true, beforeAdd: true, beforeActions: true, noDocumentaryBlock: true
+    }, "R103 : le premier justificatif préparé rejoint le conteneur Recherches vide");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 0,
+      "R103 : l’annulation après retrait ne persiste aucune information");
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
   } finally {
     await context?.close();
