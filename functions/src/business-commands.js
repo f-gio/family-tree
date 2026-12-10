@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { HttpsError } from "firebase-functions/v2/https";
 import { FieldValue } from "firebase-admin/firestore";
 
@@ -454,9 +455,10 @@ function validateSessionFamilyPatch(change) {
   return { ...change, deleteFields };
 }
 function validatePersonEditSessionPayload(payload) {
-  exactKeys(payload, ["personId", "expected", "changes", "familyChanges", "eventId", "reason"], "La commande");
+  exactKeys(payload, ["personId", "expected", "changes", "familyChanges", "eventId", "reason", "confirmOnly"], "La commande");
   if (!ID(payload.personId) || !ID(payload.eventId) || !object(payload.expected) || !object(payload.changes)
-    || !Array.isArray(payload.familyChanges) || payload.familyChanges.length > 100) {
+    || !Array.isArray(payload.familyChanges) || payload.familyChanges.length > 100
+    || (payload.confirmOnly !== undefined && typeof payload.confirmOnly !== "boolean")) {
     invalid("Paramètres de session Personne invalides.");
   }
   const fields = Object.keys(payload.changes);
@@ -471,6 +473,13 @@ function validatePersonEditSessionPayload(payload) {
 }
 async function editPersonSession({ db, uid, payload }) {
   const { familyChanges, reason } = validatePersonEditSessionPayload(payload);
+  const commandFingerprint = `sha256:v1:${createHash("sha256").update(stableStringify({
+    uid, personId: payload.personId, eventId: payload.eventId,
+    expected: payload.expected, changes: payload.changes, reason,
+    familyChanges: familyChanges.map(change => ({
+      ...change, expected: change.expected ?? null, deleteFields: [...change.deleteFields].sort()
+    })).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  })).digest("hex")}`;
   const personRef = ref(db, "people", payload.personId);
   const eventRef = ref(db, "genealogyEvents", payload.eventId);
   const familyRefs = familyChanges.map(change => ref(db, "families", change.id));
@@ -482,10 +491,18 @@ async function editPersonSession({ db, uid, payload }) {
       const existingEvent = eventSnap.data();
       if (existingEvent.eventType === "person.edit-session" && existingEvent.objectType === "person"
         && existingEvent.objectId === payload.personId && existingEvent.actorUid === uid
-        && existingEvent.newVersionId === payload.eventId) {
+        && existingEvent.newVersionId === payload.eventId
+        && existingEvent.commandFingerprint === commandFingerprint) {
         return { personId: payload.personId, eventId: payload.eventId, idempotent: true };
       }
-      precondition("Identifiant d’événement déjà utilisé.");
+      throw new HttpsError("failed-precondition",
+        "Un événement existe déjà et son contenu ne peut pas être confirmé pour cet envoi. Vérifiez la fiche avant de poursuivre.",
+        { personSessionOutcome: "unverified-event" });
+    }
+    if (payload.confirmOnly) {
+      throw new HttpsError("failed-precondition",
+        "Le premier envoi n’est pas encore confirmé. Aucune nouvelle commande n’a été exécutée.",
+        { personSessionOutcome: "unverified-event" });
     }
     if (!personSnap.exists) precondition("La personne n’existe plus.");
     const current = personSnap.data();
@@ -581,10 +598,13 @@ async function editPersonSession({ db, uid, payload }) {
         tx.update(familyRef, patch);
       }
     }
-    tx.create(eventRef, eventData({
-      eventId: payload.eventId, eventType: "person.edit-session", objectType: "person",
-      objectId: payload.personId, actorUid: uid, newVersionId: payload.eventId, reason
-    }));
+    tx.create(eventRef, {
+      ...eventData({
+        eventId: payload.eventId, eventType: "person.edit-session", objectType: "person",
+        objectId: payload.personId, actorUid: uid, newVersionId: payload.eventId, reason
+      }),
+      commandFingerprint
+    });
     return {
       personId: payload.personId, eventId: payload.eventId,
       changedFields: Object.keys(payload.changes), familyIds: familyChanges.map(change => change.id)

@@ -22,3 +22,18 @@ test("recette simulée : la commande franchit le garde d’environnement puis re
     }
   );
 });
+
+test("production simulée : la commande refuse l’absence d’authentification avant tout accès Firestore", async () => {
+  const project = "family-tree-c2fe2";
+  process.env.GCLOUD_PROJECT = project;
+  process.env.GOOGLE_CLOUD_PROJECT = project;
+  try {
+    await assert.rejects(
+      () => genealogyBusinessCommand.run({ data: { name: "assertion.create" }, auth: null }),
+      { code: "unauthenticated", message: /Connectez-vous/ }
+    );
+  } finally {
+    process.env.GCLOUD_PROJECT = "la-nostra-storia-recette";
+    process.env.GOOGLE_CLOUD_PROJECT = "la-nostra-storia-recette";
+  }
+});

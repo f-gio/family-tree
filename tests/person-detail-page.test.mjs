@@ -959,6 +959,85 @@ async function openAttestationDocumentPicker(page) {
 }
 const persistentSnapshot = ({ localCollectionDraftKeys, ...snapshot }) => snapshot;
 
+test("PREPROD-02 : une réponse perdue ne confirme pas le brouillon Personne modifié", async () => {
+  const browser = await chromium.launch({ headless: true });
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  const calls = [];
+  const committed = new Map();
+  const headers = {
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-headers": "content-type, authorization, x-firebase-appcheck"
+  };
+  await context.route("**/*", async route => {
+    const request = route.request();
+    const url = request.url();
+    if (new URL(url).pathname.endsWith("/genealogyBusinessCommand")) {
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      const { payload } = request.postDataJSON().data;
+      calls.push(payload);
+      if (calls.length === 1) {
+        committed.set(payload.eventId, payload.changes.lifeEvents);
+        return route.fulfill({ status: 503, headers, json: {
+          error: { status: "UNAVAILABLE", message: "Réponse perdue (simulation)" }
+        } });
+      }
+      if (payload.confirmOnly) return route.fulfill({ headers, json: { result: { idempotent: true } } });
+      committed.set(payload.eventId, payload.changes.lifeEvents);
+      return route.fulfill({ headers, json: { result: { eventId: payload.eventId } } });
+    }
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}` });
+    }
+    return isAllowedRequest(url, server.baseURL) || url.includes("gstatic.com")
+      ? route.continue().catch(() => {}) : route.abort("blockedbyclient").catch(() => {});
+  });
+  const page = await context.newPage();
+  const editor = page.locator("#personPageEditHost");
+  const save = page.locator("#savePersonBtn");
+  const addEvent = async label => {
+    await page.locator('#personPageDetailedJourney [data-journey-add="event"]').click();
+    await page.selectOption("#journeyEventKind", "census");
+    await page.fill("#journeyLabel", label);
+    await page.locator('[data-journey-save="event"]').click();
+    await page.locator("#personJourneyEntryDialog").waitFor({ state: "hidden" });
+  };
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__personPageTest === "object");
+    await seedAfterAuthSettles(page);
+    await page.locator('#directoryList [data-directory-person="person-page-a"]').click();
+    await page.locator("#personPageEditBtn").click();
+    await addEvent("Première saisie");
+    await save.click();
+    await page.getByText("Impossible de confirmer la commande Personne précédente.", { exact: false }).waitFor();
+    await save.waitFor({ state: "visible" });
+    await addEvent("Dernière saisie");
+    await save.click();
+    await page.getByText("Le premier envoi est confirmé.", { exact: false }).waitFor();
+    assert.equal(await editor.isVisible(), true);
+    assert.match(await editor.innerText(), /Dernière saisie/);
+    assert.equal(await page.getByText("Fiche Personne enregistrée.", { exact: true }).count(), 0);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], { ...calls[0], confirmOnly: true });
+    assert.equal(committed.size, 1, "la vérification seule ne crée aucune seconde commande");
+
+    await save.click();
+    await page.getByText("Fiche Personne enregistrée.", { exact: true }).waitFor();
+    assert.equal(await editor.isVisible(), false);
+    assert.equal(calls.length, 3);
+    assert.notEqual(calls[2].eventId, calls[0].eventId);
+    assert.deepEqual(calls[2].expected.lifeEvents.value, committed.get(calls[0].eventId));
+    assert.deepEqual(committed.get(calls[2].eventId).map(event => event.label), ["Première saisie", "Dernière saisie"]);
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
 test("la page Personne consulte les données, réutilise la modale et restaure le parcours Document", async t => {
   let browser;
   try { browser = await chromium.launch({ headless: true }); }

@@ -2174,6 +2174,8 @@ test("session Personne : compte approuvé, listes et relations passent par la co
   const relativeId = `edit-relative-${randomUUID()}`;
   const familyId = `edit-family-${randomUUID()}`;
   const eventId = `edit-session-event-${randomUUID()}`;
+  const historicalEventId = `edit-session-historical-${randomUUID()}`;
+  const nextEventId = `edit-session-next-${randomUUID()}`;
   const personRef = doc(db, "people", personId);
   const relativeRef = doc(db, "people", relativeId);
   const familyRef = doc(db, "families", familyId);
@@ -2221,14 +2223,42 @@ test("session Personne : compte approuvé, listes et relations passent par la co
     await expectPermissionDenied(updateDoc(personRef, { lifeEvents: [] }));
     await expectPermissionDenied(updateDoc(familyRef, { partnerIds: [personId, relativeId] }));
 
+    const eventRef = doc(db, "genealogyEvents", eventId);
+    await assert.rejects(invokeBusinessCommand("person.edit-session", { ...payload, confirmOnly: true }),
+      { code: "failed-precondition", details: { personSessionOutcome: "unverified-event" } });
+    assert.equal((await getDoc(eventRef)).exists(), false, "une vérification incertaine ne crée aucun événement");
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, originalEvents);
+
     const result = await invokeBusinessCommand("person.edit-session", payload);
     assert.equal(result.personId, personId);
     assert.deepEqual((await getDoc(personRef)).data().lifeEvents, []);
     assert.deepEqual((await getDoc(personRef)).data().professions, payload.changes.professions);
     assert.deepEqual((await getDoc(familyRef)).data().partnerIds, [personId, relativeId]);
 
-    const replay = await invokeBusinessCommand("person.edit-session", payload);
+    const committedEvent = (await getDoc(eventRef)).data();
+    assert.match(committedEvent.commandFingerprint, /^sha256:v1:[0-9a-f]{64}$/);
+    const replay = await invokeBusinessCommand("person.edit-session", {
+      ...payload, changes: { professions: payload.changes.professions, lifeEvents: [] },
+      reason: ` ${payload.reason} `, confirmOnly: true
+    });
     assert.equal(replay.idempotent, true, "la reprise du même événement ne duplique pas les modifications");
+    assert.deepEqual((await getDoc(eventRef)).data(), committedEvent, "le rejeu ne modifie pas l’historique");
+
+    const newLifeEvents = [{ id: "event-after", kind: "other", label: "Dernière intention" }];
+    await assert.rejects(invokeBusinessCommand("person.edit-session", {
+      ...payload, changes: { ...payload.changes, lifeEvents: newLifeEvents }
+    }), { code: "failed-precondition", details: { personSessionOutcome: "unverified-event" } });
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, [], "le premier envoi seul est confirmé");
+
+    await seedLegacyDocument(["genealogyEvents", historicalEventId], {
+      eventType: "person.edit-session", objectType: "person", objectId: personId,
+      actorUid: memberUid, newVersionId: historicalEventId
+    });
+    const historicalRef = doc(db, "genealogyEvents", historicalEventId);
+    const historicalBefore = (await getDoc(historicalRef)).data();
+    await assert.rejects(invokeBusinessCommand("person.edit-session", { ...payload, eventId: historicalEventId }),
+      { code: "failed-precondition", details: { personSessionOutcome: "unverified-event" } });
+    assert.deepEqual((await getDoc(historicalRef)).data(), historicalBefore, "aucune empreinte ajoutée après coup");
 
     await assert.rejects(
       invokeBusinessCommand("person.edit-session", {
@@ -2285,6 +2315,14 @@ test("session Personne : compte approuvé, listes et relations passent par la co
     assert.equal((await getDoc(familyRef)).data().relationType, "marriage",
       "la transaction préserve la modification familiale concurrente");
 
+    const next = {
+      ...payload, eventId: nextEventId, familyChanges: [],
+      expected: { lifeEvents: { exists: true, value: [] } }, changes: { lifeEvents: newLifeEvents }
+    };
+    await invokeBusinessCommand("person.edit-session", next);
+    assert.deepEqual((await getDoc(personRef)).data().lifeEvents, newLifeEvents);
+    assert.deepEqual((await getDoc(eventRef)).data(), committedEvent);
+
     await assert.rejects(
       invokeBusinessCommand("assertion.create", {}),
       error => {
@@ -2299,6 +2337,8 @@ test("session Personne : compte approuvé, listes et relations passent par la co
     await deleteEmulatorFixture(["families", familyId]);
     await deleteEmulatorFixture(["families", unrelatedFamilyId]);
     await deleteEmulatorFixture(["genealogyEvents", eventId]);
+    await deleteEmulatorFixture(["genealogyEvents", historicalEventId]);
+    await deleteEmulatorFixture(["genealogyEvents", nextEventId]);
   }
 });
 

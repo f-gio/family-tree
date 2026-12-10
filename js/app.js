@@ -8716,6 +8716,7 @@ function personPageInlineDirty() {
   if (currentPersonPageDraftSignature() !== personPageInlineInitialDraft) return true;
   const { changes } = personPageEditPersonChanges();
   return Object.keys(changes).length > 0
+    || Boolean(personPageEditSession?.pendingCommand)
     || personPageEditFamilyChanges().length > 0
     || Boolean(personPageEditSession?.factDrafts.size)
     || Boolean(personPageEditSession?.assertionDrafts.size)
@@ -8861,12 +8862,14 @@ function finishPersonPageInlineEdit({ refresh = true, discardDrafts = true } = {
 
 function requestPersonPageInlineExit() {
   if (!personPageInlineEditing) return true;
+  if (personFormSaving) return false;
   const journeyDirty = journeyEditorHasUnsavedChanges();
   if (personPageInlineDirty() || journeyDirty) {
-    const partial = personPageEditSession?.persistedPartially;
-    const message = partial
-      ? "Certaines modifications ont déjà été enregistrées et ne seront pas annulées. Abandonner les autres modifications non enregistrées ?"
-      : "Vos modifications ne sont pas enregistrées. Abandonner les modifications ?";
+    const message = personPageEditSession?.pendingCommand
+      ? "Un envoi précédent a peut-être été enregistré. Fermer la fiche ne l’annule pas. Abandonner le brouillon restant ?"
+      : personPageEditSession?.persistedPartially
+        ? "Certaines modifications ont déjà été enregistrées et ne seront pas annulées. Abandonner les autres modifications non enregistrées ?"
+        : "Vos modifications ne sont pas enregistrées. Abandonner les modifications ?";
     if (!confirm(message)) return false;
   }
   finishPersonPageInlineEdit();
@@ -8886,7 +8889,7 @@ function enterPersonPageInlineEdit() {
   const originalPerson = person(activePersonPageItem.id) || activePersonPageItem;
   personPageEditSession = {
     personId: originalPerson.id,
-    pendingEventId: "",
+    pendingCommand: null,
     basePerson: clonePersonSessionValue(originalPerson),
     draftPerson: clonePersonSessionValue(originalPerson),
     familyDrafts: new Map(),
@@ -11159,8 +11162,10 @@ async function addSecondParentToCurrentFamily() {
   try {
     if (personPageInlineEditing && personPageEditSession) {
       const stagedSource = personPageEditSession.familyDrafts.get(plan.sourceFamilyId);
+      const sourceAlreadySent = personPageEditSession.pendingCommand?.command.familyChanges
+        .some(change => change.id === plan.sourceFamilyId);
       const consumedDraftFamily = stagedSource?.action === "create"
-        && plan.sourceUpdate.childIds.length === 0 && !plan.targetFamilyId;
+        && !sourceAlreadySent && plan.sourceUpdate.childIds.length === 0 && !plan.targetFamilyId;
       if (consumedDraftFamily) {
         const target = plan.createFamily;
         const source = stagedSource.draft;
@@ -22557,18 +22562,21 @@ function applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo,
   else if (nameVariantsPlan.action === "delete") delete updated.nameVariants;
   updated.updatedBy = data.updatedBy;
   updated.updatedByName = data.updatedByName;
-  if (personPageEditSession) personPageEditSession.basePerson = clonePersonSessionValue(updated);
-  const listFields = personSessionListFields;
+  const session = personPageEditSession;
   const merged = { ...updated };
-  for (const field of listFields) {
-    if (personPageEditSession?.draftPerson && Object.hasOwn(personPageEditSession.draftPerson, field)) {
-      merged[field] = personPageEditSession.draftPerson[field];
+  people = people.map(record => record.id === id ? updated : record);
+  if (session) {
+    const base = { ...updated };
+    for (const field of personSessionListFields) {
+      // Une sauvegarde de l'identité ne confirme aucune liste du Parcours.
+      if (Object.hasOwn(session.basePerson, field)) base[field] = session.basePerson[field];
+      else delete base[field];
+      if (Object.hasOwn(session.draftPerson, field)) merged[field] = session.draftPerson[field];
+      else delete merged[field];
     }
-  }
-  people = people.map(record => record.id === id ? merged : record);
-  if (personPageEditSession) {
-    personPageEditSession.draftPerson = clonePersonSessionValue(merged);
-    activePersonPageItem = personPageEditSession.draftPerson;
+    session.basePerson = clonePersonSessionValue(base);
+    session.draftPerson = clonePersonSessionValue(merged);
+    activePersonPageItem = session.draftPerson;
   } else if (activePersonPageItem?.id === id) activePersonPageItem = merged;
   return merged;
 }
@@ -22593,23 +22601,65 @@ async function persistPersonPageIdentity(id, data, basePerson) {
   });
 }
 
-function applyCommittedPersonPageSessionLists(id, changes, familyChanges) {
-  const current = person(id) || personPageEditSession?.draftPerson || {};
-  const updated = { ...current, ...clonePersonSessionValue(changes) };
-  people = people.map(record => record.id === id ? updated : record);
-  for (const [familyId, entry] of personPageEditSession.familyDrafts) {
-    if (entry.action === "create") {
-      if (!families.some(family => family.id === familyId)) families = [...families, clonePersonSessionValue(entry.draft)];
+function applyPersonSessionPatch(record, { data, deleteFields = [], expected }) {
+  const updated = { ...record };
+  for (const field of [...Object.keys(data), ...deleteFields]) {
+    const before = expected?.[field];
+    if (before && (Object.hasOwn(record, field) !== before.exists
+      || (before.exists && stablePersonSessionValue(record[field]) !== stablePersonSessionValue(before.value)))) continue;
+    if (Object.hasOwn(data, field)) updated[field] = clonePersonSessionValue(data[field]);
+    else delete updated[field];
+  }
+  return updated;
+}
+
+function applyCommittedPersonPageSessionLists(session, command, draftChanged) {
+  const { personId, changes, expected, familyChanges } = command;
+  session.basePerson = applyPersonSessionPatch(session.basePerson, { data: changes });
+  if (!draftChanged) session.draftPerson = applyPersonSessionPatch(session.draftPerson, { data: changes });
+  // Ne pas remplacer un instantané concurrent déjà reçu pendant l'envoi.
+  people = people.map(record => record.id === personId
+    ? applyPersonSessionPatch(record, { data: changes, expected }) : record);
+  for (const change of familyChanges) {
+    const entry = session.familyDrafts.get(change.id);
+    if (change.action === "create") {
+      const base = { id: change.id, ...clonePersonSessionValue(change.data) };
+      if (!families.some(family => family.id === change.id)) families = [...families, base];
+      if (entry) session.familyDrafts.set(change.id, { ...entry, action: "update", base });
       continue;
     }
-    families = families.map(family => family.id === familyId ? clonePersonSessionValue(entry.draft) : family);
+    families = families.map(family => family.id === change.id ? applyPersonSessionPatch(family, change) : family);
+    if (entry) entry.base = applyPersonSessionPatch(entry.base, { ...change, expected: null });
   }
-  personPageEditSession.basePerson = clonePersonSessionValue(updated);
-  personPageEditSession.draftPerson = clonePersonSessionValue(updated);
-  personPageEditSession.familyDrafts.clear();
-  activePersonPageItem = personPageEditSession.draftPerson;
-  personPageEditSession.persistedPartially = true;
-  void familyChanges;
+  if (!draftChanged) session.familyDrafts.clear();
+  activePersonPageItem = session.draftPerson;
+  session.persistedPartially = true;
+}
+
+function personPageSessionIntent() {
+  return { ...personPageEditPersonChanges(), familyChanges: personPageEditFamilyChanges() };
+}
+
+async function confirmPersonPageSessionCommand(session, pending, { retry = false } = {}) {
+  const { command, signature } = pending;
+  const confirmOnly = retry && signature !== stablePersonSessionValue(personPageSessionIntent());
+  try {
+    const result = await genealogyBusinessCommand("person.edit-session", confirmOnly ? { ...command, confirmOnly } : command);
+    if (confirmOnly && !result?.idempotent) throw new Error("Le résultat du premier envoi est incertain.");
+  } catch (error) {
+    if (!retry && /^functions\/(?:unauthenticated|permission-denied|invalid-argument|failed-precondition)$/.test(error.code || "")
+      && error.details?.personSessionOutcome !== "unverified-event") {
+      session.pendingCommand = null;
+      throw error;
+    }
+    throw new Error(`Impossible de confirmer la commande Personne précédente. Vos saisies restent dans le brouillon. ${error.message || ""}`.trim());
+  }
+  const draftChanged = signature !== stablePersonSessionValue(personPageSessionIntent());
+  applyCommittedPersonPageSessionLists(session, command, draftChanged);
+  session.pendingCommand = null;
+  if (draftChanged) {
+    throw new Error("Le premier envoi est confirmé. Les changements apportés depuis cet envoi restent dans le brouillon. Vérifiez-les puis cliquez à nouveau sur Enregistrer.");
+  }
 }
 
 async function persistPersonPageDraftDocuments(session) {
@@ -22687,6 +22737,12 @@ async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateIn
   const session = personPageEditSession;
   if (!session || session.personId !== id) throw new Error("La session de modification a changé. Rechargez la fiche.");
   const identitySignature = currentPersonPageDraftSignature();
+  if (session.pendingCommand) {
+    await confirmPersonPageSessionCommand(session, session.pendingCommand, { retry: true });
+    if (identitySignature !== currentPersonPageDraftSignature()) {
+      throw new Error("L’identité a été modifiée pendant la confirmation de la commande. Vérifiez le brouillon puis cliquez à nouveau sur Enregistrer.");
+    }
+  }
   if (identitySignature !== session.identityBaselineSignature) {
     await persistPersonPageIdentity(id, data, session.basePerson);
     applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan);
@@ -22695,16 +22751,14 @@ async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateIn
     session.persistedPartially = true;
   }
 
-  const { expected, changes } = personPageEditPersonChanges();
-  const familyChanges = personPageEditFamilyChanges();
-  if (Object.keys(changes).length || familyChanges.length) {
-    if (!session.pendingEventId) session.pendingEventId = doc(refs.genealogyEvents).id;
-    await genealogyBusinessCommand("person.edit-session", {
-      personId: id, expected, changes, familyChanges, eventId: session.pendingEventId,
-      reason: "Enregistrement de la session d’édition de la fiche Personne"
-    });
-    applyCommittedPersonPageSessionLists(id, changes, familyChanges);
-    session.pendingEventId = "";
+  const intent = personPageSessionIntent();
+  if (Object.keys(intent.changes).length || intent.familyChanges.length) {
+    session.pendingCommand = {
+      command: { ...intent, personId: id, eventId: doc(refs.genealogyEvents).id,
+        reason: "Enregistrement de la session d’édition de la fiche Personne" },
+      signature: stablePersonSessionValue(intent)
+    };
+    await confirmPersonPageSessionCommand(session, session.pendingCommand);
   }
 
   await persistPersonPageDraftDocuments(session);

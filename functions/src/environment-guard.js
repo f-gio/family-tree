@@ -1,5 +1,6 @@
 const LOCAL_PROJECT_ID = "demo-b3b-local";
 const RECETTE_PROJECT_ID = "la-nostra-storia-recette";
+const PRODUCTION_PROJECT_ID = "family-tree-c2fe2";
 const LOCAL_HOST = /^(?:https?:\/\/)?(127\.0\.0\.1|localhost):\d+$/;
 const EMULATOR_ENV_KEYS = [
   "FIRESTORE_EMULATOR_HOST",
@@ -24,8 +25,9 @@ export function assertGenealogyEnvironment(env = process.env) {
 
   const hasEmulatorOverride = EMULATOR_ENV_KEYS.some(key => env[key]);
   if (projectId(env) === RECETTE_PROJECT_ID && !hasEmulatorOverride) return "recette";
+  if (projectId(env) === PRODUCTION_PROJECT_ID && !hasEmulatorOverride) return "production";
 
-  throw new Error("Commande généalogique refusée : seuls les émulateurs fictifs locaux ou le projet recette explicitement identifié sont autorisés.");
+  throw new Error("Commande généalogique refusée : seuls les émulateurs fictifs locaux ou les projets recette et production explicitement identifiés sont autorisés.");
 }
 
 export function assertRestoreEmulators(env = process.env) {

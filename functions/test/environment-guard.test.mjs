@@ -17,11 +17,15 @@ test("commande généalogique : recette exacte autorisée sans configuration Sto
   assert.equal(assertGenealogyEnvironment({ GCLOUD_PROJECT: "la-nostra-storia-recette" }), "recette");
 });
 
-test("commande généalogique : refus du projet production et des projets inconnus", () => {
-  for (const project of ["family-tree-c2fe2", "demo-b3b-local", "autre-projet"]) {
+test("commande généalogique : production exacte autorisée hors émulateur", () => {
+  assert.equal(assertGenealogyEnvironment({ GOOGLE_CLOUD_PROJECT: "family-tree-c2fe2" }), "production");
+});
+
+test("commande généalogique : refus du projet fictif hors émulateur et des projets inconnus", () => {
+  for (const project of ["demo-b3b-local", "autre-projet", "family-tree-c2fe2-autre", ""]) {
     assert.throws(
       () => assertGenealogyEnvironment({ GCLOUD_PROJECT: project }),
-      /seuls les émulateurs fictifs locaux ou le projet recette/
+      /seuls les émulateurs fictifs locaux ou les projets recette et production/
     );
   }
 });
@@ -32,7 +36,7 @@ test("commande généalogique : refus des émulateurs mixtes ou non locaux en re
       GCLOUD_PROJECT: "la-nostra-storia-recette",
       STORAGE_EMULATOR_HOST: "127.0.0.1:9199"
     }),
-    /projet recette explicitement identifié/
+    /projets recette et production explicitement identifiés/
   );
   assert.throws(
     () => assertGenealogyEnvironment({ ...local, FIRESTORE_EMULATOR_HOST: "firestore.googleapis.com:443" }),
@@ -40,8 +44,27 @@ test("commande généalogique : refus des émulateurs mixtes ou non locaux en re
   );
 });
 
-test("restauration : émulateurs locaux complets requis, jamais recette", () => {
+test("commande généalogique : refus de tout indicateur d’émulation en production", () => {
+  const production = { GCLOUD_PROJECT: "family-tree-c2fe2" };
+  for (const [key, value] of Object.entries({
+    FUNCTIONS_EMULATOR: "false",
+    FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+    FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
+    STORAGE_EMULATOR_HOST: "127.0.0.1:9199"
+  })) {
+    assert.throws(() => assertGenealogyEnvironment({ ...production, [key]: value }), /explicitement identifiés/);
+  }
+  assert.throws(() => assertGenealogyEnvironment({ ...local, ...production }), /projet fictif/);
+});
+
+test("restauration : émulateurs locaux complets requis, jamais recette ni production", () => {
   assert.equal(assertRestoreEmulators({ ...local, STORAGE_EMULATOR_HOST: "127.0.0.1:9199" }), "local");
   assert.throws(() => assertRestoreEmulators(local), /Storage doivent cibler/);
   assert.throws(() => assertRestoreEmulators({ GCLOUD_PROJECT: "la-nostra-storia-recette" }), /désactivée hors émulateur/);
+  assert.throws(() => assertRestoreEmulators({ GCLOUD_PROJECT: "family-tree-c2fe2" }), /désactivée hors émulateur/);
+  assert.throws(() => assertRestoreEmulators({
+    ...local,
+    GCLOUD_PROJECT: "family-tree-c2fe2",
+    STORAGE_EMULATOR_HOST: "127.0.0.1:9199"
+  }), /émulateurs fictifs locaux/);
 });

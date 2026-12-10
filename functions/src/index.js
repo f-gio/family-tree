@@ -604,11 +604,12 @@ export const restoreHistoricalArchive = onCall({
 });
 
 /* Registre métier fermé : cette callable ne reçoit jamais un chemin Firestore
-   ni une opération Admin libre. Elle est permise sur l'émulateur fictif ou sur
-   le seul projet recette explicitement autorisé; la restauration reste locale. */
+   ni une opération Admin libre. Elle est permise sur l'émulateur fictif et les
+   projets recette et production identifiés; la restauration reste locale. */
 export const genealogyBusinessCommand = onCall({
   region: "us-central1",
   timeoutSeconds: 60,
+  minInstances: 0,
   maxInstances: 5,
   enforceAppCheck: false
 }, async request => {
