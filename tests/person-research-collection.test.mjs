@@ -16,10 +16,58 @@ window.__mission001 = {
   proofRevisionWrites: [],
   documentWrites: [],
   documentChunkWrites: [],
+  failNextRegistration: false,
+  deliverAssertionSnapshots: false,
+  collectedSeq: 0,
   registerCollection(state) {
+    /* R107 (V82) : un échec simulé ne compte jamais comme écriture — le
+       brouillon reste « Préparée dans le brouillon » et la fiche reste en
+       modification, sans aucune réussite présentée. */
+    if (this.failNextRegistration) {
+      this.failNextRegistration = false;
+      throw new Error("Échec d’enregistrement simulé par le harnais V82");
+    }
     this.collectionWrites.push(structuredClone(state));
     const saved = structuredClone(state);
     for (const item of saved.items) if (item.selected && item.status !== "registered") item.status = "registered";
+    /* R107 (V82) : en production, l'abonnement Firestore pousse l'en-tête puis
+       la révision juste après l'écriture — le rappel est planifié après la
+       tâche de sauvegarde (macrotâche), jamais pendant, pour reproduire le réel
+       sans rechargement de page. Les identifiants sont séquencés sur l'ensemble
+       des documents de la collecte, comme le fait le moteur. */
+    const payloads = saved.items
+      .filter(item => item.selected && item.assertion)
+      .map(item => {
+        this.collectedSeq += 1;
+        return { assertion: structuredClone(item.assertion), id: "mission-collected-" + this.collectedSeq };
+      });
+    if (this.deliverAssertionSnapshots && payloads.length) {
+      setTimeout(() => {
+        payloads.forEach(payload => {
+          const id = payload.id;
+          const assertion = payload.assertion;
+          const revisionId = id + "-revision-1";
+          const head = {
+            id, documentId: assertion.documentId, sourceId: assertion.sourceId || null,
+            subjectPersonIds: [...(assertion.subjectPersonIds || [])].sort(),
+            revisionId, version: 1, state: "active"
+          };
+          const revision = { id: revisionId, objectId: id, data: assertion };
+          genealogyRecords.genealogyAssertions = [
+            ...genealogyRecords.genealogyAssertions.filter(entry => entry.id !== id), head];
+          genealogyRecords.genealogyAssertionRevisions = [
+            ...genealogyRecords.genealogyAssertionRevisions.filter(entry => entry.id !== revisionId), revision];
+          localStorage.setItem("mission001-saved-assertion", JSON.stringify({
+            head,
+            heads: structuredClone(genealogyRecords.genealogyAssertions),
+            revisions: structuredClone(genealogyRecords.genealogyAssertionRevisions)
+          }));
+          refreshPersonPageAfterGenealogySnapshot("genealogyAssertions");
+          refreshPersonPageAfterGenealogySnapshot("genealogyAssertionRevisions");
+          renderGenealogyWorkspace();
+        });
+      }, 0);
+    }
     return { state: saved, applied: saved.items.filter(item => item.selected).map(() => ({ status: "registered" })) };
   },
   reviseOfficial(payload) {
@@ -132,7 +180,10 @@ window.__mission001 = {
     const savedAssertion = localStorage.getItem("mission001-saved-assertion");
     if (savedAssertion) {
       const saved = JSON.parse(savedAssertion);
-      genealogyRecords.genealogyAssertions = [saved.head];
+      /* R107 (V82) : l'enregistrement conserve l'ensemble des en-têtes (les
+         informations déjà enregistrées restent présentes après actualisation) ;
+         l'ancien format sans heads reste lu tel quel. */
+      genealogyRecords.genealogyAssertions = saved.heads || [saved.head];
       genealogyRecords.genealogyAssertionRevisions = saved.revisions;
     }
     currentUserProfile = { role: "admin", status: "approved", displayName: "Compte de test" };
@@ -297,6 +348,79 @@ window.__mission001 = {
     return { head, revision, previous };
   }
   ,showResearchHome() { setView("genealogy"); }
+  ,showDirectory() { setView("directory"); }
+  /* R105 (V82) : types synthétiques représentatifs des types réellement
+     reconnus par le catalogue de modèles — deux modèles « -act », un modèle
+     « document » et un type sans modèle (collecte libre). */
+  ,prepareCoveredDocumentTypes() {
+    const byId = id => documents.find(entry => entry.id === id);
+    byId("mission-doc-a").type = "Acte de naissance";
+    byId("mission-short-type").type = "Acte de mariage";
+    byId("mission-doc-b").type = "Registre matricule";
+    byId("mission-short-no-type").type = "Lettre";
+    return true;
+  }
+  /* R107/R108 (V82) : état des affirmations pour les contrôles de compte, de
+     doublon, d'identifiants et de provenance. */
+  ,collectedAssertionRecords() {
+    return {
+      heads: genealogyRecords.genealogyAssertions.map(head => head.id),
+      revisions: genealogyRecords.genealogyAssertionRevisions.map(revision => revision.id),
+      collected: genealogyRecords.genealogyAssertions
+        .filter(head => head.id.indexOf("mission-collected-") === 0)
+        .map(head => {
+          const revision = genealogyRecords.genealogyAssertionRevisions.find(entry => entry.id === head.revisionId);
+          const data = revision && revision.data ? revision.data : {};
+          return {
+            id: head.id, documentId: head.documentId, subjectPersonIds: head.subjectPersonIds,
+            state: head.state, infoLabel: data.infoLabel || null, kind: data.kind || null,
+            referenceDocumentId: data.references && data.references[0] ? data.references[0].documentId : null,
+            literalValue: data.literalValue || null
+          };
+        })
+    };
+  }
+  /* R105 (V82) : remet un état de collecte dans l'état « créé avant la
+     résolution du type du document » (aucun modèle attaché). */
+  ,staleCollectionState(id) {
+    const state = activeDocumentCollectionStates.get(id);
+    if (!state) return false;
+    state.templateId = null;
+    state.documentType = null;
+    return true;
+  }
+  /* R107 (V82) : comparaison états de collecte / baseline de session. */
+  ,collectionChangeState() {
+    if (!personPageEditSession) return { session: false };
+    const ids = new Set([...personPageEditSession.collectionBaseline.keys(), ...activeDocumentCollectionStates.keys()]);
+    return {
+      session: true,
+      stateIds: [...activeDocumentCollectionStates.keys()],
+      baselineIds: [...personPageEditSession.collectionBaseline.keys()],
+      changed: [...ids].filter(id =>
+        stablePersonSessionValue(activeDocumentCollectionStates.get(id)) !== stablePersonSessionValue(personPageEditSession.collectionBaseline.get(id))),
+      items: [...activeDocumentCollectionStates.entries()].map(([id, state]) => ({
+        id, count: (state.items || []).length, statuses: (state.items || []).map(item => item.status)
+      }))
+    };
+  }
+  /* R105/R108 (V82) : consultation d'une information depuis la fiche Document
+     et depuis l'espace Recherches, sans navigation de test détournée. */
+  ,showDocumentDetail(id) {
+    const item = documents.find(entry => entry.id === id);
+    if (!item) return false;
+    setView("documentDetail");
+    renderUnifiedDocumentDetails(item);
+    return !document.getElementById("documentDetailView").hidden;
+  }
+  ,templateState() {
+    return {
+      templateId: collectedTemplateId(),
+      templateKey: collectedComposer?.templateKey || "",
+      kind: collectedComposer?.kind || "",
+      freeLabel: collectedComposer?.freeLabel || ""
+    };
+  }
   ,openGeneralCollection() { openDocumentCollectionDialog(null, { research: true }); }
   ,seedOrphanAssertion() {
     const id = "mission-r85-unassigned-assertion";
@@ -1604,7 +1728,20 @@ async function v81SetupPage(browser, server, viewport) {
     }
     if (new URL(url).pathname.endsWith("/js/app.js")) {
       const response = await route.fetch();
-      return route.fulfill({ response, body: `${await response.text()}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}` });
+      let source = await response.text();
+      /* R107 (V82) : mêmes interceptions que le test principal — l'écriture
+         documentaire et la révision des justificatifs passent par le harnais
+         (livraison de snapshot comprise). */
+      const collectionSave = 'await documentCollectionStore.registerSelection(state, { reason: "Relevé documentaire d’une fiche" });';
+      assert.ok(source.includes(collectionSave), "le point d’écriture documentaire est interceptable");
+      source = source.replace(collectionSave, "await window.__mission001.registerCollection(state);");
+      const proofRevision = "await genealogyStore.reviseOfficial({";
+      assert.ok(source.includes(proofRevision), "le point de révision des preuves est interceptable");
+      source = source.split(proofRevision).join("await window.__mission001.reviseOfficial({");
+      const proofActor = "const actorUid = auth.currentUser?.uid || null;";
+      assert.ok(source.includes(proofActor), "l’identité d’auteur des preuves préparées est contrôlée par le harnais");
+      source = source.split(proofActor).join('const actorUid = "mission-001-admin";');
+      return route.fulfill({ response, body: `${source}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}` });
     }
     return isAllowedRequest(url, server.baseURL) || url.includes("gstatic.com")
       ? route.continue().catch(() => {})
@@ -1898,6 +2035,810 @@ test("V81-T2 : collecte mobile et retour au brouillon (R102, R103)", async t => 
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 0,
       "R103 : l'annulation de la fiche ne déclenche aucune écriture");
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+/* ── V82 / mission 001N : tests ciblés T1, T2 et T3 ──────────────────────── */
+
+const v82CaptureDir = process.env.MISSION_001N_SCREENSHOT_DIR
+  || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001n-captures";
+
+/* Types synthétiques représentatifs des types réellement reconnus par le
+   catalogue de modèles (R105) : deux modèles guidés « -act », un modèle
+   « document » et un type sans modèle (collecte libre). */
+async function v82PrepareCoveredDocuments(page) {
+  await page.evaluate(() => window.__mission001.prepareCoveredDocumentTypes());
+}
+
+async function v82PickDocument(page, id, label) {
+  await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
+  await selectDocument(page, id, label);
+  await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+  await page.locator('[data-collected-action="record"]').click();
+}
+
+async function v82OpenRecord(page) {
+  await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+  await page.locator('[data-collected-action="record"]').click();
+}
+
+async function v82OpenSuggestions(page) {
+  const details = page.locator("#personAttestationDialog details[data-collected-suggestions]");
+  if (await details.count() && await details.getAttribute("open") === null) {
+    await page.locator("#personAttestationDialog [data-collected-suggestions-summary]").click();
+  }
+  return details;
+}
+
+async function v82FinishCollection(page) {
+  await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+  await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+  await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+  /* La fermeture restaure le défilement de façon différée (rAF + 160 ms) :
+     laisser la stabilisation avant tout mesurage. */
+  await page.waitForTimeout(450);
+}
+
+async function v82DraftLabels(page) {
+  return page.locator("#personPageEditHost [data-person-documentary-block] .person-detail-documentary-drafts .documentary-fact-label").allInnerTexts();
+}
+
+async function v82ConsultLabels(page) {
+  return page.locator("#personPageResearch [data-documentary-info-row] .documentary-fact-label").allInnerTexts();
+}
+
+/* Référence de survol V80 (R101) : valeur normalisée du token --shadow-medium
+   — le navigateur normalise lui-même la déclaration du token. */
+async function v82HoverReference(page) {
+  return page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    const toRgb = hex => {
+      const value = hex.replace("#", "").trim();
+      const full = value.length === 3 ? value.split("").map(character => character + character).join("") : value;
+      const num = parseInt(full, 16);
+      return `rgb(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255})`;
+    };
+    const probe = document.createElement("div");
+    probe.style.boxShadow = root.getPropertyValue("--shadow-medium");
+    document.body.append(probe);
+    const shadow = getComputedStyle(probe).boxShadow;
+    probe.remove();
+    return {
+      shadow,
+      surface: toRgb(root.getPropertyValue("--color-surface")),
+      strong: toRgb(root.getPropertyValue("--color-border-strong"))
+    };
+  });
+}
+
+async function v82AssertHover(page, locator, reference, name) {
+  const rest = await locator.evaluate(node => getComputedStyle(node).backgroundColor);
+  const state = await v81HoverState(page, locator);
+  assert.equal(rest, reference.surface, `R101 : couleur au repos = surface sur ${name}`);
+  assert.equal(state.backgroundColor, reference.surface,
+    `R101 : aucun changement de fond au survol, comme la référence V82, sur ${name} (${state.backgroundColor})`);
+  assert.equal(state.borderColor, reference.strong,
+    `R101 : bordure renforcée au survol sur ${name} (${state.borderColor})`);
+  assert.equal(state.boxShadow, reference.shadow,
+    `R101 : ombre --shadow-medium de la référence V80 sur ${name} (${state.boxShadow})`);
+  assert.equal(state.transform, "none", `R101 : aucun déplacement au survol sur ${name}`);
+  assert.equal(state.cursor, "pointer", `R101 : curseur de navigation conservé sur ${name}`);
+}
+
+test("V82-T1 : alignements, survol de référence et espacements des capsules Personne (R95-B, R101, R106)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const setup = await v81SetupPage(browser, server, { width: 1440, height: 900 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    await page.locator("#personPageResearch").scrollIntoViewIfNeeded();
+    await mkdir(v82CaptureDir, { recursive: true });
+    await page.screenshot({ path: join(v82CaptureDir, "T1-capsules-personne-consultation.png"), animations: "disabled" });
+
+    /* R95-B : mesures DOM réelles en consultation desktop (1440 px). */
+    const measureConsult = () => page.evaluate(() => {
+      const rect = node => node ? node.getBoundingClientRect() : null;
+      const state = card => {
+        if (!card) return null;
+        const chevron = card.querySelector(".person-detail-research-chevron");
+        const badge = card.querySelector(".person-detail-research-qualification .documentary-qualification");
+        const qualification = card.querySelector(".person-detail-research-qualification");
+        const information = card.querySelector(".person-detail-research-information");
+        return {
+          card: rect(card), chevron: rect(chevron), badge: badge ? rect(badge) : null,
+          qualification: rect(qualification), information: rect(information),
+          columns: (getComputedStyle(card).gridTemplateColumns.match(/-?[\d.]+px/g) || []).map(parseFloat)
+        };
+      };
+      return {
+        proof: state(document.querySelector("#personPageResearch [data-view-proof]")),
+        info: state(document.querySelector("#personPageResearch [data-documentary-info-row]"))
+      };
+    });
+    const desktop = await measureConsult();
+    assert.ok(desktop.proof && desktop.info,
+      "R95-B : capsules de justificatif et d'information présentes en consultation");
+    assert.equal(desktop.proof.columns.length, 3,
+      `R95-B : grille de consultation à trois colonnes (${desktop.proof.columns})`);
+    const proofGap = desktop.proof.card.right - desktop.proof.chevron.right;
+    assert.ok(Math.abs(proofGap - 16) <= 4,
+      `R95-B : chevron du justificatif à 16 px du bord droit (${proofGap.toFixed(1)} px)`);
+    const infoGap = desktop.info.card.right - desktop.info.chevron.right;
+    assert.ok(Math.abs(infoGap - 16) <= 4,
+      `R95-B : chevron de l'information sur le même axe de droite (${infoGap.toFixed(1)} px)`);
+    assert.ok(desktop.proof.badge, "R95-B : le justificatif de consultation porte son badge");
+    const badgeToChevron = desktop.proof.chevron.left - desktop.proof.badge.right;
+    assert.ok(badgeToChevron >= 6 && badgeToChevron <= 16,
+      `R95-B : badge immédiatement avant le chevron, écart de la fiche Document (${badgeToChevron.toFixed(1)} px)`);
+    const axis = Math.abs((desktop.proof.chevron.left + desktop.proof.chevron.width / 2)
+      - (desktop.info.chevron.left + desktop.info.chevron.width / 2));
+    assert.ok(axis <= 2,
+      `R95-B : axe vertical des chevrons identique avec et sans badge (${axis.toFixed(1)} px)`);
+    assert.ok(desktop.info.qualification && desktop.info.qualification.width <= 4,
+      `R95-B : aucun espace réservé au badge absent (${desktop.info.qualification?.width} px)`);
+    assert.ok(Math.abs((desktop.proof.chevron.top + desktop.proof.chevron.height / 2)
+      - (desktop.proof.card.top + desktop.proof.card.height / 2)) <= 8,
+      "R95-B : chevron centré verticalement dans la capsule");
+    assert.ok(desktop.proof.information.width > desktop.proof.card.width * 0.5,
+      `R95-B : la colonne de texte est maximisée (${desktop.proof.information.width.toFixed(0)} px sur ${desktop.proof.card.width.toFixed(0)} px)`);
+
+    /* R101 : survol de référence V80 en consultation. */
+    const hoverReference = await v82HoverReference(page);
+    await v82AssertHover(page, page.locator("#personPageResearch [data-view-proof]").first(),
+      hoverReference, "consultation justificatif");
+    await v82AssertHover(page, page.locator("#personPageResearch [data-documentary-info-row]").first(),
+      hoverReference, "consultation information");
+
+    /* Tablette : mêmes alignements. */
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.locator("#personPageResearch").scrollIntoViewIfNeeded();
+    const tablet = await measureConsult();
+    const tabletAxis = Math.abs((tablet.proof.chevron.left + tablet.proof.chevron.width / 2)
+      - (tablet.info.chevron.left + tablet.info.chevron.width / 2));
+    assert.ok(tabletAxis <= 2, `R95-B : axe des chevrons identique en tablette (${tabletAxis.toFixed(1)} px)`);
+    assert.ok(tablet.proof.card.right - tablet.proof.chevron.right <= 24,
+      `R95-B : chevron proche du bord en tablette (${(tablet.proof.card.right - tablet.proof.chevron.right).toFixed(1)} px)`);
+
+    /* Transition mobile/tablette : le seuil historique 760/761 est conservé
+       (aucun nouveau seuil introduit par R95-B). */
+    const columnsAt = async width => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const state = await measureConsult();
+      return state.proof.columns.length;
+    };
+    assert.equal(await columnsAt(761), 3, "R95-B : grille de consultation active dès 761 px");
+    assert.equal(await columnsAt(760), 2, "R95-B : disposition mobile conservée à 760 px");
+    assert.equal(await columnsAt(759), 2, "R95-B : disposition mobile conservée à 759 px");
+
+    /* Mobile : badge en bas à gauche, chevron à droite centré, sans débordement. */
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const mobile = await measureConsult();
+    assert.equal(mobile.proof.columns.length, 2, "R95-B : la grille mobile à deux colonnes est conservée");
+    assert.ok(mobile.proof.badge && mobile.proof.badge.top > mobile.proof.chevron.top,
+      "R95-B : le badge reste en bas à gauche sur mobile");
+    assert.ok(Math.abs((mobile.proof.chevron.top + mobile.proof.chevron.height / 2)
+      - (mobile.proof.card.top + mobile.proof.card.height / 2)) <= 8,
+      "R95-B : le chevron reste centré verticalement sur mobile");
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const overflow320 = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow320 <= 1, `R95-B : aucun débordement horizontal à 320 px (${overflow320}px)`);
+
+    /* Mode modification : R95-B ne s'applique pas — grilles historiques. */
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const editState = await page.evaluate(() => {
+      const parse = card => (getComputedStyle(card).gridTemplateColumns.match(/-?[\d.]+px/g) || []).map(parseFloat);
+      const proof = document.querySelector("#personPageEditHost .person-detail-research-card--editing");
+      const infoButton = document.querySelector('#personPageEditHost [data-assertion-edit="mission-assertion-a"]');
+      const info = infoButton ? infoButton.closest("article") : null;
+      const rootFont = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      return {
+        proofColumns: proof ? parse(proof) : null,
+        infoColumns: info ? parse(info) : null,
+        badgeColumn: rootFont * 4.5, actionColumn: rootFont * 6
+      };
+    });
+    assert.ok(editState.proofColumns && editState.proofColumns.length === 3,
+      "R95-B : la grille de modification reste à trois colonnes");
+    assert.ok(Math.abs(editState.proofColumns[1] - editState.badgeColumn) <= 1,
+      `R95-B : colonne badge du mode modification inchangée à 4,5 rem (${editState.proofColumns[1]} px)`);
+    assert.ok(Math.abs(editState.proofColumns[2] - editState.actionColumn) <= 1,
+      `R95-B : colonne action du mode modification inchangée à 6 rem (${editState.proofColumns[2]} px)`);
+    assert.ok(editState.infoColumns && Math.abs(editState.infoColumns[1] - editState.badgeColumn) <= 1
+      && Math.abs(editState.infoColumns[2] - editState.actionColumn) <= 1,
+      `R95-B : la capsule d'information en modification conserve ses colonnes (${editState.infoColumns})`);
+
+    /* R101 en modification : mêmes valeurs de référence que la consultation. */
+    const editProof = page.locator('#personPageEditHost [data-remove-person-proof]').first()
+      .locator('xpath=ancestor::article[contains(@class, "person-detail-research-card")][1]');
+    const editInfo = page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]').first()
+      .locator('xpath=ancestor::article[contains(@class, "person-detail-research-card")][1]');
+    await v82AssertHover(page, editProof, hoverReference, "modification justificatif");
+    await v82AssertHover(page, editInfo, hoverReference, "modification information");
+
+    /* R106 : deux informations préparées dans le brouillon. */
+    await openCollection(page);
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Première mention V82");
+    await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Seconde mention V82");
+    await v82FinishCollection(page);
+    assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count(), 2,
+      "R106 : deux capsules préparées sont présentes dans le brouillon");
+
+    /* R106 : espacements réels — enregistré/brouillon, brouillon/brouillon et
+       liste de justificatifs. */
+    const measureGaps = () => page.evaluate(() => {
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      const registered = [...block.querySelectorAll(".collected-info-list [data-documentary-info-row]")];
+      const drafts = [...block.querySelectorAll(".person-detail-documentary-drafts [data-collected-item]")];
+      const between = (first, second) => second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
+      const proofList = document.querySelector("#personGenealogyEvidenceList .person-detail-research-list");
+      return {
+        registeredCount: registered.length, draftCount: drafts.length,
+        registeredToDraft: registered.length && drafts.length
+          ? between(registered[registered.length - 1], drafts[0]) : null,
+        draftToDraft: drafts.length >= 2 ? between(drafts[0], drafts[1]) : null,
+        proofGap: proofList ? getComputedStyle(proofList).gap : null
+      };
+    });
+    const desktopGaps = await measureGaps();
+    assert.equal(desktopGaps.registeredCount, 1, "R106 : une information est déjà enregistrée");
+    assert.ok(Math.abs(desktopGaps.registeredToDraft - 8) <= 1,
+      `R106 : 8 px entre l'information enregistrée et celle du brouillon (${desktopGaps.registeredToDraft.toFixed(1)} px)`);
+    assert.ok(Math.abs(desktopGaps.draftToDraft - 8) <= 1,
+      `R106 : 8 px entre deux capsules du brouillon (${desktopGaps.draftToDraft.toFixed(1)} px)`);
+    assert.equal(desktopGaps.proofGap, "8px", "R106 : la liste de justificatifs garde l'écartement de 8 px");
+
+    /* R101 en brouillon : mêmes valeurs de référence. */
+    const draftCard = page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").first();
+    await v82AssertHover(page, draftCard, hoverReference, "brouillon");
+
+    /* R106 en mobile : mêmes espacements réels (commun desktop/tablette/mobile). */
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const mobileGaps = await measureGaps();
+    assert.ok(Math.abs(mobileGaps.registeredToDraft - 8) <= 1,
+      `R106 mobile : 8 px entre enregistré et brouillon (${mobileGaps.registeredToDraft.toFixed(1)} px)`);
+    assert.ok(Math.abs(mobileGaps.draftToDraft - 8) <= 1,
+      `R106 mobile : 8 px entre deux capsules du brouillon (${mobileGaps.draftToDraft.toFixed(1)} px)`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    /* Capture : dispositions de modification conservées + espacement 8 px. */
+    await page.locator("#personPageEditHost [data-person-documentary-block]").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(v82CaptureDir, "T1-capsules-personne-modification.png"), animations: "disabled" });
+
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V82-T2 : suggestions guidées et conservation du type d'information (R105, R108)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const setup = await v81SetupPage(browser, server, { width: 1280, height: 900 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    await v82PrepareCoveredDocuments(page);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await mkdir(v82CaptureDir, { recursive: true });
+    await openCollection(page);
+    await v82PickDocument(page, "mission-doc-a", "Acte de naissance synthétique");
+
+    /* R105 : menu disponible dès qu'un modèle guidé s'applique. */
+    const suggestions = await v82OpenSuggestions(page);
+    assert.equal(await suggestions.count(), 1,
+      "R105 : le menu de suggestions est rendu pour un type couvert");
+    assert.equal(await page.locator("#personAttestationDialog [data-collected-suggestions-summary]").innerText(),
+      "Suggestions pour cet acte", "R105 : titre « Suggestions pour cet acte » pour un modèle « -act »");
+    assert.equal(await page.locator("[data-collected-suggest]").count(), 10,
+      "R105 : les 10 suggestions de l'acte de naissance sont proposées");
+    assert.equal(await page.locator('[data-collected-suggest="witnesses"]').count(), 1,
+      "R105 : la suggestion « Témoins » du modèle de naissance est proposée");
+
+    /* R108 : sélection de « Témoins » — type technique et libellé précis. */
+    await page.locator('[data-collected-suggest="witnesses"]').click();
+    let templateState = await page.evaluate(() => window.__mission001.templateState());
+    assert.deepEqual(
+      { templateId: templateState.templateId, templateKey: templateState.templateKey, kind: templateState.kind },
+      { templateId: "birth-act", templateKey: "witnesses", kind: "relationship" },
+      "R108 : la suggestion est résolue depuis le modèle du document cible");
+    assert.equal(await page.locator("[data-collected-kind-select]").count(), 0,
+      "R108 : le type est fixé par la suggestion, sans sélecteur concurrent");
+    assert.equal(await page.locator(".collected-field--kind strong").innerText(), "Témoins",
+      "R108 : le libellé précis est présenté au relevé");
+    await page.screenshot({ path: join(v82CaptureDir, "T2-suggestions-temoin.png"), animations: "disabled" });
+
+    /* R105 : changement de document — suggestions actualisées, sans résidu. */
+    await v82PickDocument(page, "mission-short-type", "Acte court");
+    templateState = await page.evaluate(() => window.__mission001.templateState());
+    assert.equal(templateState.templateId, "marriage-act", "R105 : le modèle suit le document cible (mariage)");
+    assert.equal(templateState.templateKey, "witnesses",
+      "R105 : la suggestion commune aux deux actes reste valide après le changement");
+    assert.equal(await page.locator("[data-collected-suggest]").count(), 8,
+      "R105 : les suggestions du modèle de mariage remplacent celles du document précédent");
+    assert.equal(await page.locator("#personAttestationDialog [data-collected-suggestions-summary]").innerText(),
+      "Suggestions pour cet acte", "R105 : le titre reste celui du modèle « -act »");
+
+    await v82PickDocument(page, "mission-doc-b", "Registre synthétique");
+    templateState = await page.evaluate(() => window.__mission001.templateState());
+    assert.equal(templateState.templateId, "military-document", "R105 : le modèle militaire est résolu");
+    assert.equal(templateState.templateKey, "",
+      "R105 : la suggestion du document précédent n'est pas conservée");
+    assert.equal(templateState.kind, "",
+      "R105 : le type technique lié à la suggestion précédente n'est pas conservé non plus");
+    assert.equal(await page.locator('[data-collected-suggest="witnesses"]').count(), 0,
+      "R105 : aucune suggestion résiduelle du document précédent");
+    assert.equal(await page.locator("[data-collected-suggest]").count(), 14,
+      "R105 : les 14 suggestions du document militaire sont proposées");
+    assert.equal(await page.locator("#personAttestationDialog [data-collected-suggestions-summary]").innerText(),
+      "Suggestions pour ce document", "R105 : titre « Suggestions pour ce document » pour un modèle « document »");
+    assert.equal(await page.locator("[data-collected-kind-select]").count(), 1,
+      "R105 : le choix de type reste disponible (collecte libre possible)");
+    assert.equal(await page.locator('[data-collected-kind-select] option[value="free-text"]').count(), 1,
+      "R105 : « Autre information » reste proposée");
+
+    /* R105 : document sans modèle — absence légitime, collecte libre sans erreur. */
+    await v82PickDocument(page, "mission-short-no-type", "Titre court");
+    assert.equal(await page.locator("#personAttestationDialog details[data-collected-suggestions]").count(), 0,
+      "R105 : pas de menu de suggestions pour un type sans modèle (absence légitime)");
+    await page.locator("[data-collected-kind-select]").selectOption("free-text");
+    await page.locator("[data-collected-field='freeLabel']").fill("Mention libre V82");
+    await page.locator("[data-collected-field='literalValue']").fill("Valeur libre V82");
+    assert.equal(await page.locator("[data-collection-next]").isEnabled(), true,
+      "R105 : la collecte libre reste disponible sans modèle guidé");
+    await page.locator("[data-collection-next]").click();
+    await page.waitForFunction(() =>
+      document.querySelectorAll("#personPageEditHost [data-person-documentary-block] [data-collected-item]").length >= 1);
+    assert.ok((await v82DraftLabels(page)).includes("Mention libre V82"),
+      "R105 : l'information libre est préparée sans modèle, sans erreur");
+
+    /* R105 : retour au document couvert d'origine — les suggestions reviennent,
+       même si l'état de collecte du document avait été créé avant la résolution
+       de son type (le type réel reste la source et l'ajout guidé s'aligne). */
+    assert.equal(await page.evaluate(() => window.__mission001.staleCollectionState("mission-doc-a")), true,
+      "R105 : état de collecte mis en situation, sans modèle attaché");
+    await v82OpenRecord(page);
+    await page.locator("[data-collected-field='originDocumentId']").selectOption("mission-doc-a");
+    assert.equal(await page.locator("#personAttestationDialog [data-collected-suggestions-summary]").innerText(),
+      "Suggestions pour cet acte", "R105 : les suggestions reviennent avec le document cible d'origine");
+    assert.equal(await page.locator("[data-collected-suggest]").count(), 10,
+      "R105 : le menu reste disponible même avec un état créé avant la résolution du type");
+    await v82OpenSuggestions(page);
+    assert.equal(await page.locator('[data-collected-suggest="witnesses"]').count(), 1,
+      "R105 : la suggestion « Témoins » est de nouveau proposée");
+
+    /* R108 : ajout de « Témoins » — le libellé précis traverse le brouillon. */
+    await page.locator('[data-collected-suggest="witnesses"]').click();
+    await page.locator("[data-collected-field='literalValue']").fill("Luigi Verdi");
+    assert.equal(await page.locator("[data-collection-next]").isEnabled(), true,
+      "R108 : la suggestion est ajoutable");
+    await page.locator("[data-collection-next]").click();
+    await page.waitForFunction(() =>
+      document.querySelectorAll("#personPageEditHost [data-person-documentary-block] [data-collected-item]").length >= 2);
+    assert.ok((await v82DraftLabels(page)).includes("Témoins"),
+      "R108 : le brouillon présente « Témoins », pas le type générique");
+
+    /* R108 : deuxième suggestion de type relationship — « Déclarants ». Le
+       document d'origine est repris explicitement après le précédent ajout
+       (le composer re-défaut sur le dernier document sélectionné). */
+    await v82OpenRecord(page);
+    await page.locator("[data-collected-field='originDocumentId']").selectOption("mission-doc-a");
+    await v82OpenSuggestions(page);
+    await page.locator('[data-collected-suggest="declarants"]').click();
+    assert.equal(await page.locator(".collected-field--kind strong").innerText(), "Déclarants",
+      "R108 : deuxième suggestion de type relationship — « Déclarants » préservé");
+    await page.locator("[data-collected-field='literalValue']").fill("Carlo Bianchi");
+    await page.locator("[data-collection-next]").click();
+    await page.waitForFunction(() =>
+      document.querySelectorAll("#personPageEditHost [data-person-documentary-block] [data-collected-item]").length >= 3);
+
+    /* R108 : suggestion de type date — type, valeur et date conservés. */
+    await v82OpenRecord(page);
+    await page.locator("[data-collected-field='originDocumentId']").selectOption("mission-doc-a");
+    await v82OpenSuggestions(page);
+    await page.locator('[data-collected-suggest="birth-date-place"]').click();
+    await page.locator('[data-collected-date-type="event"]').selectOption("year");
+    await page.locator('[data-collected-date-value="event"]').fill("1890");
+    assert.equal(await page.locator("[data-collection-next]").isEnabled(), true,
+      "R108 : la suggestion de date est ajoutable avec sa date saisie");
+    await page.locator("[data-collection-next]").click();
+    await page.waitForFunction(() =>
+      document.querySelectorAll("#personPageEditHost [data-person-documentary-block] [data-collected-item]").length >= 4);
+
+    const draftLabels = (await v82DraftLabels(page)).sort();
+    assert.deepEqual(draftLabels, ["Date de naissance", "Déclarants", "Mention libre V82", "Témoins"].sort(),
+      "R108 : le brouillon présente exactement les libellés relevés");
+
+    await v82FinishCollection(page);
+
+    /* R107 : enregistrement réel — affichage immédiat, sans rechargement. */
+    await page.evaluate(() => { window.__v82NoReload = "avant-enregistrement"; });
+    await page.evaluate(() => { window.__mission001.deliverAssertionSnapshots = true; });
+    const preSaveState = await page.evaluate(() => window.__mission001.collectionChangeState());
+    await page.locator("#savePersonBtn").click();
+    try {
+      await page.waitForFunction(() => {
+        const labels = [...document.querySelectorAll("#personPageResearch [data-documentary-info-row] .documentary-fact-label")];
+        return labels.some(node => node.textContent === "Témoins");
+      }, null, { timeout: 20000 });
+    } catch (error) {
+      const diagnostic = await page.evaluate(() => ({
+        writes: window.__mission001.collectionWrites.length,
+        editing: window.__mission001.debugDraftItems().editing,
+        step: window.__mission001.context().step,
+        toast: document.getElementById("toastMessage")?.textContent || "",
+        hostHidden: document.getElementById("personPageEditHost").hidden,
+        labels: [...document.querySelectorAll("#personPageResearch [data-documentary-info-row] .documentary-fact-label")].map(node => node.textContent),
+        records: window.__mission001.collectedAssertionRecords()
+      }));
+      throw new Error(`diagnostic R107 pre=${JSON.stringify(preSaveState)} post=${JSON.stringify(diagnostic)} — ${error.message}`);
+    }
+    assert.equal(await page.evaluate(() => window.__v82NoReload), "avant-enregistrement",
+      "R107 : la page n'a pas été rechargée — l'information est affichée par le rafraîchissement du rendu");
+    const consultLabels = await v82ConsultLabels(page);
+    assert.ok(consultLabels.includes("Témoins") && consultLabels.includes("Déclarants"),
+      `R108 : la consultation présente les libellés relevés (${consultLabels.join(" | ")})`);
+    assert.equal(consultLabels.includes("Lien familial"), false,
+      "R108 : aucune requalification d'un témoin en lien familial");
+    assert.equal(await page.locator("#personPageResearch").getByText("Préparée dans le brouillon").count(), 0,
+      "R107 : plus aucune mention « Préparée dans le brouillon » en consultation");
+    assert.equal(await page.locator("#personPageResearch [data-documentary-info-row]")
+      .filter({ hasText: "Luigi Verdi" }).count(), 1,
+      "R107 : aucune information en double après enregistrement");
+    const records = await page.evaluate(() => window.__mission001.collectedAssertionRecords());
+    assert.equal(records.heads.length, 5,
+      `R107 : un en-tête par information, sans doublon (${records.heads.length})`);
+    assert.equal(records.revisions.length, 5,
+      `R107 : une révision par information, sans révision supplémentaire (${records.revisions.length})`);
+    const temoin = records.collected.find(entry => entry.infoLabel === "Témoins");
+    assert.ok(temoin, "R108 : l'information enregistrée porte l'intitulé « Témoins »");
+    assert.equal(temoin.kind, "relationship", "R108 : le type technique relationship est conservé");
+    assert.equal(temoin.documentId, "mission-doc-a", "R107/R108 : le document d'origine est conservé");
+    assert.deepEqual(temoin.subjectPersonIds, ["mission-person"],
+      "R108 : les associations de sujets sont conservées");
+    assert.equal(temoin.referenceDocumentId, "mission-doc-a", "R108 : la référence de provenance est conservée");
+    assert.equal(temoin.state, "active", "R107 : l'information est active");
+    assert.equal(temoin.literalValue, "Luigi Verdi", "R108 : la valeur relevée est conservée");
+
+    await page.screenshot({ path: join(v82CaptureDir, "T2-personne-apres-enregistrement.png"), animations: "disabled" });
+
+    /* Cohérence : fiche Document puis espace Recherches. */
+    assert.equal(await page.evaluate(() => window.__mission001.showDocumentDetail("mission-doc-a")), true,
+      "R108 : la fiche Document s'ouvre pour la vérification croisée");
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+    const documentLabels = await page
+      .locator("#viewerDocumentDetailsContent [data-documentary-info-row] .documentary-fact-label").allInnerTexts();
+    assert.ok(documentLabels.includes("Témoins") && documentLabels.includes("Déclarants"),
+      `R108 : la fiche Document présente les mêmes libellés (${documentLabels.join(" | ")})`);
+    await page.evaluate(() => window.__mission001.showResearchHome());
+    await page.waitForFunction(() => !document.getElementById("genealogyView").hidden);
+    assert.equal(await page.locator('[data-research-count="informations"]').innerText(), "5",
+      "R107 : le compteur de l'espace Recherches reflète les 5 informations actives");
+    const workspaceLabels = await page.locator(".research-information-list [data-documentary-info-row] strong").allInnerTexts();
+    assert.ok(workspaceLabels.includes("Témoins"),
+      `R108 : l'espace Recherches présente « Témoins » (${workspaceLabels.join(" | ")})`);
+
+    /* Réouverture en modification : libellé et intitulé conservés. */
+    await page.evaluate(() => window.__mission001.showDirectory());
+    await openPerson(page);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const editTemoin = page.locator('#personPageEditHost [data-documentary-info-row]')
+      .filter({ hasText: "Témoins" });
+    assert.equal(await editTemoin.count(), 1, "R108 : l'information est présente en modification");
+    assert.equal(await editTemoin.locator(".documentary-fact-label").innerText(), "Témoins",
+      "R108 : la modification présente le libellé relevé");
+    await editTemoin.locator('[data-assertion-edit]').click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#personAttestationDialog .card-meta")
+      .filter({ hasText: "Intitulé conservé : Témoins" }).count(), 1,
+      "R108 : le formulaire de révision affiche l'intitulé précis conservé");
+    await page.locator("#closePersonAttestationDialogBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+
+    /* Vérification après actualisation : même résultat. */
+    const beforeReload = await v82ConsultLabels(page);
+    await page.reload({ waitUntil: "load" });
+    await page.waitForFunction(() => window.__authReadyForMission001);
+    await page.evaluate(() => window.__mission001.seed());
+    await openPerson(page);
+    const afterReload = await v82ConsultLabels(page);
+    assert.deepEqual(afterReload, beforeReload,
+      "R108 : la consultation après actualisation est strictement identique");
+
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V82-T3 : enregistrement du brouillon, actualisation immédiate et espacements (R106, R107, R103)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const setup = await v81SetupPage(browser, server, { width: 1280, height: 900 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    await mkdir(v82CaptureDir, { recursive: true });
+
+    /* Annuler : une information uniquement préparée est abandonnée. */
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await openCollection(page);
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Mention à abandonner");
+    await v82FinishCollection(page);
+    assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count(), 1,
+      "R107 (Annuler) : la mention préparée apparaît dans le brouillon");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.locator("#personPageResearch").getByText("Mention à abandonner").count(), 0,
+      "R107 (Annuler) : aucune information non enregistrée n'apparaît comme enregistrée");
+    assert.match(await page.locator("#personPageResearch").innerText(), /Mention synthétique/,
+      "R107 (Annuler) : l'information préexistante est conservée");
+    assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 0,
+      "R107 (Annuler) : aucune écriture lors de l'abandon du brouillon");
+
+    /* R106 + justificatif du mécanisme commun : une révision de justificatif
+       préparée puis deux informations dans le brouillon. */
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('#personPageEditHost button[data-edit-genealogy-proof="mission-proof-a"]').click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    await page.locator("#journeyDateYear").fill("1900");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 0,
+      "R107 : la révision du justificatif reste préparée, sans écriture avant Enregistrer");
+    await openCollection(page);
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Première information V82");
+    await page.locator('#personAttestationDialog [data-collection-step="documents"]').click();
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Seconde information V82");
+    await v82FinishCollection(page);
+
+    /* R103 : regroupement Recherches conservé (non-régression V81) — en
+       desktop, le bloc rejoint la carte inline Recherches qui contient le
+       conteneur ; l'invariant structural est l'absence de contenu après le
+       bandeau Annuler / Enregistrer (la preuve mobile complète reste portée
+       par le test V81-T2). */
+    const structure = await page.evaluate(() => {
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      const actions = document.querySelector("#personPageEditHost .person-actions");
+      const evidence = document.getElementById("personGenealogyEvidenceSection");
+      return {
+        blockInResearchSurface: Boolean(block
+          && (block.closest("#personGenealogyEvidenceSection") || block.closest(".person-page-inline-research-card"))),
+        evidenceInResearchSurface: Boolean(evidence
+          && (evidence.closest(".person-page-inline-research-card") || evidence.closest("#personPageEditHost"))),
+        blockBeforeActions: Boolean(block && actions
+          && !(actions.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING))
+      };
+    });
+    assert.equal(structure.blockInResearchSurface, true,
+      "R103 : les informations, enregistrées ou préparées, restent dans la surface Recherches");
+    assert.equal(structure.evidenceInResearchSurface, true,
+      "R103 : le conteneur de justificatifs reste dans la surface Recherches");
+    assert.equal(structure.blockBeforeActions, true,
+      "R103 : aucun contenu de Recherches n'est après le bandeau Annuler / Enregistrer");
+
+    /* R106 : espacements réels en modification (desktop). */
+    const measureGaps = () => page.evaluate(() => {
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      const registered = [...block.querySelectorAll(".collected-info-list [data-documentary-info-row]")];
+      const drafts = [...block.querySelectorAll(".person-detail-documentary-drafts [data-collected-item]")];
+      const between = (first, second) => second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
+      const proofList = document.querySelector("#personGenealogyEvidenceList .person-detail-research-list");
+      return {
+        registeredCount: registered.length, draftCount: drafts.length,
+        registeredToDraft: registered.length && drafts.length
+          ? between(registered[registered.length - 1], drafts[0]) : null,
+        draftToDraft: drafts.length >= 2 ? between(drafts[0], drafts[1]) : null,
+        proofGap: proofList ? getComputedStyle(proofList).gap : null
+      };
+    });
+    const desktopGaps = await measureGaps();
+    assert.equal(desktopGaps.registeredCount, 1, "R106 : une information est déjà enregistrée");
+    assert.equal(desktopGaps.draftCount, 2, "R106 : deux capsules préparées dans le brouillon");
+    assert.ok(Math.abs(desktopGaps.registeredToDraft - 8) <= 1,
+      `R106 : 8 px entre l'information enregistrée et celle du brouillon (${desktopGaps.registeredToDraft.toFixed(1)} px)`);
+    assert.ok(Math.abs(desktopGaps.draftToDraft - 8) <= 1,
+      `R106 : 8 px entre deux capsules du brouillon (${desktopGaps.draftToDraft.toFixed(1)} px)`);
+    assert.equal(desktopGaps.proofGap, "8px", "R106 : la liste de justificatifs garde l'écartement de 8 px");
+    await page.locator("#personPageEditHost [data-person-documentary-block]").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(v82CaptureDir, "T3-espacement-enregistre-brouillon.png"), animations: "disabled" });
+
+    /* R106 en mobile + CTA (R103) : mêmes espacements, dernière capsule
+       entièrement accessible au-dessus du bandeau. */
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const mobileGaps = await measureGaps();
+    assert.ok(Math.abs(mobileGaps.registeredToDraft - 8) <= 1,
+      `R106 mobile : 8 px entre enregistré et brouillon (${mobileGaps.registeredToDraft.toFixed(1)} px)`);
+    assert.ok(Math.abs(mobileGaps.draftToDraft - 8) <= 1,
+      `R106 mobile : 8 px entre deux capsules du brouillon (${mobileGaps.draftToDraft.toFixed(1)} px)`);
+    await page.evaluate(() => {
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      block?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    await page.waitForTimeout(300);
+    const mobileAccess = await page.evaluate(() => {
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      const actions = document.querySelector("#personPageEditHost .person-actions");
+      return {
+        bottom: block.getBoundingClientRect().bottom,
+        bandTop: actions.getBoundingClientRect().top
+      };
+    });
+    assert.ok(mobileAccess.bottom <= mobileAccess.bandTop + 1,
+      `R103 mobile : la dernière capsule reste au-dessus du bandeau (${mobileAccess.bottom.toFixed(0)} vs ${mobileAccess.bandTop.toFixed(0)})`);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    /* R107 : enregistrement réel — affichage immédiat, sans rechargement. */
+    await page.evaluate(() => { window.__v82NoReload = "avant-enregistrement"; });
+    await page.evaluate(() => { window.__mission001.deliverAssertionSnapshots = true; });
+    assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 0,
+      "R107 : aucune écriture avant la validation de la fiche");
+    const urlBeforeSave = page.url();
+    await page.locator("#savePersonBtn").click();
+    try {
+      await page.waitForFunction(() => {
+        const rows = [...document.querySelectorAll("#personPageResearch [data-documentary-info-row]")];
+        return rows.some(row => row.textContent.includes("Première information V82"));
+      }, null, { timeout: 20000 });
+    } catch (error) {
+      const diagnostic = await page.evaluate(() => ({
+        writes: window.__mission001.collectionWrites.length,
+        proofRevisionWrites: window.__mission001.proofRevisionWrites.length,
+        editing: window.__mission001.debugDraftItems().editing,
+        toast: document.getElementById("toastMessage")?.textContent || "",
+        hostHidden: document.getElementById("personPageEditHost").hidden,
+        labels: [...document.querySelectorAll("#personPageResearch [data-documentary-info-row]")].map(node => node.textContent),
+        records: window.__mission001.collectedAssertionRecords()
+      }));
+      throw new Error(`diagnostic R107 T3 ${JSON.stringify(diagnostic)} — ${error.message}`);
+    }
+    assert.equal(await page.evaluate(() => window.__v82NoReload), "avant-enregistrement",
+      "R107 : la page n'a pas été rechargée — l'information est affichée par le rafraîchissement du rendu");
+    assert.equal(page.url(), urlBeforeSave, "R107 : l'adresse reste stable, la page n'a pas été rechargée");
+    const consultRows = await page.locator("#personPageResearch [data-documentary-info-row]").allInnerTexts();
+    assert.ok(consultRows.some(text => text.includes("Première information V82"))
+      && consultRows.some(text => text.includes("Seconde information V82")),
+      `R107 : les deux informations enregistrées sont visibles immédiatement (${consultRows.join(" | ")})`);
+    assert.equal(await page.locator("#personPageResearch").getByText("Préparée dans le brouillon").count(), 0,
+      "R107 : plus aucune mention « Préparée dans le brouillon » en consultation");
+    assert.equal(await page.locator("#personPageResearch [data-documentary-info-row]")
+      .filter({ hasText: "Première information V82" }).count(), 1,
+      "R107 : aucun doublon pour la première information");
+    assert.equal(await page.locator("#personPageResearch [data-documentary-info-row]")
+      .filter({ hasText: "Seconde information V82" }).count(), 1,
+      "R107 : aucun doublon pour la seconde information");
+    assert.match(await page.locator("#personPageResearch").innerText(), /Mention synthétique/,
+      "R107 : l'information préexistante est conservée");
+    /* Mécanisme commun du justificatif : la révision préparée est persistée et
+       affichée dans la même séquence d'enregistrement, sans rechargement. */
+    assert.equal(await page.evaluate(() => window.__mission001.proofRevisionWrites.length), 1,
+      "R107 : la révision du justificatif est enregistrée avec la fiche");
+    await page.evaluate(() => window.__mission001.deliverProofSnapshot());
+    await page.locator("#personPageResearch").getByText("1900", { exact: false })
+      .waitFor({ state: "visible", timeout: 15000 });
+    assert.match(await page.locator("#personPageResearch").innerText(), /1900/,
+      "R107 : le justificatif révisé est visible immédiatement, comme les informations");
+    const records = await page.evaluate(() => window.__mission001.collectedAssertionRecords());
+    assert.equal(records.heads.length, 3,
+      `R107 : l'information préexistante et les deux nouvelles sont présentes, sans doublon (${records.heads.length})`);
+    assert.equal(records.revisions.length, 3,
+      `R107 : aucune révision supplémentaire injustifiée (${records.revisions.length})`);
+    for (const entry of records.collected) {
+      assert.equal(entry.documentId, "mission-doc-a", `R107 : document d'origine conservé pour ${entry.id}`);
+      assert.deepEqual(entry.subjectPersonIds, ["mission-person"],
+        `R107 : associations de sujets conservées pour ${entry.id}`);
+    }
+    await page.screenshot({ path: join(v82CaptureDir, "T3-apres-enregistrement-sans-rechargement.png"), animations: "disabled" });
+
+    /* Compteur de l'espace Recherches. */
+    await page.evaluate(() => window.__mission001.showResearchHome());
+    await page.waitForFunction(() => !document.getElementById("genealogyView").hidden);
+    assert.equal(await page.locator('[data-research-count="informations"]').innerText(), "3",
+      "R107 : le compteur de l'espace Recherches reflète les 3 informations actives");
+
+    /* Réouverture en modification : espacement entre deux enregistrées, plus
+       aucun état « Préparée dans le brouillon ». */
+    await page.evaluate(() => window.__mission001.showDirectory());
+    await openPerson(page);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const registeredGaps = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll("#personPageEditHost .collected-info-list [data-documentary-info-row]")];
+      const between = (first, second) => second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
+      return { count: rows.length, gaps: rows.slice(1).map((row, index) => between(rows[index], row)) };
+    });
+    assert.equal(registeredGaps.count, 3,
+      `R106 : les trois informations enregistrées sont présentées en modification (${registeredGaps.count})`);
+    for (const gap of registeredGaps.gaps) {
+      assert.ok(Math.abs(gap - 8) <= 1, `R106 : 8 px entre deux informations enregistrées (${gap.toFixed(1)} px)`);
+    }
+    assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count(), 0,
+      "R107 : plus aucun état « Préparée dans le brouillon » après enregistrement");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+
+    /* Échec d'enregistrement simulé : comportement d'erreur existant conservé. */
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await openCollection(page);
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Mention en échec");
+    await v82FinishCollection(page);
+    const writesBeforeFailure = await page.evaluate(() => window.__mission001.collectionWrites.length);
+    assert.equal(writesBeforeFailure, 1, "R107 : une seule écriture de collecte avant l'échec simulé");
+    await page.evaluate(() => { window.__mission001.failNextRegistration = true; });
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() =>
+      (document.getElementById("toastMessage")?.textContent || "").includes("Enregistrement partiel"),
+    null, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 1,
+      "R107 (échec) : l'échec simulé ne compte aucune écriture réussie");
+    assert.equal(await page.locator("#personPageEditHost").isVisible(), true,
+      "R107 (échec) : la fiche reste en modification après l'échec");
+    assert.equal(await page.locator("#personPageEditHost [data-person-documentary-block]")
+      .getByText("Préparée dans le brouillon").count(), 1,
+      "R107 (échec) : le brouillon n'est jamais présenté comme enregistré");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.locator("#personPageResearch").getByText("Mention en échec").count(), 0,
+      "R107 (échec) : aucune information en échec n'apparaît en consultation");
+    assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 1,
+      "R107 (échec) : aucune écriture supplémentaire après l'abandon");
+    const finalRecords = await page.evaluate(() => {
+      const records = window.__mission001.collectedAssertionRecords();
+      return { heads: records.heads.length, revisions: records.revisions.length };
+    });
+    assert.deepEqual(finalRecords, { heads: 3, revisions: 3 },
+      "R107 (échec) : les informations enregistrées sont conservées, sans révision ajoutée");
+
+    /* Contrôles responsive légers en consultation. */
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 1, `${width}px : aucun débordement horizontal (${overflow}px)`);
+    }
+
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
   } finally {
     await context?.close();

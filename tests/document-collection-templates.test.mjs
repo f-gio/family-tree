@@ -16,7 +16,7 @@ import {
 } from "../js/document-collection-templates.js";
 import { ASSERTION_KINDS } from "../js/genealogy-assertions.js";
 import { DOCUMENT_TYPE_VALUES, isDocumentTypeValue } from "../js/document-types.js";
-import { createDocumentCollection } from "../js/document-collection-engine.js";
+import { addFreeItem, addGuidedItem, createDocumentCollection, validateCollectionSelection } from "../js/document-collection-engine.js";
 
 test("les six premiers modèles sont déclaratifs, uniques et couvrent leurs types de document", () => {
   const templates = listCollectionTemplates();
@@ -155,4 +155,71 @@ test("le contrat d’interface décrit un modèle sans référence interne", () 
 
 test("les modes de collecte sont exactement guidé et libre", () => {
   assert.deepEqual([...COLLECTION_MODES], ["guided", "free"]);
+});
+
+/* R105/R108 (V82) : correspondances paramétrées du catalogue — chaque type
+   couvert est résolu vers SON modèle, chaque suggestion conserve son type
+   technique, et l'intitulé précis n'est persisté que là où le type générique
+   dénaturerait le rôle relevé (relationship) ou ne suffit pas (libre). */
+test("R105/R108 : correspondances catalogue ↔ modèle ↔ suggestions ↔ intitulé persisté", () => {
+  const NOW = "2026-12-10T10:00:00.000Z";
+  /* 1. Résolution des types : couvert → son modèle ; non couvert → collecte
+       libre uniquement (absence légitime, jamais une erreur). */
+  for (const type of coveredDocumentTypes()) {
+    assert.ok(matchCollectionTemplate(type), `R105 : type couvert résolu : ${type}`);
+  }
+  for (const type of uncoveredDocumentTypes()) {
+    assert.equal(matchCollectionTemplate(type), null, `R105 : type non couvert sans modèle : ${type}`);
+  }
+  /* 2. Chaque suggestion du registre : type technique conservé et intitulé
+       persisté conforme au contrat documenté. */
+  for (const template of listCollectionTemplates()) {
+    for (const descriptor of template.items) {
+      let state = createDocumentCollection({
+        documentId: "catalog-doc-" + template.id, documentType: template.documentTypes[0], now: NOW
+      });
+      if (descriptor.mode === "free") {
+        state = addFreeItem(state, {
+          label: descriptor.label + " relevée", kind: descriptor.kind,
+          entry: { literalValue: "Valeur de test" }, selected: true, now: NOW
+        });
+      } else {
+        state = addGuidedItem(state, {
+          templateKey: descriptor.key, entry: { literalValue: "Valeur de test" }, selected: true, now: NOW
+        });
+      }
+      const item = validateCollectionSelection(state, { now: NOW }).state.items[0];
+      assert.equal(item.status, "valid", `${template.id}.${descriptor.key} se valide avec une valeur`);
+      assert.equal(item.assertion.kind, descriptor.kind, `${template.id}.${descriptor.key} : type technique conservé`);
+      const expectsPreciseLabel = descriptor.mode === "free" || descriptor.kind === "free-text"
+        || descriptor.kind === "relationship";
+      assert.equal(item.assertion.infoLabel, expectsPreciseLabel ? item.label : null,
+        `${template.id}.${descriptor.key} (${descriptor.kind}) : intitulé persisté conforme`);
+    }
+  }
+  /* 3. Cas représentatifs documentés : témoin et déclarant gardent leur rôle ;
+     date et grade restent sur leur type générique (contrat « le type suffit »
+     de la suite d'émulation). */
+  let birth = createDocumentCollection({ documentId: "catalog-birth", documentType: "Acte de naissance", now: NOW });
+  birth = addGuidedItem(birth, { templateKey: "witnesses", entry: { literalValue: "Luigi Verdi" }, selected: true, now: NOW });
+  birth = addGuidedItem(birth, { templateKey: "declarants", entry: { literalValue: "Carlo Bianchi" }, selected: true, now: NOW });
+  birth = addGuidedItem(birth, { templateKey: "birth-date-place", entry: { literalValue: "1890" }, selected: true, now: NOW });
+  birth = addGuidedItem(birth, { templateKey: "profession", entry: { literalValue: "Cultivateur" }, selected: true, now: NOW });
+  const byKey = new Map(validateCollectionSelection(birth, { now: NOW }).state.items.map(item => [item.templateKey, item]));
+  assert.equal(byKey.get("witnesses").assertion.infoLabel, "Témoins",
+    "R108 : « Témoins » n'est pas requalifié en lien familial");
+  assert.equal(byKey.get("witnesses").assertion.kind, "relationship",
+    "R108 : le type technique relationship est conservé");
+  assert.equal(byKey.get("declarants").assertion.infoLabel, "Déclarants",
+    "R108 : « Déclarants » conservé — second cas représentatif");
+  assert.equal(byKey.get("birth-date-place").assertion.infoLabel, null,
+    "R108 : la date conserve son type générique (« le type suffit »)");
+  assert.equal(byKey.get("profession").assertion.infoLabel, null,
+    "R108 : la profession conserve son type générique");
+  let military = createDocumentCollection({ documentId: "catalog-military", documentType: "Registre matricule", now: NOW });
+  military = addGuidedItem(military, { templateKey: "rank", entry: { literalValue: "Soldato" }, selected: true, now: NOW });
+  const rank = validateCollectionSelection(military, { now: NOW }).state.items[0];
+  assert.equal(rank.assertion.infoLabel, null,
+    "R108 : le grade reste « Profession » — contrat « le type suffit » de la suite d'émulation");
+  assert.equal(rank.assertion.kind, "occupation", "R108 : le type technique du grade est occupation");
 });

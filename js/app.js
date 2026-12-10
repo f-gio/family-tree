@@ -4932,11 +4932,14 @@ function collectedTargetDocumentId() {
 function collectedTemplateId() {
   /* R93 : les suggestions proviennent de l'état de collecte du document cible,
      jamais d'un autre document de la session — sinon l'ajout guidé échoue avec
-     « Cette collecte n'a pas de modèle guidé ». */
+     « Cette collecte n'a pas de modèle guidé ». R105 : un état créé avant la
+     résolution du type du document (ou avant le chargement du document) ne
+     doit pas priver un document couvert de son modèle — le type réel du
+     document redevient la source quand l'état ne porte aucun modèle. */
   const targetId = collectedTargetDocumentId();
   if (targetId) {
     const state = activeDocumentCollectionStates.get(targetId);
-    if (state) return state.templateId || null;
+    if (state?.templateId) return state.templateId;
     const record = documents.find(entry => entry.id === targetId);
     const template = record ? matchCollectionTemplate(record.type || "") : null;
     return template ? template.id : null;
@@ -4952,6 +4955,24 @@ function collectedStateForItem(item) {
     if (Array.isArray(state.items) && state.items.some(entry => entry.id === item.id)) return state;
   }
   return null;
+}
+
+/* R105 : un changement de document cible doit actualiser la suggestion
+   sélectionnée — une suggestion du document précédent n'est jamais conservée
+   (sinon l'ajout échoue avec « Type d'information absent du modèle »). Le
+   type redevient alors le choix explicite attendu par GF06. */
+function reconcileCollectedComposerTemplate() {
+  if (!collectedComposer?.templateKey) return;
+  const template = findCollectionTemplate(collectedTemplateId());
+  const descriptor = template?.items.find(item => item.key === collectedComposer.templateKey);
+  if (descriptor) {
+    collectedComposer.kind = descriptor.kind;
+    return;
+  }
+  collectedComposer.templateKey = "";
+  collectedComposer.kind = "";
+  collectedComposer.customKind = false;
+  collectedComposer.freeLabel = "";
 }
 
 /** Familles contenant réellement l'un des sujets : seules elles ouvrent une
@@ -5054,7 +5075,23 @@ function restoreCollectionDraftForDocument(documentId, ownerUid) {
 }
 
 function ensureCollectionState(documentId, { restoreDraft = false } = {}) {
-  if (activeDocumentCollectionStates.has(documentId)) return activeDocumentCollectionStates.get(documentId);
+  if (activeDocumentCollectionStates.has(documentId)) {
+    const existing = activeDocumentCollectionStates.get(documentId);
+    /* R105 : l'alignement ne porte que sur un état sans modèle — aucun item
+       guidé ne peut y être rattaché, donc aucune clé de suggestion n'est
+       remise en cause. Le menu « Suggestions » et l'ajout guidé partagent
+       alors le même modèle, celui du type réel du document. */
+    if (!existing.templateId) {
+      const existingRecord = documents.find(entry => entry.id === documentId);
+      const existingTemplate = existingRecord ? matchCollectionTemplate(existingRecord.type || "") : null;
+      if (existingTemplate) {
+        existing.templateId = existingTemplate.id;
+        if (existingRecord.type) existing.documentType = existingRecord.type;
+        persistCollectionDraft(documentId);
+      }
+    }
+    return existing;
+  }
   const ownerUid = auth.currentUser?.uid || null;
   const record = documents.find(entry => entry.id === documentId);
   const restored = restoreDraft ? restoreCollectionDraftForDocument(documentId, ownerUid) : null;
@@ -7273,6 +7310,10 @@ function syncJourneyComposerAfterDocumentChange() {
   /* Informations relevées : un document nouvellement sélectionné reçoit sa
      collecte (brouillon restauré si existant) et le composer est repeuplé. */
   for (const documentId of draft.documentIds) ensureCollectionState(documentId);
+  /* R105 : la suggestion sélectionnée, le cas échéant, appartient au document
+     précédemment ciblé — elle est réconciliée avec le nouveau document avant
+     le rendu des suggestions. */
+  reconcileCollectedComposerTemplate();
   renderCollectedSection({ rebuildComposer: true });
   renderJourneyAssociationDocumentOptions();
   if (journeyEditor?.contextualMode) renderJourneyAssociationPanels();
@@ -9084,7 +9125,13 @@ function refreshOpenPersonPage() {
 }
 
 function refreshPersonPageAfterGenealogySnapshot(collectionName) {
-  if (collectionName === "genealogyProofs") refreshOpenPersonPage();
+  /* R107 : les affirmations sont créées par la commande métier (transaction
+     Firestore) — contrairement aux justificatifs, leur arrivée dans l'état
+     local ne rafraîchissait pas la fiche Personne, qui restait sur le rendu
+     effectué avant réception. Dès que l'en-tête ou la révision d'information
+     apparaît, la fiche ouverte est rendue à nouveau depuis l'état canonique,
+     sans rechargement ni écriture supplémentaire. */
+  if (["genealogyProofs", "genealogyAssertions", "genealogyAssertionRevisions"].includes(collectionName)) refreshOpenPersonPage();
 }
 
 function returnFromPersonPage() {
@@ -9743,7 +9790,10 @@ $("personAttestationDialog").addEventListener("input", event => {
     if (field === "originDocumentId") {
       collectedComposer.originDocumentId = collectedField.value;
       /* R93 : les suggestions doivent suivre le document cible réellement
-         écrit — le composer est reconstruit depuis l'état conservé. */
+         écrit — le composer est reconstruit depuis l'état conservé. R105 :
+         la suggestion éventuellement sélectionnée est réconciliée avec le
+         nouveau document cible avant le rendu. */
+      reconcileCollectedComposerTemplate();
       renderCollectedSection({ rebuildComposer: true });
     }
     else if (field === "unknownLabel") collectedComposer.unknownLabel = collectedField.value;
@@ -23919,12 +23969,18 @@ async function journeySaveAttestationApply() {
     }
     const entry = collectedComposerEntry();
     const original = editor.assertionOriginalData;
+    /* R108 : l'intitulé précis suit la suggestion éventuellement choisie dans
+       le formulaire ; à défaut, l'intitulé déjà enregistré est conservé tel
+       quel — aucune requalification silencieuse lors d'une révision. */
+    const revisedDescriptor = collectedComposer.templateKey
+      ? findCollectionTemplate(collectedTemplateId())?.items.find(item => item.key === collectedComposer.templateKey) || null
+      : null;
     const updated = {
       ...structuredClone(original),
       kind: collectedComposer.kind,
       infoLabel: collectedComposer.kind === "free-text"
         ? (collectedComposer.freeLabel?.trim() || original.infoLabel || null)
-        : original.infoLabel,
+        : revisedDescriptor?.label || original.infoLabel || null,
       literalValue: entry.literalValue,
       normalizedValue: entry.normalizedValue,
       translation: entry.translation,

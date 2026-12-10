@@ -7675,8 +7675,14 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-content .person-doc-card.is-no-thumbnail .person-doc-tile { place-items: center start; padding-inline: var(--space-3); }
 .person-detail-overview { display: grid; gap: var(--space-4); }
 /* Colonne simple : chaque tuile grandit avec son contenu (une grille de
-   lignes auto rogne les cartes dont le texte enroule davantage). */
-.person-detail-research-list { display: flex; flex-direction: column; gap: var(--space-2); }
+   lignes auto rogne les cartes dont le texte enroule davantage).
+   R106 : le même écartement de 8 px sépare aussi les capsules préparées dans
+   le brouillon et la jonction des deux conteneurs distincts du bloc
+   « Informations documentaires » — commun au desktop, à la tablette et au
+   mobile. */
+.person-detail-research-list,
+.person-detail-documentary-drafts { display: flex; flex-direction: column; gap: var(--space-2); }
+.person-detail-documentary-drafts { margin-top: var(--space-2); }
 .person-detail-research-group { display: grid; min-width: 0; }
 .person-detail-research-group > h4,
 .person-detail-research-group > h5,
@@ -7745,26 +7751,32 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-delete .ui-icon { width: 1.125rem; height: 1.125rem; }
 .person-detail-research-qualification { grid-area: 1 / 2 / 3 / 3; display: flex; align-items: center; justify-content: center; min-width: 0; }
 .person-detail-research-card--proof .person-detail-research-action { grid-column: 3; }
-.person-detail-research-card--proof[role="button"]:hover { border-color: var(--color-border-strong); background: var(--color-surface-soft); }
+/* R101 (V82) : survol de référence V80 (`.person-doc-card:hover`) — bordure
+   renforcée + ombre `--shadow-medium`, sans changement de couleur de fond.
+   Identique sur les justificatifs et les informations documentaires en
+   consultation, en modification, dans le brouillon et sur la fiche Document. */
+.person-detail-research-card--proof[role="button"]:hover { border-color: var(--color-border-strong); box-shadow: var(--shadow-medium); }
 .person-detail-research-card--proof[role="button"]:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
-/* R101 : survol des capsules de justificatif en modification aligné sur la
-   référence de consultation — même fond, même bordure, aucune ombre ni
-   déplacement, aucune animation (la référence est instantanée). Le geste
+/* R101 (V82) : même effet de survol de référence sur les cartes de
+   justificatif en modification — sans changement de fond, sans déplacement,
+   sans animation (la référence de modification reste instantanée). Le geste
    reste limité aux appareils à survol réel, sans effet persistant tactile. */
 .person-detail-research-card--editing { transition: none; }
 @media (hover: hover) and (pointer: fine) {
   .person-detail-research-card--editing:hover {
     border-color: var(--color-border-strong);
-    background: var(--color-surface-soft);
-    box-shadow: none;
+    box-shadow: var(--shadow-medium);
   }
 }
-/* R95-B : capsules de la fiche Document — colonne de texte maximisée, badge
-   à largeur réelle (aucun espace réservé en son absence) et chevron posé au
-   plus près de la marge intérieure : tous les chevrons partagent le même
-   axe vertical, avec ou sans badge. Desktop et tablette uniquement. */
+/* R95-B : mêmes colonnes pour la fiche Document (V81) et pour les capsules
+   de la fiche Personne en consultation — colonne de texte maximisée, badge à
+   largeur réelle (aucun espace réservé en son absence) et chevron posé au
+   plus près de la marge intérieure : tous les chevrons partagent le même axe
+   vertical, avec ou sans badge. Desktop et tablette uniquement ; le mode
+   modification, le brouillon et le mobile restent sur leurs grilles. */
 @media (min-width: 761px) {
-  #viewerDocumentDetailsContent .person-detail-research-card--proof {
+  #viewerDocumentDetailsContent .person-detail-research-card--proof,
+  #personPageResearch .person-detail-research-card--proof {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
 }
@@ -8413,7 +8425,11 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
      modification portent leur propre chevron ou crayon. */
   .person-detail-research-card[role="button"]:not(.person-detail-research-card--proof):not(.person-doc-card) { position: relative; padding-right: var(--space-10); transition: background-color var(--transition-fast), border-color var(--transition-fast); }
   .person-detail-research-card[role="button"]:not(.person-detail-research-card--proof):not(.person-doc-card)::after { content: "›"; position: absolute; top: 50%; right: var(--space-4); transform: translateY(-50%); color: var(--color-brand); font: var(--weight-medium) 1.75rem/1 var(--font-ui); }
-  .person-detail-research-card[role="button"]:hover { border-color: var(--color-border-strong); background: var(--color-surface-soft); }
+  /* R101 (V82) : les capsules de justificatif et d'information documentaire
+     suivent leur propre survol de référence (bordure + ombre, fond inchangé) ;
+     les autres cartes de Recherches (conclusions, mentions) conservent
+     l'harmonisation V81 (bordure renforcée + fond adouci). */
+  .person-detail-research-card[role="button"]:not(.person-detail-research-card--proof):hover { border-color: var(--color-border-strong); background: var(--color-surface-soft); }
   .person-detail-research-card[role="button"]:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 
   #personPageActionsMenu { width: min(19rem, calc(100vw - 2rem)); padding: var(--space-2); border: var(--border-default); border-radius: var(--radius-lg); box-shadow: var(--shadow-low); }

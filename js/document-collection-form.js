@@ -193,6 +193,9 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
   const isFree = composer.kind === "free-text";
   const customLabel = isFree && (!descriptor || descriptor.mode === "free");
   const fixedSuggestion = Boolean(descriptor && descriptor.mode !== "free");
+  /* R108 : l'intitulé précis conservé d'une affirmation en révision reste
+     visible à côté du type générique, sans supprimer le choix de type. */
+  const preservedLabel = !descriptor && !isFree && composer.freeLabel ? composer.freeLabel : "";
   const kindLabel = descriptor?.label || "Type d’information";
   const valueLabel = composer.kind === "date" ? "Mention littérale de la date (facultatif)"
     : descriptor?.key === "eye-color" ? `${descriptor.label} indiquée`
@@ -231,6 +234,7 @@ export function collectedComposerMarkup({ composer, documentOptions = [], templa
          ${fixedSuggestion
            ? `<span class="field-label">Type d’information</span><strong>${escapeHtml(descriptor.label)}</strong>`
            : `<label class="field-label" for="collectedComposerKind">${escapeHtml(kindLabel)}</label><select class="field" id="collectedComposerKind" data-collected-kind-select aria-describedby="collectedComposerKindHint">${kindOptions}</select>`}
+          ${preservedLabel ? `<p class="card-meta">Intitulé conservé : ${escapeHtml(preservedLabel)}</p>` : ""}
         <p class="field-error" id="collectedComposerKindHint"${composer.kindError ? "" : " hidden"} role="alert">Choisissez un type d’information avant d’ajouter.</p>
       </div>
       <div class="collected-field collected-field--label${customLabel ? "" : " hidden"}" data-collected-free-label>

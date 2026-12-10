@@ -1436,7 +1436,11 @@ test("V81-T1 : alignements des capsules Document et survols homogènes (R95-B, R
     };
     const rootTokens = await page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
-      return { soft: root.getPropertyValue("--color-surface-soft").trim(), strong: root.getPropertyValue("--color-border-strong").trim() };
+      return {
+        strong: root.getPropertyValue("--color-border-strong").trim(),
+        surface: root.getPropertyValue("--color-surface").trim(),
+        medium: root.getPropertyValue("--shadow-medium").trim()
+      };
     });
     const toRgb = hex => {
       const value = hex.replace("#", "");
@@ -1444,15 +1448,30 @@ test("V81-T1 : alignements des capsules Document et survols homogènes (R95-B, R
       const num = parseInt(full, 16);
       return `rgb(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255})`;
     };
-    const expected = { background: toRgb(rootTokens.soft), border: toRgb(rootTokens.strong) };
+    /* R101 (V82) : référence V80 — bordure renforcée + ombre portée
+       `--shadow-medium`, sans changement de couleur de fond. La valeur d'ombre
+       est normalisée par le navigateur : elle est mesurée sur une sonde
+       alimentée par le token lui-même. */
+    const expectedShadow = await page.evaluate(token => {
+      const probe = document.createElement("div");
+      probe.style.boxShadow = token;
+      document.body.append(probe);
+      const value = getComputedStyle(probe).boxShadow;
+      probe.remove();
+      return value;
+    }, rootTokens.medium);
+    const expected = { background: toRgb(rootTokens.surface), border: toRgb(rootTokens.strong), shadow: expectedShadow };
     for (const [name, locator] of [["justificatif", proofCard], ["information", infoCard]]) {
+      const rest = await locator.evaluate(card => getComputedStyle(card).backgroundColor);
+      assert.equal(rest, expected.background,
+        `R101 Document : couleur au repos inchangée sur le ${name} (${rest})`);
       const hover = await hoverState(locator);
       assert.equal(hover.backgroundColor, expected.background,
-        `R101 Document : fond de survol homogène à la référence sur le ${name} (${hover.backgroundColor})`);
+        `R101 Document : aucun changement de fond au survol, comme la référence V82 sur le ${name} (${hover.backgroundColor})`);
       assert.equal(hover.borderColor, expected.border,
         `R101 Document : bordure de survol homogène à la référence sur le ${name} (${hover.borderColor})`);
-      assert.equal(hover.boxShadow, "none",
-        `R101 Document : aucune ombre au survol sur le ${name} (${hover.boxShadow})`);
+      assert.equal(hover.boxShadow, expected.shadow,
+        `R101 Document : ombre de survol identique à la référence V80 (--shadow-medium) sur le ${name} (${hover.boxShadow})`);
       assert.equal(hover.transform, "none",
         `R101 Document : aucun déplacement au survol sur le ${name} (${hover.transform})`);
       assert.equal(hover.transitionDuration.split(",")[0].trim(), "0s",
