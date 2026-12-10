@@ -7692,6 +7692,9 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
   font: var(--weight-semibold) var(--text-md)/1.25 var(--font-ui);
 }
 .person-detail-research-group-title { margin-bottom: var(--space-2); }
+/* R110 : dans le formulaire, le gap du groupe porte l’écart du titre « Recherches » ;
+   supprimer la marge historique de 9 px qui s’y cumulait. */
+.person-page-edit-host #personGenealogyEvidenceSection > h4 { margin: 0; }
 /* R87 : le panneau Documents legacy (règle `.person-documents h4` en Georgia
    16 px, marge 9 px) l'emporte par sa spécificité sur la classe commune. Le
    titre de rubrique reprend exactement la typographie et la marge du
@@ -7706,6 +7709,7 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 /* R87 : en modification, l'écartement du conteneur ne doit pas s'additionner
    à la marge de 8 px déjà portée par le sous-titre (héritage `.mini-docs`). */
 .person-page-edit-host #personGenealogyEvidenceSection .mini-docs { display: grid; gap: 0; }
+.person-page-edit-host #personGenealogyEvidenceSection > .mini-docs:empty { display: none; }
 .person-detail-research-card { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3); border: var(--border-subtle); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); text-align: left; }
 .person-detail-research-card[role="button"] { cursor: pointer; }
 .person-detail-research-card strong { overflow-wrap: anywhere; }
@@ -8425,6 +8429,9 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   .person-page-edit-host .person-page-inline-card { display: grid; align-content: start; gap: var(--space-4); min-width: 0; padding: var(--space-6); border: var(--border-subtle); border-radius: var(--radius-lg); background: var(--color-surface); }
   .person-page-edit-host #personDocumentsPanel { display: flex !important; flex-direction: column; gap: var(--space-4); padding: 0; border: 0; border-radius: 0; background: transparent; }
   .person-page-edit-host .person-page-inline-section-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-width: 0; }
+  /* Le titre et le CTA partagent une rangée, mais le titre est plus court.
+     Aligner leur bord inférieur garde 16 px depuis le titre sans déplacer le CTA. */
+  .person-page-edit-host .person-page-inline-research-card > .person-page-inline-section-header { align-items: flex-end; }
   .person-page-edit-host .person-page-inline-section-header > .person-page-desktop-inline-heading { flex: 1 1 auto; margin: 0; }
   .person-page-edit-host .person-page-inline-section-header > .btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); flex: 0 0 auto; min-height: var(--control-touch); padding: 0 var(--space-3); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-brand); font-size: 0.875rem; font-weight: var(--weight-semibold); white-space: nowrap; }
   .person-page-edit-host .person-page-inline-section-header > .btn:hover,
@@ -8434,7 +8441,13 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   /* En modification desktop, l'en-tête inline « Recherches » remplace le titre
      de section (masqué ici) ; sur mobile, le h4 reste la référence. */
   .person-page-edit-host #personGenealogyEvidenceSection > h4 { display: none; }
+  /* Le style legacy .person-documents ajoute bordure et padding même quand la
+     rubrique est vide. En édition desktop, le CTA est dans l'en-tête inline :
+     la zone Justificatifs vide doit donc disparaître, sans masquer le CTA. */
+  .person-page-edit-host .person-page-inline-research-card > #personGenealogyEvidenceSection:has(> .mini-docs:empty) { display: none; }
+  .person-page-edit-host .person-page-inline-research-card > #personGenealogyEvidenceSection { margin: 0; padding: 0; border: 0; background: transparent; }
   .person-page-edit-host #personGenealogyEvidenceSection .mini-docs { display: grid; }
+  .person-page-edit-host #personGenealogyEvidenceSection > .mini-docs:empty { display: none; }
 
   .person-detail-content #personPageDocuments .person-doc-gallery,
   .person-page-edit-host #personDocumentsPanel .person-doc-gallery { grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 19rem)); justify-content: start; gap: var(--space-4); }
@@ -9046,7 +9059,12 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .document-unified-section-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .document-unified-subblock { margin-top: var(--space-3); }
 .document-unified-subblock h5 { margin: 0 0 var(--space-2); }
-.person-detail-documentary-block { margin-top: var(--space-4); }
+/* R110 : l’écart entre rubriques est porté uniquement lorsqu’un groupe de
+   justificatifs visible précède les informations. En modification, le gap du
+   conteneur parent porte déjà cet écart ; aucune marge ne doit s’y ajouter. */
+.person-detail-documentary-block { margin-top: 0; }
+#personPageResearchTitle { margin-bottom: var(--space-4); }
+#personPageResearch:has(> .person-detail-research-group) > .person-detail-documentary-block { margin-top: var(--space-4); }
 .person-detail-documentary-block h4 { margin: 0 0 var(--space-2); }
 #personPageEditHost .person-detail-research-edit { color: var(--color-success, var(--color-brand)); }
 #personPageEditHost .person-detail-research-delete { border: 0; background: transparent; color: var(--color-danger); }

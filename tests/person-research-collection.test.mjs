@@ -669,9 +669,11 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
       assert.ok(source.includes(draftChunkSave), "le point de stockage des fichiers de document différés est interceptable");
       source = source.replace(draftChunkSave,
         "chunkCount = await window.__mission001.persistDraftDocumentChunks(id, chunkVersion, pending.file);");
-      const openProofDialog = 'openDocumentCollectionDialog(data.documentId, {\n    personId, purpose: "proof", personDraft: true, resumeDraft: true\n  });';
-      assert.ok(source.includes(openProofDialog), "l’ouverture du dialogue de révision est observable dans le harnais");
-      source = source.replace(openProofDialog, `${openProofDialog}\n  window.__mission001.stageStates.push({ phase: "dialog-open", documentIds: [...journeyAttestationDraft.documentIds] });`);
+      /* Le point d’appel est identifié par sa structure JS, pas par le nombre
+         d’espaces d’indentation (la forme a changé sans changer le contrat). */
+      const openProofDialog = /openDocumentCollectionDialog\(data\.documentId,\s*\{\s*personId,\s*purpose:\s*"proof",\s*personDraft:\s*true,\s*resumeDraft:\s*true\s*\}\);/;
+      assert.match(source, openProofDialog, "l’ouverture du dialogue de révision reste interceptable quelle que soit l’indentation");
+      source = source.replace(openProofDialog, match => `${match}\n  window.__mission001.stageStates.push({ phase: "dialog-open", documentIds: [...journeyAttestationDraft.documentIds] });`);
       const editProofAssociation = "editJourneyAssociation(match.key);";
       assert.ok(source.includes(editProofAssociation), "le préremplissage de l’association est observable dans le harnais");
       source = source.replace(editProofAssociation, `${editProofAssociation}\n  window.__mission001.stageStates.push({ phase: "association-edit", documentIds: [...journeyAttestationDraft.documentIds], composerFactId: journeyAttestationDraft.composerFactId });`);
@@ -2980,16 +2982,30 @@ test("V83-T2 : premier brouillon dans Recherches initialement vide (R103)", asyn
       const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
       const add = document.getElementById("genealogyProposeProofForPersonBtn");
       const actions = document.querySelector("#personPageEditHost .person-actions");
+      const title = evidence?.querySelector(":scope > h4");
+      const infoHeading = block?.querySelector(":scope > h4");
+      const firstCapsule = block?.querySelector(".person-detail-research-card--info");
+      const bounds = node => {
+        const rect = node?.getBoundingClientRect();
+        return rect ? { top: rect.top, bottom: rect.bottom } : null;
+      };
+      const titleBounds = bounds(title);
+      const infoBounds = bounds(infoHeading);
+      const capsuleBounds = bounds(firstCapsule);
       return {
         inEvidence: Boolean(block?.closest("#personGenealogyEvidenceSection")),
         beforeAdd: Boolean(block && add && (block.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING)),
         beforeActions: Boolean(block && actions && (block.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING)),
         noDuplicate: document.querySelectorAll("#personPageEditHost [data-person-documentary-block]").length === 1,
-        afterCta: Boolean(evidence && actions && (evidence.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING))
+        afterCta: Boolean(evidence && actions && (evidence.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        titleToInfo: titleBounds && infoBounds ? infoBounds.top - titleBounds.bottom : null,
+        infoToCapsule: infoBounds && capsuleBounds ? capsuleBounds.top - infoBounds.bottom : null,
+        proofHeading: Boolean(evidence?.querySelector(".mini-docs > .person-detail-research-group-title"))
       };
     });
     assert.deepEqual(placement, {
-      inEvidence: true, beforeAdd: true, beforeActions: true, noDuplicate: true, afterCta: true
+      inEvidence: true, beforeAdd: true, beforeActions: true, noDuplicate: true, afterCta: true,
+      titleToInfo: 16, infoToCapsule: 8, proofHeading: false
     }, "R103 : le premier brouillon reste dans l’unique conteneur Recherches avant Ajouter et les CTA");
     await page.evaluate(() => document.getElementById("personPageEditHost [data-person-documentary-block]")
       ?.scrollIntoView({ block: "center", behavior: "instant" }));
@@ -3037,6 +3053,183 @@ test("V83-T2 : premier brouillon dans Recherches initialement vide (R103)", asyn
     assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 0,
       "R103 : l’annulation après retrait ne persiste aucune information");
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V84-T1 : espacements visibles des rubriques Recherches (R110)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const r110CaptureDir = v83CaptureDir.replace("mission-001o", "mission-001q");
+    await mkdir(r110CaptureDir, { recursive: true });
+    const setup = await v81SetupPage(browser, server, { width: 375, height: 812 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    const combinations = [
+      ["justificatifs-seuls", { proofs: true, assertions: false }],
+      ["informations-seules", { proofs: false, assertions: true }],
+      ["deux-rubriques", { proofs: true, assertions: true }],
+      ["aucune-rubrique", { proofs: false, assertions: false }]
+    ];
+    const baselineStyleText = `
+      .person-detail-documentary-block { margin-top: 16px !important; }
+      #personPageResearchTitle { margin-bottom: 12px !important; }
+      .person-page-edit-host #personGenealogyEvidenceSection > h4 { margin: 0 0 9px !important; }
+      .person-page-edit-host #personGenealogyEvidenceSection > .mini-docs:empty { display: grid !important; }
+      @media (min-width: 961px) {
+        .person-page-edit-host .person-page-inline-research-card > #personGenealogyEvidenceSection:has(> .mini-docs:empty) { display: block !important; }
+        .person-page-edit-host .person-page-inline-research-card > #personGenealogyEvidenceSection {
+          margin-top: 4px !important; padding: 15px 0 0 !important;
+          border: 0 !important; border-top: 1px solid #eee6d9 !important;
+        }
+        .person-page-edit-host .person-page-inline-research-card > .person-page-inline-section-header { align-items: center !important; }
+      }
+    `;
+    const spacingComparisons = [];
+    const measure = mode => page.evaluate(mode => {
+      const visible = node => Boolean(node && node.getClientRects().length);
+      const box = node => {
+        if (!visible(node)) return null;
+        const rect = node.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      };
+      const edit = mode === "edit";
+      const title = edit
+        ? (document.querySelector(".person-page-inline-research-card .person-page-inline-section-header > h3[data-person-inline-heading]")
+          || document.querySelector("#personGenealogyEvidenceSection > h4"))
+        : document.querySelector("#personPageResearchTitle");
+      const proofHeading = edit
+        ? document.querySelector("#personGenealogyEvidenceSection .mini-docs > .person-detail-research-group-title")
+        : document.querySelector("#personPageResearch .person-detail-research-group > .person-detail-research-group-title");
+      const infoHeading = edit
+        ? document.querySelector("#personPageEditHost [data-person-documentary-block] > h4")
+        : document.querySelector("#personPageResearch [data-person-documentary-block] > h4");
+      const proofCards = [...document.querySelectorAll(edit
+        ? "#personGenealogyEvidenceSection .mini-docs > .person-detail-research-list .person-detail-research-card--proof:not(.person-detail-research-card--info)"
+        : "#personPageResearch > .person-detail-research-group .person-detail-research-list .person-detail-research-card--proof:not(.person-detail-research-card--info)")].filter(visible);
+      const infoCards = [...document.querySelectorAll(edit
+        ? "#personPageEditHost [data-documentary-info-row]"
+        : "#personPageResearch [data-documentary-info-row]")].filter(visible);
+      const firstHeading = visible(proofHeading) ? proofHeading : infoHeading;
+      const firstCard = visible(proofHeading) ? proofCards[0] : infoCards[0];
+      const cardGaps = cards => cards.slice(1).map((card, index) =>
+        box(card).top - box(cards[index]).bottom);
+      const researchRoot = edit
+        ? document.querySelector(".person-page-inline-research-card") || document.querySelector("#personGenealogyEvidenceSection")
+        : document.querySelector("#personPageResearch");
+      const cardsBeforeInfo = [...(researchRoot?.querySelectorAll(".person-detail-research-card:not(.person-detail-research-card--info)") || [])]
+        .filter(card => visible(card) && infoHeading
+          && (infoHeading.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING));
+      const allListGaps = [...(researchRoot?.querySelectorAll(".person-detail-research-list") || [])].flatMap(list => {
+        const cards = [...list.children].filter(card => card.matches(".person-detail-research-card") && visible(card));
+        return cardGaps(cards);
+      });
+      const gap = (lower, upper) => box(lower) && box(upper) ? box(upper).top - box(lower).bottom : null;
+      const titleBox = box(title);
+      const headingBox = box(firstHeading);
+      const capsuleBox = box(firstCard);
+      return {
+        mode,
+        headings: { title: title?.textContent?.trim() || "", proof: visible(proofHeading), info: visible(infoHeading) },
+        titleToFirstHeading: titleBox && headingBox ? headingBox.top - titleBox.bottom : null,
+        firstHeadingToCapsule: headingBox && capsuleBox ? capsuleBox.top - headingBox.bottom : null,
+        proofToInfo: visible(proofHeading) && visible(infoHeading)
+          ? gap(cardsBeforeInfo.at(-1), infoHeading) : null,
+        proofCardGaps: cardGaps(proofCards),
+        infoCardGaps: cardGaps(infoCards),
+        allListGaps,
+        emptyState: edit
+          ? Boolean(document.querySelector("#personGenealogyEvidenceSection .empty-state"))
+          : Boolean(document.querySelector("#personPageResearch .empty-state")),
+        documentBlockCount: document.querySelectorAll(edit
+          ? "#personPageEditHost [data-person-documentary-block]"
+          : "#personPageResearch [data-person-documentary-block]").length,
+        horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth
+      };
+    }, mode);
+    const assertSpacing = (result, label) => {
+      assert.equal(result.horizontalOverflow, false, `R110 ${label} : aucun débordement horizontal`);
+      assert.equal(result.titleToFirstHeading, 16, `R110 ${label} : titre → première rubrique = 16 px (${JSON.stringify(result)})`);
+      assert.equal(result.firstHeadingToCapsule, 8, `R110 ${label} : sous-titre → première capsule = 8 px (${JSON.stringify(result)})`);
+      for (const gap of [...result.proofCardGaps, ...result.infoCardGaps, ...result.allListGaps]) {
+        assert.equal(gap, 8, `R110 ${label} : écart entre capsules = 8 px (${JSON.stringify(result)})`);
+      }
+      if (result.headings.proof && result.headings.info) {
+        assert.equal(result.proofToInfo, 16, `R110 ${label} : justificatifs → informations = 16 px (${JSON.stringify(result)})`);
+      }
+    };
+
+    for (const width of [375, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const [label, configuration] of combinations) {
+        await page.evaluate(configuration => window.__mission001.configureResearchCombination(configuration), configuration);
+        const consultation = await measure("consult");
+        if (configuration.proofs || configuration.assertions) assertSpacing(consultation, `${width}px consultation ${label}`);
+        else {
+          assert.equal(consultation.headings.proof || consultation.headings.info, false,
+            `R110 ${width}px consultation vide : aucune rubrique fantôme`);
+          assert.equal(consultation.emptyState, true, `R110 ${width}px consultation vide : état vide conservé`);
+        }
+
+        await page.locator("#personPageEditBtn").click();
+        await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+        const baselineStyle = await page.addStyleTag({ content: baselineStyleText });
+        const before = await measure("edit");
+        await baselineStyle.evaluate(node => node.remove());
+        const editing = await measure("edit");
+        if (configuration.proofs || configuration.assertions) {
+          spacingComparisons.push({
+            width, label,
+            before: { titleToFirstHeading: before.titleToFirstHeading, proofToInfo: before.proofToInfo },
+            after: { titleToFirstHeading: editing.titleToFirstHeading, proofToInfo: editing.proofToInfo }
+          });
+        }
+        if (configuration.proofs || configuration.assertions) assertSpacing(editing, `${width}px modification ${label}`);
+        else {
+          assert.equal(editing.headings.proof || editing.headings.info, false,
+            `R110 ${width}px modification vide : aucune rubrique fantôme`);
+        }
+        assert.equal(editing.documentBlockCount, Number(configuration.assertions),
+          `R110 ${width}px modification ${label} : nombre de blocs documentaires exact`);
+
+        if (width === 375 && ["informations-seules", "deux-rubriques"].includes(label)) {
+          await page.locator("#personGenealogyEvidenceSection").scrollIntoViewIfNeeded();
+          await page.screenshot({
+            path: join(r110CaptureDir, `R110-${label}-375.png`),
+            animations: "disabled"
+          });
+        }
+        await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+        await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+      }
+    }
+
+    await page.setViewportSize({ width: 320, height: 812 });
+    await page.evaluate(configuration => window.__mission001.configureResearchCombination(configuration),
+      { proofs: false, assertions: true });
+    const compact = await measure("consult");
+    assert.equal(compact.horizontalOverflow, false, `R110 320px : pas de débordement (${JSON.stringify(compact)})`);
+    assert.equal(compact.titleToFirstHeading, 16, `R110 320px : titre → information = 16 px (${JSON.stringify(compact)})`);
+    for (const comparison of spacingComparisons.filter(value =>
+      value.label === "informations-seules" || value.label === "deux-rubriques")) {
+      if (comparison.label === "informations-seules") {
+        assert.ok(comparison.before.titleToFirstHeading > 16,
+          `R110 : la référence V83 reproduit le surplus en informations seules (${JSON.stringify(comparison)})`);
+      } else {
+        assert.ok(comparison.before.proofToInfo > 16,
+          `R110 : la référence V83 reproduit le cumul entre rubriques (${JSON.stringify(comparison)})`);
+      }
+    }
+    console.log(`R110 mesures avant/après : ${JSON.stringify(spacingComparisons)}`);
+    assert.deepEqual(setup.errors, [], `erreurs JavaScript : ${setup.errors.join(" | ")}`);
   } finally {
     await context?.close();
     await browser.close();
