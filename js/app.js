@@ -8921,13 +8921,19 @@ function enterPersonPageInlineEdit() {
     personPageDocumentaryBlockPlaceholder = document.createComment("person-documentary-block");
     documentaryBlockToMove.replaceWith(personPageDocumentaryBlockPlaceholder);
     let researchCard = host.querySelector(".person-page-inline-research-card");
-    if (!researchCard) {
-      researchCard = document.createElement("section");
-      researchCard.className = "person-page-inline-card person-page-inline-research-card";
-      researchCard.setAttribute("aria-label", "Recherches");
-      host.append(researchCard);
+    if (researchCard) {
+      researchCard.append(documentaryBlockToMove);
+    } else {
+      /* R103 : en modification mobile, le bloc rejoint le conteneur
+         Recherches (avant le bouton Ajouter) : les justificatifs et les
+         informations documentaires restent groupés et aucun contenu de
+         Recherches n'est rendu après le bandeau Annuler / Enregistrer. */
+      const evidenceSection = $("personGenealogyEvidenceSection");
+      const addProofButton = $("genealogyProposeProofForPersonBtn");
+      if (evidenceSection && addProofButton) evidenceSection.insertBefore(documentaryBlockToMove, addProofButton);
+      else if (evidenceSection) evidenceSection.append(documentaryBlockToMove);
+      else host.append(documentaryBlockToMove);
     }
-    researchCard.append(documentaryBlockToMove);
   }
   $("personPageContent").hidden = true;
   $("personPageEditBtn").hidden = true;

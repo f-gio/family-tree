@@ -1304,3 +1304,354 @@ test("T3 : le retrait réussi ferme la confirmation et retourne au document d'or
     await server.close();
   }
 });
+
+
+/* ── V81 / mission 001M : tests ciblés T1 (Document) et T3 ─────────────────── */
+
+test("V81-T1 : alignements des capsules Document et survols homogènes (R95-B, R101)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => { window.__documentPageTest.show(); window.__documentPageTest.seed(); });
+    await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+
+    const proofCard = page.locator('#viewerDocumentDetailsContent [data-unified-proof-card="doc-proof-fixture"]');
+    const infoCard = page.locator('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]');
+    await proofCard.scrollIntoViewIfNeeded();
+
+    /* R95-B : mesures DOM réelles (pas des noms de classes). */
+    const measureCards = async () => page.evaluate(() => {
+      const cardOf = selector => document.querySelector(selector);
+      const rect = node => node ? node.getBoundingClientRect() : null;
+      const proof = cardOf('#viewerDocumentDetailsContent [data-unified-proof-card="doc-proof-fixture"]');
+      const info = cardOf('#viewerDocumentDetailsContent [data-view-documentary-info="doc-assertion-fixture"]');
+      const state = card => {
+        const chevron = card.querySelector(".person-detail-research-chevron");
+        const badge = card.querySelector(".person-detail-research-qualification .documentary-qualification");
+        const action = card.querySelector(".person-detail-research-action");
+        const qualification = card.querySelector(".person-detail-research-qualification");
+        const cardRect = rect(card);
+        const chevronRect = rect(chevron);
+        return {
+          card: cardRect, chevron: chevronRect, action: rect(action),
+          badge: badge ? rect(badge) : null,
+          qualification: qualification ? rect(qualification) : null,
+          badgeInDocumentLine: Boolean(card.querySelector(".person-detail-research-document .documentary-qualification"))
+        };
+      };
+      return { proof: state(proof), info: state(info) };
+    });
+
+    const desktop = await measureCards();
+    const proofGap = desktop.proof.card.right - desktop.proof.chevron.right;
+    assert.ok(proofGap >= 4 && proofGap <= 24,
+      `R95-B : le chevron du justificatif est au plus près du bord droit, marge intérieure respectée (${proofGap.toFixed(1)} px)`);
+    assert.equal(desktop.proof.badgeInDocumentLine, false,
+      "R95-B : le badge n'est pas dans la ligne du nom");
+    assert.ok(desktop.proof.badge, "R95-B : le justificatif porte son badge de qualification");
+    const badgeToChevron = desktop.proof.chevron.left - desktop.proof.badge.right;
+    assert.ok(badgeToChevron >= -1 && badgeToChevron <= 16,
+      `R95-B : le badge est immédiatement avant le chevron (${badgeToChevron.toFixed(1)} px)`);
+    const chevronAxis = Math.abs(desktop.proof.chevron.left + desktop.proof.chevron.width / 2
+      - (desktop.info.chevron.left + desktop.info.chevron.width / 2));
+    assert.ok(chevronAxis <= 2,
+      `R95-B : axe vertical des chevrons identique avec et sans badge (${chevronAxis.toFixed(1)} px)`);
+    const infoGap = desktop.info.card.right - desktop.info.chevron.right;
+    assert.ok(infoGap >= 4 && infoGap <= 24,
+      `R95-B : le chevron de l'information occupe la même position de droite (${infoGap.toFixed(1)} px)`);
+    assert.equal(desktop.info.badge, null,
+      "R95-B : aucun espace réservé à un badge inexistant sur l'information documentaire");
+    assert.ok(Math.abs((desktop.proof.chevron.top + desktop.proof.chevron.height / 2)
+      - (desktop.proof.card.top + desktop.proof.card.height / 2)) <= 8,
+      "R95-B : le chevron est centré verticalement dans la capsule");
+
+    /* Tablette : mêmes alignements. */
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await proofCard.scrollIntoViewIfNeeded();
+    const tablet = await measureCards();
+    const tabletAxis = Math.abs(tablet.proof.chevron.left + tablet.proof.chevron.width / 2
+      - (tablet.info.chevron.left + tablet.info.chevron.width / 2));
+    assert.ok(tabletAxis <= 2,
+      `R95-B : axe des chevrons identique en tablette (${tabletAxis.toFixed(1)} px)`);
+    assert.ok(tablet.proof.card.right - tablet.proof.chevron.right <= 24,
+      `R95-B : chevron proche du bord en tablette (${(tablet.proof.card.right - tablet.proof.chevron.right).toFixed(1)} px)`);
+
+    /* Mobile : badge en bas à gauche, chevron à droite centré verticalement. */
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    if (await page.locator("#documentUnifiedLayout").evaluate(node => node.classList.contains("is-details-collapsed"))) {
+      await page.locator("#viewerDetailsBtn").click();
+      await page.waitForFunction(() => !document.getElementById("documentUnifiedLayout").classList.contains("is-details-collapsed"));
+    }
+    await proofCard.scrollIntoViewIfNeeded();
+    const mobile = await measureCards();
+    assert.ok(mobile.proof.badge && mobile.proof.badge.left < mobile.proof.card.right - 40
+      && mobile.proof.badge.top > mobile.proof.chevron.top,
+      `R95-B mobile : le badge reste en bas à gauche (${JSON.stringify(mobile.proof.badge)})`);
+    assert.ok(Math.abs((mobile.proof.chevron.top + mobile.proof.chevron.height / 2)
+      - (mobile.proof.card.top + mobile.proof.card.height / 2)) <= 8,
+      "R95-B mobile : le chevron est centré verticalement dans la capsule");
+    const mobileAxis = Math.abs(mobile.proof.chevron.left + mobile.proof.chevron.width / 2
+      - (mobile.info.chevron.left + mobile.info.chevron.width / 2));
+    assert.ok(mobileAxis <= 2,
+      `R95-B mobile : axe des chevrons identique (${mobileAxis.toFixed(1)} px)`);
+
+    /* R101 : survol homogène au token de référence sur les capsules Document. */
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const hoverState = async locator => {
+      await locator.scrollIntoViewIfNeeded();
+      await locator.hover();
+      await page.waitForTimeout(250);
+      return locator.evaluate(card => {
+        const style = getComputedStyle(card);
+        return {
+          backgroundColor: style.backgroundColor,
+          borderColor: style.borderTopColor,
+          boxShadow: style.boxShadow,
+          transitionProperty: style.transitionProperty,
+          transitionDuration: style.transitionDuration,
+          transform: style.transform,
+          cursor: style.cursor
+        };
+      });
+    };
+    const rootTokens = await page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      return { soft: root.getPropertyValue("--color-surface-soft").trim(), strong: root.getPropertyValue("--color-border-strong").trim() };
+    });
+    const toRgb = hex => {
+      const value = hex.replace("#", "");
+      const full = value.length === 3 ? value.split("").map(c => c + c).join("") : value;
+      const num = parseInt(full, 16);
+      return `rgb(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255})`;
+    };
+    const expected = { background: toRgb(rootTokens.soft), border: toRgb(rootTokens.strong) };
+    for (const [name, locator] of [["justificatif", proofCard], ["information", infoCard]]) {
+      const hover = await hoverState(locator);
+      assert.equal(hover.backgroundColor, expected.background,
+        `R101 Document : fond de survol homogène à la référence sur le ${name} (${hover.backgroundColor})`);
+      assert.equal(hover.borderColor, expected.border,
+        `R101 Document : bordure de survol homogène à la référence sur le ${name} (${hover.borderColor})`);
+      assert.equal(hover.boxShadow, "none",
+        `R101 Document : aucune ombre au survol sur le ${name} (${hover.boxShadow})`);
+      assert.equal(hover.transform, "none",
+        `R101 Document : aucun déplacement au survol sur le ${name} (${hover.transform})`);
+      assert.equal(hover.transitionDuration.split(",")[0].trim(), "0s",
+        `R101 Document : aucune animation de survol sur le ${name}, comme la référence (${hover.transitionDuration})`);
+      assert.equal(hover.cursor, "pointer",
+        `R101 Document : curseur de navigation conservé sur le ${name} (${hover.cursor})`);
+    }
+
+    await proofCard.scrollIntoViewIfNeeded();
+    const captureDirV81 = process.env.MISSION_001M_SCREENSHOT_DIR
+      || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001m-captures";
+    await mkdir(captureDirV81, { recursive: true });
+    await page.screenshot({ path: join(captureDirV81, "T1-capsules-document-desktop.png"), animations: "disabled" });
+
+    /* Contrôles responsive ciblés des zones modifiées : dimensions,
+       alignements et absence de débordement aux largeurs de référence, plus
+       un contrôle représentatif en paysage mobile. */
+    for (const [width, height] of [[1440, 900], [768, 900], [390, 844], [375, 812], [320, 740], [844, 390]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      if (width <= 760 && await page.locator("#documentUnifiedLayout").evaluate(node => node.classList.contains("is-details-collapsed"))) {
+        await page.locator("#viewerDetailsBtn").click();
+        await page.waitForFunction(() => !document.getElementById("documentUnifiedLayout").classList.contains("is-details-collapsed"));
+      }
+      await proofCard.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+      const responsive = await measureCards();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 1, `R95-B : aucun débordement horizontal à ${width}px (${overflow}px)`);
+      const axis = Math.abs(responsive.proof.chevron.left + responsive.proof.chevron.width / 2
+        - (responsive.info.chevron.left + responsive.info.chevron.width / 2));
+      assert.ok(axis <= 2,
+        `R95-B : axe des chevrons identique avec et sans badge à ${width}px (${axis.toFixed(1)} px)`);
+      if (width >= 761) {
+        assert.ok(responsive.proof.card.right - responsive.proof.chevron.right <= 24,
+          `R95-B : chevron proche du bord à ${width}px (${(responsive.proof.card.right - responsive.proof.chevron.right).toFixed(1)} px)`);
+      } else {
+        assert.ok(Math.abs((responsive.proof.chevron.top + responsive.proof.chevron.height / 2)
+          - (responsive.proof.card.top + responsive.proof.card.height / 2)) <= 8,
+          `R95-B : chevron centré verticalement à ${width}px`);
+        assert.ok(responsive.proof.badge && responsive.proof.badge.top > responsive.proof.chevron.top,
+          `R95-B : badge en bas à gauche à ${width}px`);
+      }
+    }
+
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V81-T3 : en-tête Recherches mobile de la fiche Document (R104)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 375, height: 812 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => { window.__documentPageTest.show(); window.__documentPageTest.seed(); });
+    await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+    if (await page.locator("#documentUnifiedLayout").evaluate(node => node.classList.contains("is-details-collapsed"))) {
+      await page.locator("#viewerDetailsBtn").click();
+    }
+
+    const head = page.locator("#viewerDocumentDetailsContent .document-unified-section-head:has(#documentAnalysisState)");
+    await head.scrollIntoViewIfNeeded();
+    const layout = await head.evaluate(node => {
+      const style = getComputedStyle(node);
+      const title = node.querySelector(".document-unified-section-title");
+      const state = node.querySelector(".document-analysis-state");
+      const label = state?.querySelector("label, strong");
+      const select = node.querySelector("#documentAnalysisState");
+      const action = node.querySelector(".document-unified-section-actions .btn");
+      const rect = value => value ? value.getBoundingClientRect() : null;
+      const titleStyle = title ? getComputedStyle(title) : null;
+      const stateStyle = state ? getComputedStyle(state) : null;
+      const selectStyle = select ? getComputedStyle(select) : null;
+      const actionStyle = action ? getComputedStyle(action) : null;
+      return {
+        flexDirection: style.flexDirection,
+        gap: style.gap,
+        borderBottomWidth: style.borderBottomWidth,
+        title: rect(title), label: rect(label), select: rect(select), action: rect(action),
+        selectWidth: selectStyle?.width, selectMinHeight: selectStyle?.minHeight, selectFontSize: selectStyle?.fontSize,
+        actionWidth: actionStyle?.width, actionMinHeight: actionStyle?.minHeight,
+        labelGap: stateStyle?.gap, stateWidth: stateStyle?.width,
+        titleDirection: titleStyle?.flexDirection,
+        options: select ? [...select.options].map(option => option.textContent.trim()) : []
+      };
+    });
+    assert.equal(layout.flexDirection, "column", "R104 : le groupe de contrôles s'empile verticalement sur mobile");
+    assert.ok(layout.title && layout.label && layout.select && layout.action, "R104 : les quatre éléments de l'en-tête sont présents");
+    assert.ok(layout.label.top < layout.select.top, "R104 : le libellé État de l'analyse est au-dessus du sélecteur");
+    assert.ok(layout.select.top < layout.action.top, "R104 : le sélecteur précède le bouton Ajouter");
+    assert.ok(layout.select.bottom <= layout.action.top + 1, "R104 : le sélecteur est avant le bouton sans chevauchement");
+    const headWidth = (await head.evaluate(node => node.getBoundingClientRect().width));
+    assert.ok(Math.abs(parseFloat(layout.selectWidth) - headWidth) <= 2,
+      `R104 : le sélecteur occupe la pleine largeur (${layout.selectWidth} / ${headWidth})`);
+    assert.ok(parseFloat(layout.selectMinHeight) >= 44,
+      `R104 : hauteur minimale du sélecteur de 44 px (${layout.selectMinHeight})`);
+    assert.ok(parseFloat(layout.selectFontSize) >= 16,
+      `R104 : texte du champ mobile d'au moins 16 px (${layout.selectFontSize})`);
+    assert.ok(Math.abs(parseFloat(layout.actionWidth) - headWidth) <= 2,
+      `R104 : le bouton Ajouter occupe la pleine largeur (${layout.actionWidth} / ${headWidth})`);
+    assert.ok(parseFloat(layout.actionMinHeight) >= 44,
+      `R104 : hauteur minimale du bouton Ajouter de 44 px (${layout.actionMinHeight})`);
+    assert.ok(Math.abs(parseFloat(layout.labelGap) - 6) <= 0.5,
+      `R104 : espacement libellé / champ de 6 px (${layout.labelGap})`);
+    const groupGap = parseFloat(layout.gap);
+    assert.ok(Math.abs(groupGap - 16) <= 0.5,
+      `R104 : espacement de 16 px entre les groupes (${layout.gap})`);
+    assert.ok(parseFloat(layout.borderBottomWidth) > 0,
+      `R104 : un séparateur discret délimite les contrôles des rubriques (${layout.borderBottomWidth})`);
+    assert.deepEqual(layout.options, ["À analyser", "Analyse en cours", "Analyse terminée"],
+      "R104 : les trois valeurs d'analyse restent strictement inchangées");
+    const headings = await page.locator("#viewerDocumentDetailsContent .person-detail-research-group > h5").allTextContents();
+    assert.deepEqual(headings, ["Justificatifs", "Informations documentaires"],
+      "R104 : les rubriques Justificatifs puis Informations documentaires suivent le séparateur");
+    const rubricTop = await page.locator("#viewerDocumentDetailsContent .person-detail-research-group").first().evaluate(node => node.getBoundingClientRect().top);
+    assert.ok(rubricTop >= layout.action.bottom, "R104 : les rubriques apparaissent après le groupe de contrôles");
+    const captureDirV81 = process.env.MISSION_001M_SCREENSHOT_DIR
+      || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001m-captures";
+    await mkdir(captureDirV81, { recursive: true });
+    await page.screenshot({ path: join(captureDirV81, "T3-en-tete-recherches-mobile.png"), animations: "disabled" });
+
+    /* Contrôles responsive ciblés sur les autres largeurs mobiles. */
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 740 });
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const recheck = await head.evaluate(node => {
+        const select = node.querySelector("#documentAnalysisState");
+        const action = node.querySelector(".document-unified-section-actions .btn");
+        const headWidth = node.getBoundingClientRect().width;
+        return {
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          selectWidth: select ? select.getBoundingClientRect().width : 0,
+          actionWidth: action ? action.getBoundingClientRect().width : 0,
+          selectMinHeight: select ? parseFloat(getComputedStyle(select).minHeight) : 0,
+          actionMinHeight: action ? parseFloat(getComputedStyle(action).minHeight) : 0,
+          headWidth
+        };
+      });
+      assert.ok(recheck.overflow <= 1, `R104 : aucun débordement horizontal à ${width}px (${recheck.overflow}px)`);
+      assert.ok(Math.abs(recheck.selectWidth - recheck.headWidth) <= 2,
+        `R104 : sélecteur pleine largeur à ${width}px (${recheck.selectWidth} / ${recheck.headWidth})`);
+      assert.ok(Math.abs(recheck.actionWidth - recheck.headWidth) <= 2,
+        `R104 : bouton Ajouter pleine largeur à ${width}px (${recheck.actionWidth} / ${recheck.headWidth})`);
+      assert.ok(recheck.selectMinHeight >= 44 && recheck.actionMinHeight >= 44,
+        `R104 : hauteurs minimales de44 px conservées à ${width}px`);
+    }
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    await page.locator("[data-collect-from-document]").click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator("#personAttestationDialog").evaluate(node => node.open), true,
+      "R104 : le bouton Ajouter ouvre normalement la collecte");
+    await page.locator("#closePersonAttestationDialogBtn").click();
+
+    /* Desktop : présentation inchangée (groupe en ligne, sélecteur borné). */
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const desktopLayout = await head.evaluate(node => {
+      const style = getComputedStyle(node);
+      const select = node.querySelector("#documentAnalysisState");
+      const action = node.querySelector(".document-unified-section-actions .btn");
+      return {
+        flexDirection: style.flexDirection,
+        selectWidth: select ? parseFloat(getComputedStyle(select).width) : 0,
+        actionWidth: action ? parseFloat(getComputedStyle(action).width) : 0,
+        headWidth: node.getBoundingClientRect().width
+      };
+    });
+    assert.equal(desktopLayout.flexDirection, "row",
+      "R104 : la disposition desktop en ligne est conservée");
+    assert.ok(desktopLayout.selectWidth < desktopLayout.headWidth * 0.6,
+      `R104 : le sélecteur desktop reste borné (${desktopLayout.selectWidth} px sur ${desktopLayout.headWidth})`);
+    assert.ok(desktopLayout.actionWidth < desktopLayout.headWidth * 0.6,
+      `R104 : le bouton desktop reste à sa taille naturelle (${desktopLayout.actionWidth} px)`);
+
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});

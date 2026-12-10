@@ -1585,3 +1585,323 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
     await server.close();
   }
 });
+
+
+/* ── V81 / mission 001M : tests ciblés T1 (Personne) et T2 ─────────────────── */
+
+async function v81SetupPage(browser, server, viewport) {
+  const context = await browser.newContext({ locale: "fr-FR", viewport });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  /* Les confirmations du parcours (changements de fait, retraits) sont
+     acceptées, comme dans le test principal du fichier. */
+  page.on("dialog", dialog => dialog.accept().catch(() => {}));
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/genealogyBusinessCommand")) {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { ok: true } }) });
+    }
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${AUTH_BOOTSTRAP_PATCH}\n${hooks}` });
+    }
+    return isAllowedRequest(url, server.baseURL) || url.includes("gstatic.com")
+      ? route.continue().catch(() => {})
+      : route.abort("blockedbyclient").catch(() => {});
+  });
+  await page.goto(server.baseURL, { waitUntil: "load" });
+  await page.waitForFunction(() => window.__authReadyForMission001);
+  await page.evaluate(() => window.__mission001.seed());
+  return { context, page, errors };
+}
+
+async function v81HoverState(page, locator) {
+  /* Centrage explicite : le bandeau CTA collant peut recouvrir le centre de
+     la capsule si elle est simplement amenée au bord du viewport, et le
+     défilement doit être instantané (scroll-behavior: smooth). */
+  await locator.evaluate(node => node.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
+  await page.waitForTimeout(120);
+  await locator.hover();
+  await page.waitForTimeout(250);
+  return locator.evaluate(card => {
+    const style = getComputedStyle(card);
+    return {
+      backgroundColor: style.backgroundColor,
+      borderColor: style.borderTopColor,
+      boxShadow: style.boxShadow,
+      transitionProperty: style.transitionProperty,
+      transitionDuration: style.transitionDuration,
+      transform: style.transform,
+      cursor: style.cursor
+    };
+  });
+}
+
+test("V81-T1 : survols homogènes des capsules Personne, consultation, modification et brouillon (R101)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const setup = await v81SetupPage(browser, server, { width: 1280, height: 900 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    await page.locator("#personPageResearch").scrollIntoViewIfNeeded();
+
+    /* Référence : survol des capsules en consultation. */
+    const reference = await v81HoverState(page, page.locator("#personPageResearch [data-view-proof]").first());
+    const referenceInfo = await v81HoverState(page, page.locator("#personPageResearch [data-documentary-info-row]").first());
+    for (const property of ["backgroundColor", "borderColor", "boxShadow", "transform"]) {
+      assert.equal(referenceInfo[property], reference[property],
+        `R101 : la référence consultation est homogène entre justificatif et information (${property} : ${referenceInfo[property]})`);
+    }
+    assert.equal(reference.cursor, "pointer",
+      `R101 : la capsule de consultation navigable conserve son curseur (${reference.cursor})`);
+
+    /* Modification : mêmes traitements de survol, curseurs préservés. */
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    const editProof = await v81HoverState(page,
+      page.locator('#personPageEditHost [data-remove-person-proof]').first().locator('xpath=ancestor::article[contains(@class, "person-detail-research-card")][1]'));
+    const editInfo = await v81HoverState(page,
+      page.locator('#personPageEditHost [data-assertion-edit="mission-assertion-a"]').first().locator('xpath=ancestor::article[contains(@class, "person-detail-research-card")][1]'));
+    for (const [name, state] of [["justificatif", editProof], ["information", editInfo]]) {
+      assert.equal(state.backgroundColor, reference.backgroundColor,
+        `R101 : fond de survol homogène à la référence sur le ${name} en modification (${state.backgroundColor} vs ${reference.backgroundColor})`);
+      assert.equal(state.borderColor, reference.borderColor,
+        `R101 : bordure de survol homogène à la référence sur le ${name} en modification (${state.borderColor} vs ${reference.borderColor})`);
+      assert.equal(state.boxShadow, reference.boxShadow,
+        `R101 : ombre de survol homogène à la référence sur le ${name} en modification (${state.boxShadow} vs ${reference.boxShadow})`);
+      assert.equal(state.transform, reference.transform,
+        `R101 : aucun déplacement au survol sur le ${name} en modification (${state.transform})`);
+      assert.equal(state.transitionDuration, reference.transitionDuration,
+        `R101 : durée de survol homogène à la référence sur le ${name} en modification (${state.transitionDuration} vs ${reference.transitionDuration})`);
+      assert.equal(state.cursor, reference.cursor,
+        `R101 : curseur préservé sur le ${name} en modification (${state.cursor} vs ${reference.cursor})`);
+    }
+
+    /* Brouillon : capsule préparée, même traitement que la référence. Le
+       récapitulatif de la modale termine la collecte vers le brouillon. */
+    await openCollection(page);
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Valeur brouillon V81");
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    const draftComment = page.locator("#personAttestationDialog [data-contextual-document-comment]");
+    if (await draftComment.count()) await draftComment.fill("Commentaire V81");
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    const draftCard = page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").first();
+    assert.equal(await draftCard.count(), 1, "R101 : une capsule préparée est présente dans le brouillon");
+    const draft = await v81HoverState(page, draftCard);
+    for (const property of ["backgroundColor", "borderColor", "boxShadow", "transform", "transitionDuration", "cursor"]) {
+      assert.equal(draft[property], reference[property],
+        `R101 : survol de la capsule en brouillon homogène à la référence (${property} : ${draft[property]})`);
+    }
+
+    const captureDirV81 = process.env.MISSION_001M_SCREENSHOT_DIR
+      || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001m-captures";
+    await mkdir(captureDirV81, { recursive: true });
+    await draftCard.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(captureDirV81, "T1-survols-personne.png"), animations: "disabled" });
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V81-T2 : collecte mobile et retour au brouillon (R102, R103)", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const setup = await v81SetupPage(browser, server, { width: 375, height: 812 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+
+    /* R102 : capsule d'information ajoutée — actions en bas à droite. */
+    await openCollection(page);
+    await addInformation(page, "mission-doc-a", "Acte de naissance synthétique", "Valeur brouillon V81");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    const infoItem = page.locator("#collectionInformations .collected-item:not(.collected-item--justification)").first();
+    await infoItem.scrollIntoViewIfNeeded();
+    const infoLayout = await infoItem.evaluate(card => {
+      const rect = node => node ? node.getBoundingClientRect() : null;
+      const cardRect = rect(card);
+      const actions = card.querySelector(".collected-item-actions");
+      const buttons = actions ? [...actions.querySelectorAll("button")].map(rect) : [];
+      const content = card.querySelector(".collected-item-content");
+      return {
+        card: cardRect,
+        actions: rect(actions),
+        buttons,
+        content: rect(content),
+        actionsDisplay: actions ? getComputedStyle(actions).display : null
+      };
+    });
+    assert.ok(infoLayout.actions, "R102 : les actions de la capsule d'information sont présentes");
+    const cardPadRight = infoLayout.card.right - infoLayout.actions.right;
+    const cardPadBottom = infoLayout.card.bottom - infoLayout.actions.bottom;
+    assert.ok(cardPadRight >= -1 && cardPadRight <= 24,
+      `R102 : les actions sont en bas à droite (${cardPadRight.toFixed(1)} px du bord droit)`);
+    assert.ok(cardPadBottom >= -1 && cardPadBottom <= 24,
+      `R102 : les actions sont en bas de la capsule (${cardPadBottom.toFixed(1)} px du bord bas)`);
+    assert.ok(infoLayout.buttons.length === 2,
+      `R102 : crayon et moins sont présents (${infoLayout.buttons.length})`);
+    assert.ok(infoLayout.buttons[0].right <= infoLayout.buttons[1].left + 1,
+      "R102 : le crayon reste à gauche du moins");
+    for (const [index, button] of infoLayout.buttons.entries()) {
+      assert.ok(button.width >= 44 && button.height >= 44,
+        `R102 : cible tactile d'au moins 44 px pour l'action ${index} (${button.width}x${button.height})`);
+    }
+    assert.ok(infoLayout.content.bottom <= infoLayout.actions.top + 1,
+      "R102 : les textes occupent la largeur au-dessus des actions");
+
+    /* Capsule de justificatif du composant commun : même disposition. Le
+       document reste sélectionné dans la session ouverte. */
+    await page.locator('[data-collected-action="justify"]').click();
+    await page.locator("#journeyAssociationSubjectSearch").click();
+    await page.locator('#journeySubjectResults [data-journey-subject-pick]').first().click();
+    await page.locator("#journeyAssociationType").selectOption("birth");
+    await page.locator("#journeyAssociationFact").selectOption("fact~person~mission-person~birth.date");
+    const yearButton = page.locator('[data-journey-date-type="year"]:visible').first();
+    await yearButton.click();
+    await page.locator("#journeyDateYear:visible").first().fill("1910");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.waitForFunction(() =>
+      document.querySelectorAll("#collectionInformations .collected-item--justification").length >= 1);
+    const proofItem = page.locator("#collectionInformations .collected-item--justification").first();
+    await proofItem.scrollIntoViewIfNeeded();
+    const proofLayout = await proofItem.evaluate(card => {
+      const rect = node => node ? node.getBoundingClientRect() : null;
+      const cardRect = rect(card);
+      const actions = card.querySelector(".collected-item-actions");
+      const buttons = actions ? [...actions.querySelectorAll("button")].map(rect) : [];
+      return { card: cardRect, actions: rect(actions), buttons };
+    });
+    assert.ok(proofLayout.actions, "R102 : les actions de la capsule justificatif sont présentes");
+    assert.ok(proofLayout.card.right - proofLayout.actions.right <= 24,
+      `R102 : les actions du justificatif sont en bas à droite (${(proofLayout.card.right - proofLayout.actions.right).toFixed(1)} px)`);
+    assert.ok(proofLayout.buttons.length >= 1 && proofLayout.buttons[0].width >= 44,
+      "R102 : cible tactile du justificatif conservée");
+
+    /* R103 : terminer la collecte (récapitulatif de la modale) puis revenir
+       dans la fiche sans enregistrer la fiche — conteneur et CTA. */
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    const finishComment = page.locator("#personAttestationDialog [data-contextual-document-comment]");
+    if (await finishComment.count()) await finishComment.fill("Commentaire V81");
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    /* La fermeture restaure le défilement de façon différée (rAF +160 ms) :
+       laisser la stabilisation avant tout mesurage. */
+    await page.waitForTimeout(450);
+    const structure = await page.evaluate(() => {
+      const evidence = document.getElementById("personGenealogyEvidenceSection");
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      const draftCard = block?.querySelector("[data-collected-item]");
+      const actions = document.querySelector("#personPageEditHost .person-actions");
+      const proofList = evidence?.querySelector(".person-detail-research-list");
+      const inOrder = node => Boolean(node && evidence && (evidence.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
+      return {
+        hasEvidence: Boolean(evidence),
+        hasBlock: Boolean(block),
+        blockInEvidence: Boolean(block && block.closest("#personGenealogyEvidenceSection")),
+        proofListInEvidence: Boolean(proofList),
+        draftCardInBlock: Boolean(draftCard),
+        actionsAfterEvidence: inOrder(actions),
+        blockBeforeActions: Boolean(block && actions && !(actions.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        evidenceHidden: evidence ? evidence.hidden || !evidence.getClientRects().length : true,
+        actionsRect: actions ? actions.getBoundingClientRect().toJSON() : null
+      };
+    });
+    assert.equal(structure.hasBlock, true, "R103 : le bloc de brouillon est rendu dans la fiche");
+    assert.equal(structure.blockInEvidence, true,
+      "R103 : les informations documentaires, enregistrées ou préparées, appartiennent au conteneur Recherches");
+    assert.equal(structure.proofListInEvidence, true,
+      "R103 : les justificatifs restent dans le même conteneur Recherches");
+    assert.equal(structure.blockBeforeActions, true,
+      "R103 : aucun contenu de Recherches n'est structurellement après le bandeau Annuler / Enregistrer");
+    assert.equal(structure.actionsAfterEvidence, true,
+      "R103 : le bandeau des CTA flottants reste après le conteneur Recherches");
+
+    /* Défilement : la dernière capsule reste entièrement accessible. */
+    await page.evaluate(() => {
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      block?.scrollIntoView({ block: "center", behavior: "instant" });
+    });
+    await page.waitForTimeout(300);
+    const access = await page.evaluate(() => {
+      const block = document.querySelector("#personPageEditHost [data-person-documentary-block]");
+      const actions = document.querySelector("#personPageEditHost .person-actions");
+      const rect = block.getBoundingClientRect();
+      const band = actions.getBoundingClientRect();
+      return { bottom: rect.bottom, bandTop: band.top, viewport: window.innerHeight };
+    });
+    assert.ok(access.bottom <= access.bandTop + 1,
+      `R103 : la dernière capsule est entièrement visible au-dessus du bandeau (${access.bottom.toFixed(1)} vs ${access.bandTop.toFixed(1)})`);
+
+    /* Capture représentative : fiche en modification, information en
+       brouillon et bandeau Annuler / Enregistrer. */
+    const captureDirV81 = process.env.MISSION_001M_SCREENSHOT_DIR
+      || "C:\\Users\\François\\AppData\\Local\\Temp\\opencode\\mission-001m-captures";
+    await mkdir(captureDirV81, { recursive: true });
+    await page.screenshot({ path: join(captureDirV81, "T2-brouillon-cta-flottants.png"), animations: "disabled" });
+
+    /* Contrôle responsive ciblé : largeur compacte sans débordement. */
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const overflow320 = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow320 <= 1, `R103 : aucun débordement horizontal à 320px (${overflow320}px)`);
+    assert.equal(
+      await page.locator("#personPageEditHost [data-person-documentary-block]").evaluate(block =>
+        Boolean(block.closest("#personGenealogyEvidenceSection"))), true,
+      "R103 : le conteneur reste correct à 320 px");
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    /* Dispositions après modification et retrait d'un élément du brouillon. */
+    const editButton = page.locator('#personPageEditHost [data-person-documentary-block] [data-collected-edit]').first();
+    await editButton.click();
+    await page.waitForFunction(() => document.getElementById("personAttestationDialog").open);
+    await page.locator("#closePersonAttestationDialogBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    const blockStill = await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count();
+    assert.ok(blockStill >= 1, "R103 : la modification d'un élément du brouillon conserve le conteneur");
+    const removeButton = page.locator('#personPageEditHost [data-person-documentary-block] [data-collected-remove]').first();
+    const countBeforeRemove = await page.locator("#personPageEditHost [data-person-documentary-block] [data-collected-item]").count();
+    await removeButton.click();
+    await page.waitForFunction(previous =>
+      document.querySelectorAll("#personPageEditHost [data-person-documentary-block] [data-collected-item]").length < previous,
+      countBeforeRemove);
+    const afterRemove = await page.evaluate(() => ({
+      blockInEvidence: Boolean(document.querySelector("#personPageEditHost [data-person-documentary-block]")?.closest("#personGenealogyEvidenceSection")),
+      actionsAfter: Boolean(document.querySelector("#personPageEditHost .person-actions") && document.getElementById("personGenealogyEvidenceSection")
+        && (document.getElementById("personGenealogyEvidenceSection").compareDocumentPosition(document.querySelector("#personPageEditHost .person-actions")) & Node.DOCUMENT_POSITION_FOLLOWING))
+    }));
+    assert.equal(afterRemove.blockInEvidence, true,
+      "R103 : après retrait, le bloc reste dans le conteneur Recherches");
+    assert.equal(afterRemove.actionsAfter, true,
+      "R103 : après retrait, le bandeau reste après le conteneur Recherches");
+
+    /* Enregistrer et Annuler : comportements existants préservés. */
+    assert.equal(await page.locator("#savePersonBtn").isEnabled(), true,
+      "R103 : le bouton Enregistrer de la fiche reste actif avec un brouillon");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__mission001.collectionWrites.length), 0,
+      "R103 : l'annulation de la fiche ne déclenche aucune écriture");
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
