@@ -9064,7 +9064,9 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
    conteneur parent porte déjà cet écart ; aucune marge ne doit s’y ajouter. */
 .person-detail-documentary-block { margin-top: 0; }
 #personPageResearchTitle { margin-bottom: var(--space-4); }
-#personPageResearch:has(> .person-detail-research-group) > .person-detail-documentary-block { margin-top: var(--space-4); }
+#personPageResearch:has(> .person-detail-research-group .person-detail-research-card--proof:not(.person-detail-research-card--info)) > .person-detail-documentary-block { margin-top: var(--space-6); }
+.person-page-edit-host #personGenealogyEvidenceSection:has(.person-detail-research-card--proof:not(.person-detail-research-card--info)) [data-person-documentary-block] { margin-top: var(--space-2); }
+.person-page-edit-host .person-page-inline-research-card:has(#personGenealogyEvidenceSection .person-detail-research-card--proof:not(.person-detail-research-card--info)) > [data-person-documentary-block] { margin-top: var(--space-2); }
 .person-detail-documentary-block h4 { margin: 0 0 var(--space-2); }
 #personPageEditHost .person-detail-research-edit { color: var(--color-success, var(--color-brand)); }
 #personPageEditHost .person-detail-research-delete { border: 0; background: transparent; color: var(--color-danger); }

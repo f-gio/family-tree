@@ -3163,7 +3163,7 @@ test("V84-T1 : espacements visibles des rubriques Recherches (R110)", async t =>
         assert.equal(gap, 8, `R110 ${label} : écart entre capsules = 8 px (${JSON.stringify(result)})`);
       }
       if (result.headings.proof && result.headings.info) {
-        assert.equal(result.proofToInfo, 16, `R110 ${label} : justificatifs → informations = 16 px (${JSON.stringify(result)})`);
+        assert.equal(result.proofToInfo, 24, `R110 ${label} : justificatifs → informations = 24 px (${JSON.stringify(result)})`);
       }
     };
 
@@ -3230,6 +3230,138 @@ test("V84-T1 : espacements visibles des rubriques Recherches (R110)", async t =>
     }
     console.log(`R110 mesures avant/après : ${JSON.stringify(spacingComparisons)}`);
     assert.deepEqual(setup.errors, [], `erreurs JavaScript : ${setup.errors.join(" | ")}`);
+  } finally {
+    await context?.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V85-T1 : séparateur R110 conditionnel à la présence des justificatifs", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  let context;
+  try {
+    const setup = await v81SetupPage(browser, server, { width: 375, height: 812 });
+    context = setup.context;
+    const { page, errors } = setup;
+    await openPerson(page);
+    const measure = mode => page.evaluate(mode => {
+      const visible = node => Boolean(node && node.getClientRects().length);
+      const bounds = node => {
+        if (!visible(node)) return null;
+        const rect = node.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      };
+      const edit = mode === "edit";
+      const heading = edit
+        ? document.querySelector("#personPageEditHost [data-person-documentary-block] > h4")
+        : document.querySelector("#personPageResearch [data-person-documentary-block] > h4");
+      const proofOrInfoHeading = edit
+        ? document.querySelector("#personGenealogyEvidenceSection .mini-docs > .person-detail-research-group-title")
+        : document.querySelector("#personPageResearch .person-detail-research-group > .person-detail-research-group-title");
+      const researchTitle = edit
+        ? (document.querySelector(".person-page-inline-research-card .person-page-inline-section-header > h3[data-person-inline-heading]")
+          || document.querySelector("#personGenealogyEvidenceSection > h4"))
+        : document.querySelector("#personPageResearchTitle");
+      const titleBounds = bounds(researchTitle);
+      const headingBounds = bounds(heading);
+      const researchRoot = edit
+        ? document.querySelector(".person-page-inline-research-card") || document.querySelector("#personGenealogyEvidenceSection")
+        : document.querySelector("#personPageResearch");
+      const cardsBeforeInfo = [...(researchRoot?.querySelectorAll(".person-detail-research-card:not(.person-detail-research-card--info)") || [])]
+        .filter(card => visible(card) && heading
+          && (heading.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING));
+      const proofBounds = bounds(cardsBeforeInfo.at(-1));
+      const proofGap = proofBounds && headingBounds ? headingBounds.top - proofBounds.bottom : null;
+      const firstHeadingBounds = bounds(visible(proofOrInfoHeading) ? proofOrInfoHeading : heading);
+      const lists = [...document.querySelectorAll(edit
+        ? "#personGenealogyEvidenceSection .person-detail-research-list"
+        : "#personPageResearch .person-detail-research-list")];
+      const capsuleGaps = lists.flatMap(list => {
+        const cards = [...list.children].filter(card => card.matches(".person-detail-research-card") && visible(card));
+        return cards.slice(1).map((card, index) =>
+          card.getBoundingClientRect().top - cards[index].getBoundingClientRect().bottom);
+      });
+      return {
+        proofGap,
+        titleToInfo: titleBounds && firstHeadingBounds ? firstHeadingBounds.top - titleBounds.bottom : null,
+        infoOnlyHeadingVisible: visible(heading),
+        capsuleGaps
+      };
+    }, mode);
+    const cases = [
+      { width: 375, label: "mobile", configuration: { proofs: true, assertions: true }, expectedGap: 24 },
+      { width: 375, label: "mobile-informations-seules", configuration: { proofs: false, assertions: true }, expectedGap: null },
+      { width: 768, label: "tablette", configuration: { proofs: true, assertions: true }, expectedGap: 24 },
+      { width: 1440, label: "desktop", configuration: { proofs: true, assertions: true }, expectedGap: 24 }
+    ];
+    const measurements = [];
+    for (const scenario of cases) {
+      await page.setViewportSize({ width: scenario.width, height: 900 });
+      await page.evaluate(configuration => window.__mission001.configureResearchCombination(configuration), scenario.configuration);
+      const consultation = await measure("consult");
+      assert.equal(consultation.proofGap, scenario.expectedGap,
+        `V85 R110 ${scenario.label} consultation : séparation attendue (${JSON.stringify(consultation)})`);
+      if (scenario.expectedGap === 24) {
+        const baseline = await page.addStyleTag({ content: `
+          #personPageResearch > .person-detail-documentary-block { margin-top: var(--space-4) !important; }
+          .person-page-edit-host #personGenealogyEvidenceSection [data-person-documentary-block],
+          .person-page-edit-host .person-page-inline-research-card > [data-person-documentary-block] { margin-top: 0 !important; }
+        ` });
+        const previous = await measure("consult");
+        await baseline.evaluate(node => node.remove());
+        assert.equal(previous.proofGap, 16, `V85 R110 ${scenario.label} consultation : référence V84 = 16 px`);
+        assert.equal(consultation.proofGap, 24, `V85 R110 ${scenario.label} consultation : 16 → 24 px`);
+        measurements.push({ width: scenario.width, mode: "consultation", before: previous.proofGap, after: consultation.proofGap });
+      }
+      if (scenario.expectedGap === null) {
+        const baseline = await page.addStyleTag({ content: `
+          #personPageResearch:has(> .person-detail-research-group) > .person-detail-documentary-block { margin-top: var(--space-4) !important; }
+          .person-page-edit-host #personGenealogyEvidenceSection [data-person-documentary-block] { margin-top: 0 !important; }
+        ` });
+        const previous = await measure("consult");
+        await baseline.evaluate(node => node.remove());
+        assert.equal(consultation.titleToInfo, previous.titleToInfo, "V85 : Informations seules inchangées en consultation");
+        measurements.push({ width: scenario.width, mode: "consultation-informations-seules", before: previous.titleToInfo, after: consultation.titleToInfo });
+      }
+      for (const gap of consultation.capsuleGaps) assert.equal(gap, 8, `V85 ${scenario.label} consultation : capsules espacées de 8 px`);
+
+      await page.locator("#personPageEditBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      const editing = await measure("edit");
+      assert.equal(editing.proofGap, scenario.expectedGap,
+        `V85 R110 ${scenario.label} modification : séparation attendue (${JSON.stringify(editing)})`);
+      if (scenario.expectedGap === 24) {
+        const baseline = await page.addStyleTag({ content: `
+          #personPageResearch > .person-detail-documentary-block { margin-top: var(--space-4) !important; }
+          .person-page-edit-host #personGenealogyEvidenceSection [data-person-documentary-block],
+          .person-page-edit-host .person-page-inline-research-card > [data-person-documentary-block] { margin-top: 0 !important; }
+        ` });
+        const previous = await measure("edit");
+        await baseline.evaluate(node => node.remove());
+        assert.equal(previous.proofGap, 16, `V85 R110 ${scenario.label} modification : référence V84 = 16 px`);
+        assert.equal(editing.proofGap, 24, `V85 R110 ${scenario.label} modification : 16 → 24 px`);
+        measurements.push({ width: scenario.width, mode: "modification", before: previous.proofGap, after: editing.proofGap });
+      }
+      if (scenario.expectedGap === null) {
+        const baseline = await page.addStyleTag({ content: `
+          #personPageResearch:has(> .person-detail-research-group) > .person-detail-documentary-block { margin-top: var(--space-4) !important; }
+          .person-page-edit-host #personGenealogyEvidenceSection [data-person-documentary-block] { margin-top: 0 !important; }
+        ` });
+        const previous = await measure("edit");
+        await baseline.evaluate(node => node.remove());
+        assert.equal(editing.titleToInfo, previous.titleToInfo, "V85 : Informations seules inchangées en modification");
+        measurements.push({ width: scenario.width, mode: "modification-informations-seules", before: previous.titleToInfo, after: editing.titleToInfo });
+      }
+      for (const gap of editing.capsuleGaps) assert.equal(gap, 8, `V85 ${scenario.label} modification : capsules espacées de 8 px`);
+      await page.locator('#personPageEditHost [data-close="personDialog"]').click();
+      await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    }
+    console.log(`V85 R110 mesures avant/après : ${JSON.stringify(measurements)}`);
+    assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
   } finally {
     await context?.close();
     await browser.close();
