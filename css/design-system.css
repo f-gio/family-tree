@@ -7749,7 +7749,7 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-page-inline-research-card .person-detail-research-delete:hover { border: 0; background: var(--color-danger-soft); }
 #personPageResearch .person-detail-research-delete:focus-visible,
 .person-page-inline-research-card .person-detail-research-delete:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-.person-detail-legacy-attestation-link { align-self: flex-start; padding: 0; border: 0; background: transparent; color: var(--color-text); font: inherit; font-weight: var(--weight-semibold); text-align: left; cursor: pointer; }
+.person-detail-legacy-attestation-link { align-self: flex-start; min-height: var(--control-touch); padding-inline: var(--space-3); border: 0; background: transparent; color: var(--color-text); font: inherit; font-weight: var(--weight-semibold); text-align: left; cursor: pointer; }
 .person-detail-legacy-attestation-link:hover { color: var(--color-brand); text-decoration: underline; }
 .person-detail-legacy-attestation-link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .person-detail-research-delete .ui-icon { width: 1.125rem; height: 1.125rem; }

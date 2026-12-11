@@ -47,7 +47,9 @@ import { mergeProfessionViews } from "./genealogy-facts.js";
 import { buildFactIdentityId } from "./genealogy-identities.js";
 import { createGenealogyProof, transitionProofStatus, validateGenealogyProof, PROOF_SCOPES } from "./genealogy-proofs.js";
 import {
+  genealogyLegacyAttestations,
   genealogyLegacyAttestationsForPerson,
+  genealogyLegacyAttestationsForDocument,
   genealogyProofsForPerson,
   genealogyProofsForFact,
   genealogyPersonIdsForDocument
@@ -2495,11 +2497,55 @@ function journeyLegacyAttestationLabel(row) {
   if (row.factType !== "event") {
     return ({ birth: "Naissance", death: "Décès", marriage: "Mariage", residence: "Résidence", profession: "Profession" })[row.factType] || "Justificatif";
   }
-  const event = activePersonPageItem?.lifeEvents?.find(value => value.id === row.entryId)
-    || person(row.ownerId)?.lifeEvents?.find(value => value.id === row.entryId);
+  const event = person(row.ownerId)?.lifeEvents?.find(value => value.id === row.entryId)
+    || activePersonPageItem?.lifeEvents?.find(value => value.id === row.entryId);
   if (!event) return "Événement de vie";
   if (event.kind === "other" && event.label?.trim()) return event.label.trim();
   return lifeEventKindLabel(event.kind) || event.label?.trim() || "Événement de vie";
+}
+
+function legacyAttestationOwnerLabel(row) {
+  if (row.ownerKind === "family") {
+    const family = families.find(value => value.id === row.ownerId);
+    return (family?.partnerIds || []).map(id => journeyPersonLabel(person(id))).filter(Boolean).join(" · ");
+  }
+  return journeyPersonLabel(person(row.ownerId));
+}
+
+function legacyAttestationReadCard(row, { documentId = "" } = {}) {
+  const label = journeyLegacyAttestationLabel(row);
+  const owner = legacyAttestationOwnerLabel(row);
+  const date = row.attestation?.date ? formatLifeDate(row.attestation.date) : "";
+  const documentLinks = documentId ? "" : journeyDocumentLinks(row.attestation?.documentIds || []);
+  return `<article class="person-detail-research-card person-detail-research-card--legacy" data-legacy-attestation="${esc(row.key)}">
+    <button class="btn person-detail-legacy-attestation-link" type="button" data-view-legacy-attestation="${esc(row.key)}">${esc(label)}</button>
+    <span class="person-detail-research-meta">${date ? `Justificatif historique · ${esc(date)}` : "Justificatif historique"}</span>
+    ${owner ? `<span class="card-meta">Personne ou foyer : ${esc(owner)}</span>` : ""}
+    ${row.attestation?.comment ? `<span class="card-meta">${esc(row.attestation.comment)}</span>` : ""}
+    ${documentLinks ? `<div class="person-detail-research-references">${documentLinks}</div>` : ""}
+  </article>`;
+}
+
+function legacyAttestationsNotCoveredByProofs(rows, proofs) {
+  const proofById = new Map((proofs || []).map(record => [
+    record.id || genealogyRecordData(record).id,
+    genealogyRecordData(record)
+  ]));
+  return rows.flatMap(row => {
+    const attestation = row.attestation || {};
+    const covered = (attestation.proofIds || []).filter(id => proofById.has(id));
+    const coveredDocuments = new Set(covered.map(id => proofById.get(id)?.documentId).filter(Boolean));
+    const remaining = {
+      ...attestation,
+      documentIds: (attestation.documentIds || []).filter(id => !coveredDocuments.has(id)),
+      proofIds: (attestation.proofIds || []).filter(id => !proofById.has(id))
+    };
+    const hasIndependentReference = Boolean(
+      remaining.documentIds.length || (attestation.sourceIds || []).length || remaining.proofIds.length
+      || String(attestation.comment || "").trim() || attestation.date
+    );
+    return hasIndependentReference ? [{ ...row, attestation: remaining }] : [];
+  });
 }
 
 /* R88-B : libellé de fait à partir d'un type de preuve. Le type machine porte
@@ -3224,10 +3270,12 @@ function stagePersonPageProofRemoval(proofId) {
    sujets) n'ajoute pas de seconde carte ; toute partie indépendante reste
    visible. */
 function openPersonLegacyAttestation(key) {
-  const row = activePersonPageItem
-    ? genealogyLegacyAttestationsForPerson(activePersonPageItem, families).find(value => value.key === key)
-    : null;
+  const row = genealogyLegacyAttestations(people, families).find(value => value.key === key);
   if (!row) return toast("Ce justificatif historique n’est plus disponible.", "error");
+  openLegacyAttestationRow(row);
+}
+
+function openLegacyAttestationRow(row, returnContext = null) {
   /* Objet de lecture éphémère : l’attestation imbriquée reste la seule donnée
      persistée; aucune preuve ni identifiant généalogique n’est créé. */
   const item = {
@@ -3236,7 +3284,7 @@ function openPersonLegacyAttestation(key) {
     data: { factType: row.factType, factId: row.key },
     legacyAttestation: { row }
   };
-  renderProofPage(item, personPageContext());
+  renderProofPage(item, returnContext || proofPageReturnContextFor(item));
 }
 
 function proofCoversAssertion(proofData, data) {
@@ -13271,6 +13319,25 @@ function renderResearchProofs(panel, queryText) {
       && (!researchProofFilters.qualification || data.relation === researchProofFilters.qualification)
       && (!queryText || label.includes(queryText));
   });
+  const legacyRows = legacyAttestationsNotCoveredByProofs(
+    genealogyLegacyAttestations(people, families), genealogyRecords.genealogyProofs
+  ).filter(row => {
+    const attestation = row.attestation || {};
+    const personIds = row.ownerKind === "family"
+      ? families.find(family => family.id === row.ownerId)?.partnerIds || []
+      : [row.ownerId];
+    if (researchProofFilters.person && !personIds.includes(researchProofFilters.person)) return false;
+    if (researchProofFilters.document && !(attestation.documentIds || []).includes(researchProofFilters.document)) return false;
+    /* Les attestations anciennes ne portent pas d'identifiant formel de fait
+       ni de qualification : ne pas leur inventer une correspondance. */
+    if (researchProofFilters.fact || researchProofFilters.qualification) return false;
+    const label = searchable([
+      journeyLegacyAttestationLabel(row), attestation.date, attestation.comment,
+      ...personIds.map(id => journeyPersonLabel(person(id))),
+      ...(attestation.documentIds || []).map(genealogyDocumentLabel)
+    ].filter(Boolean).join(" "));
+    return !queryText || label.includes(queryText);
+  });
   const select = (key, label, options) => `<label>${label}<select class="field" data-proof-filter="${key}">
     <option value="">Tous</option>${options.map(([value, text]) => `<option value="${esc(value)}"${researchProofFilters[key] === value ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
   const controls = `<div class="research-tabs">
@@ -13279,7 +13346,7 @@ function renderResearchProofs(panel, queryText) {
     ${select("document", "Document", documents.map(item => [item.id, documentDisplayLabel(item)]))}
     ${select("qualification", "Qualification", [...new Set(genealogyRecords.genealogyProofs.map(proof => genealogyRecordData(proof).relation).filter(Boolean))].map(value => [value, PROOF_RELATION_LABELS[value] || value]))}
   </div>`;
-   panel.innerHTML = `<section class="research-information-content">${controls}<div class="research-information-list">${proofs.length ? proofs.map(record => {
+   panel.innerHTML = `<section class="research-information-content">${controls}<div class="research-information-list">${proofs.length || legacyRows.length ? [...proofs.map(record => {
     const data = genealogyRecordData(record);
     const title = proofFactLabel(data.factType) || "Justificatif";
     const peopleText = genealogyPersonNames(data.personIds).join(", ");
@@ -13293,8 +13360,9 @@ function renderResearchProofs(panel, queryText) {
       ${peopleText ? `<p class="card-meta">Personnes : ${esc(peopleText)}</p>` : ""}
       ${documentText ? `<p class="card-meta">Document : ${esc(documentText)}</p>` : ""}
       ${citedAssertion}</article>`;
-   }).join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
-   $("genealogyStatus").textContent = `${proofs.length} justificatif${proofs.length > 1 ? "s" : ""}`;
+   }), ...legacyRows.map(row => legacyAttestationReadCard(row))].join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
+   const resultCount = proofs.length + legacyRows.length;
+   $("genealogyStatus").textContent = `${resultCount} justificatif${resultCount > 1 ? "s" : ""}`;
    applyResearchDisplayMode(panel);
 }
 
@@ -13960,10 +14028,8 @@ function refreshOpenProofPage() {
     return renderDocumentaryInfoPage(model, proofPageReturnContext, true);
   }
   if (activeProofPageItem.legacyAttestation) {
-    const row = activePersonPageItem
-      ? genealogyLegacyAttestationsForPerson(activePersonPageItem, families)
-        .find(value => value.key === activeProofPageItem.legacyAttestation.row.key)
-      : null;
+    const row = genealogyLegacyAttestations(people, families)
+      .find(value => value.key === activeProofPageItem.legacyAttestation.row.key);
     if (!row) return returnFromProofPage();
     return renderProofPage({ ...activeProofPageItem, legacyAttestation: { row } });
   }
@@ -20681,6 +20747,11 @@ function renderUnifiedDocumentDetails(item) {
      leur rangée (lien explicite `assertionId`) ; le sous-bloc ne répète que
      les justificatifs historiques sans information associée. */
   const standaloneProofs = linkedProofs.filter(proof => !genealogyRecordData(proof).assertionId);
+  const legacyDocumentRows = proofState === "ready" && loadedPeople
+    ? legacyAttestationsNotCoveredByProofs(
+      genealogyLegacyAttestationsForDocument(item.id, people, families), linkedProofs
+    )
+    : [];
   const proofMarkup = proofState === "loading"
     ? `<p class="document-unified-notice" role="status">Chargement des justificatifs…</p>`
     : proofState === "unavailable"
@@ -20709,8 +20780,8 @@ function renderUnifiedDocumentDetails(item) {
    const collectActions = `<div class="document-unified-section-head"><div class="document-unified-section-title"><h4>Recherches</h4><div class="document-analysis-state">${analysisLabel}${exploitationHtml}</div></div><div class="document-unified-section-actions">${approvedUser ? `<button class="btn small contextual-action" type="button" data-collect-from-document="${esc(item.id)}">${icon("plus")}<span>Ajouter</span></button>` : ""}</div></div>`;
   const associationsLoading = !loadedPeople || sourceState === "loading" || proofState === "loading";
   const loadingNotice = associationsLoading ? `<p class="document-unified-notice document-associations-loading" role="status" aria-live="polite">Chargement des associations…</p>` : "";
-   const proofSection = proofMarkup
-     ? `<div class="person-detail-research-group" aria-labelledby="documentStandaloneProofsHeading"><h5 id="documentStandaloneProofsHeading">Justificatifs</h5><div class="person-detail-research-list">${proofMarkup}</div></div>`
+   const proofSection = proofMarkup || legacyDocumentRows.length
+     ? `<div class="person-detail-research-group" aria-labelledby="documentStandaloneProofsHeading"><h5 id="documentStandaloneProofsHeading">Justificatifs</h5><div class="person-detail-research-list">${proofMarkup}${legacyDocumentRows.map(row => legacyAttestationReadCard(row, { documentId: item.id })).join("")}</div></div>`
      : "";
    $("viewerDocumentDetailsContent").innerHTML = `${transcriptionCard}${loadingNotice}<section class="document-unified-section"><h4>Personnes concernées</h4>${peopleMarkup}</section><section class="document-unified-section"><h4>Autres personnes mentionnées</h4>${mentionsMarkup}</section><section class="document-unified-section">${collectActions}${proofSection}${assertionBlock}</section><section class="document-unified-section">${sourceHead}${sourceMarkup}</section>${historicalGrid ? `<section class="document-unified-section document-historical-details"><h4>Informations historiques</h4>${historicalGrid}</section>` : ""}${mobileFileDetails}`;
   $("viewerFileMetadata").innerHTML = desktopMetadata;

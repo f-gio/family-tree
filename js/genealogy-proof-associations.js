@@ -74,6 +74,29 @@ export function genealogyLegacyAttestationsForPerson(person, families = []) {
   return rows;
 }
 
+/** Toutes les attestations historiques une seule fois, sans répéter un foyer
+ * pour chacun de ses partenaires. */
+export function genealogyLegacyAttestations(people = [], families = []) {
+  const rows = [];
+  for (const person of Array.isArray(people) ? people : []) {
+    if (!person?.id) continue;
+    rows.push(...genealogyLegacyAttestationsForPerson(person, []));
+  }
+  for (const family of Array.isArray(families) ? families : []) {
+    if (!family?.id) continue;
+    rows.push(...legacyAttestationRows(family, "family", family.id, "marriageAttestations", "marriage"));
+  }
+  return rows;
+}
+
+/** Projection ciblée sur les références documentIds réellement persistées. */
+export function genealogyLegacyAttestationsForDocument(documentId, people = [], families = []) {
+  if (typeof documentId !== "string" || !documentId) return [];
+  return genealogyLegacyAttestations(people, families)
+    .filter(row => Array.isArray(row.attestation?.documentIds)
+      && row.attestation.documentIds.includes(documentId));
+}
+
 /**
  * Renvoie les justificatifs associés à une personne depuis leurs liens
  * explicites actuels, leurs attestations imbriquées historiques ou une union
