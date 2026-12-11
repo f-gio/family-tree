@@ -2480,19 +2480,17 @@ function personPageLegacyAttestationMarkup(row) {
   const attestation = row.attestation;
   const sources = journeySourceLinks(activePersonPageItem, attestation.sourceIds, "source");
   const proofs = journeySourceLinks(activePersonPageItem, attestation.proofIds, "proof");
-  const documentsMarkup = journeyDocumentLinks(attestation.documentIds);
+  const documentsMarkup = journeyDocumentLinks([...new Set(attestation.documentIds || [])]);
   const references = [documentsMarkup, sources, proofs].filter(Boolean).join("");
   const editable = personPageInlineEditing && isAdminUser();
-  const details = editable
-    ? `${attestation.comment ? `<span class="card-meta">${esc(attestation.comment)}</span>` : ""}${references ? `<div class="person-detail-research-references">${references}</div>` : ""}`
-    : "";
+  const details = `${attestation.comment ? `<span class="card-meta">${esc(attestation.comment)}</span>` : ""}${references ? `<div class="person-detail-research-references">${references}</div>` : ""}`;
   const ownerEntryId = ["birth", "death"].includes(row.factType) ? row.ownerId
     : row.ownerKind === "family" ? row.ownerId : row.entryId;
   const actionId = `${row.factType}:${ownerEntryId}:${attestation.id}`;
   const actions = editable
-    ? `<button class="btn small" type="button" data-journey-attestation-edit="${esc(actionId)}" data-legacy-attestation-edit>Modifier</button><button class="btn icon-btn person-detail-research-delete" type="button" data-journey-attestation-delete="${esc(actionId)}" aria-label="Supprimer le justificatif de ${esc(label)}" title="Supprimer le justificatif">${icon("trash")}</button>`
+    ? `<button class="btn icon-btn person-detail-research-edit" type="button" data-journey-attestation-edit="${esc(actionId)}" data-legacy-attestation-edit aria-label="Modifier le justificatif de ${esc(label)}" title="Modifier le justificatif">${icon("edit")}</button><button class="btn icon-btn person-detail-research-delete" type="button" data-journey-attestation-delete="${esc(actionId)}" aria-label="Supprimer le justificatif de ${esc(label)}" title="Supprimer le justificatif">${icon("trash")}</button>`
     : "";
-  return legacyAttestationCapsule(row, { actions, details });
+  return legacyAttestationCapsule(row, { actions, details, editing: editable });
 }
 
 function journeyLegacyAttestationLabel(row) {
@@ -2516,17 +2514,46 @@ function legacyAttestationOwnerLabel(row) {
 
 /* L’attestation historique ne porte une date exploitable que si son format
    structuré est valide. Ne jamais convertir une valeur scalaire en date. */
-function legacyAttestationDate(row) {
-  const value = row.attestation?.date;
+function legacyAttestationDateValue(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const normalized = normalizeLifeDate(value);
   return normalized.type === "unknown" ? null : normalized;
 }
 
-function legacyAttestationCapsule(row, { documentId = "", actions = "", details = "" } = {}) {
+function legacyAttestationNeedsDateReview(row) {
+  const date = row?.attestation?.date;
+  if (row?.factType !== "event" || date?.type !== "exact" || date.value !== "0001-01-01") return false;
+  const event = person(row.ownerId)?.lifeEvents?.find(value => value.id === row.entryId)
+    || activePersonPageItem?.lifeEvents?.find(value => value.id === row.entryId);
+  return event?.kind === "military";
+}
+
+function legacyAttestationDate(row) {
+  if (legacyAttestationNeedsDateReview(row)) return null;
+  return legacyAttestationDateValue(row.attestation?.date);
+}
+
+function legacyAttestationDateLabel(row) {
+  if (legacyAttestationNeedsDateReview(row)) return "Date à vérifier";
+  return formatLifeDate(legacyAttestationDate(row));
+}
+
+function legacyAttestationQualification(attestation) {
+  const relation = attestation?.relation;
+  return Object.hasOwn(PROOF_RELATION_LABELS, relation)
+    ? documentaryQualificationMarkup(relation)
+    : "";
+}
+
+function legacyAttestationRelation(attestation) {
+  const relation = attestation?.relation;
+  return Object.hasOwn(PROOF_RELATION_LABELS, relation) ? relation : "";
+}
+
+function legacyAttestationCapsule(row, { documentId = "", actions = "", details = "", editing = false } = {}) {
   const attestation = row.attestation || {};
   const label = journeyLegacyAttestationLabel(row);
-  const date = legacyAttestationDate(row);
+  const dateLabel = legacyAttestationDateLabel(row);
   const documentLabels = [...new Set((attestation.documentIds || [])
     .filter(id => id && id !== documentId).map(genealogyDocumentLabel).filter(Boolean))];
   const owner = legacyAttestationOwnerLabel(row);
@@ -2534,12 +2561,13 @@ function legacyAttestationCapsule(row, { documentId = "", actions = "", details 
   const document = subtitle
     ? `<span class="person-detail-research-document">${icon("document")}<span>${esc(subtitle)}</span></span>`
     : "";
-  const value = date ? documentaryValueMarkup(label, date) : esc(label);
+  const value = dateLabel ? documentaryValueMarkup(label, dateLabel) : esc(label);
+  const qualification = legacyAttestationQualification(attestation);
   const indicator = actions
     ? `<span class="person-detail-research-actions person-detail-research-action">${actions}</span>`
     : `<button class="btn icon-btn person-detail-research-action person-detail-research-chevron" type="button" data-view-legacy-attestation="${esc(row.key)}" aria-label="Consulter le justificatif : ${esc(label)}" title="Consulter"><span aria-hidden="true">›</span></button>`;
-  return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--legacy" data-legacy-attestation="${esc(row.key)}">
-    <span class="person-detail-research-information">${value}</span>${document}
+  return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--legacy${qualification ? "" : " person-detail-research-card--legacy-unqualified"}${editing ? " person-detail-research-card--editing" : ""}" data-legacy-attestation="${esc(row.key)}">
+    <span class="person-detail-research-information">${value}</span>${document}${qualification ? `<span class="person-detail-research-qualification">${qualification}</span>` : ""}
     ${indicator}${details ? `<div class="person-detail-research-info-footer">${details}</div>` : ""}
   </article>`;
 }
@@ -3831,10 +3859,16 @@ function journeyPendingFactLinks(item, factIds) {
 function journeyAttestationRowsMarkup(kind, entry, item, { editable = false } = {}) {
   const attestations = lifeAttestations(entry);
   const editingAttestation = journeyEditor?.type === "attestation" && journeyEditor.entryKind === kind && journeyEditor.entryId === entry.id;
-  const rows = attestations.map(attestation => `<div class="life-attestation">
-    <div class="life-attestation-head"><strong>${esc(formatLifeDate(attestation.date))}</strong>${attestation.comment ? `<span class="life-entry-meta">${esc(attestation.comment)}</span>` : ""}</div>
-    <div class="life-attestation-links">${journeyDocumentLinks(attestation.documentIds)}${journeySourceLinks(item, attestation.sourceIds, "source")}${journeySourceLinks(item, attestation.proofIds, "proof")}${editable ? `<button class="btn small" type="button" data-journey-attestation-edit="${kind}:${esc(entry.id)}:${esc(attestation.id)}">Modifier</button><button class="btn icon-btn life-delete-icon" type="button" aria-label="Supprimer l’attestation du ${esc(formatLifeDate(attestation.date))}" title="Supprimer l’attestation" data-journey-attestation-delete="${kind}:${esc(entry.id)}:${esc(attestation.id)}">${icon("trash")}</button>` : ""}</div>
-  </div>`).join("");
+  const rows = attestations.map(attestation => {
+    const attestationDate = legacyAttestationDateLabel({
+      factType: ["event", "life-event-panel"].includes(kind) ? "event" : kind,
+      entryId: entry.id, ownerId: item.id, attestation
+    });
+    return `<div class="life-attestation">
+      <div class="life-attestation-head"><strong>${esc(attestationDate)}</strong>${attestation.comment ? `<span class="life-entry-meta">${esc(attestation.comment)}</span>` : ""}</div>
+      <div class="life-attestation-links">${journeyDocumentLinks([...new Set(attestation.documentIds || [])])}${journeySourceLinks(item, attestation.sourceIds, "source")}${journeySourceLinks(item, attestation.proofIds, "proof")}${editable ? `<button class="btn small" type="button" data-journey-attestation-edit="${kind}:${esc(entry.id)}:${esc(attestation.id)}">Modifier</button><button class="btn icon-btn life-delete-icon" type="button" aria-label="Supprimer l’attestation du ${esc(attestationDate)}" title="Supprimer l’attestation" data-journey-attestation-delete="${kind}:${esc(entry.id)}:${esc(attestation.id)}">${icon("trash")}</button>` : ""}</div>
+    </div>`;
+  }).join("");
   const form = editable && editingAttestation ? journeyAttestationFormMarkup(item, entry, attestations.find(value => value.id === journeyEditor.attId) || null) : "";
   const entryKind = kind === "life-event-panel" ? "event" : kind;
   const proofIds = kind === "life-event-panel" ? []
@@ -13363,9 +13397,12 @@ function renderResearchProofs(panel, queryText) {
     if (researchProofFilters.document && !(attestation.documentIds || []).includes(researchProofFilters.document)) return false;
     /* Les attestations anciennes ne portent pas d'identifiant formel de fait
        ni de qualification : ne pas leur inventer une correspondance. */
-    if (researchProofFilters.fact || researchProofFilters.qualification) return false;
+    if (researchProofFilters.fact) return false;
+    if (researchProofFilters.qualification
+      && legacyAttestationRelation(attestation) !== researchProofFilters.qualification) return false;
     const label = searchable([
-      journeyLegacyAttestationLabel(row), formatLifeDate(legacyAttestationDate(row)), attestation.comment,
+       journeyLegacyAttestationLabel(row), legacyAttestationDateLabel(row),
+      PROOF_RELATION_LABELS[legacyAttestationRelation(attestation)], attestation.comment,
       ...personIds.map(id => journeyPersonLabel(person(id))),
       ...(attestation.documentIds || []).map(genealogyDocumentLabel)
     ].filter(Boolean).join(" "));
@@ -13377,7 +13414,10 @@ function renderResearchProofs(panel, queryText) {
     ${select("person", "Personne", people.map(item => [item.id, nameOf(item.id)]))}
     ${select("fact", "Fait", genealogyRecords.genealogyFacts.map(fact => [fact.id, proofFactLabel(genealogyRecordData(fact).factType)]))}
     ${select("document", "Document", documents.map(item => [item.id, documentDisplayLabel(item)]))}
-    ${select("qualification", "Qualification", [...new Set(genealogyRecords.genealogyProofs.map(proof => genealogyRecordData(proof).relation).filter(Boolean))].map(value => [value, PROOF_RELATION_LABELS[value] || value]))}
+    ${select("qualification", "Qualification", [...new Set([
+      ...genealogyRecords.genealogyProofs.map(proof => genealogyRecordData(proof).relation),
+      ...genealogyLegacyAttestations(people, families).map(row => legacyAttestationRelation(row.attestation))
+    ].filter(value => Object.hasOwn(PROOF_RELATION_LABELS, value)))].map(value => [value, PROOF_RELATION_LABELS[value]]))}
   </div>`;
    panel.innerHTML = `<section class="research-information-content">${controls}<div class="research-information-list">${proofs.length || legacyRows.length ? [...proofs.map(record => {
     const data = genealogyRecordData(record);
@@ -13704,7 +13744,8 @@ function legacyAttestationProofPageMarkup(item) {
   const { row } = item.legacyAttestation;
   const attestation = row.attestation || {};
   const historicalDate = legacyAttestationDate(row);
-  const date = historicalDate ? formatLifeDate(historicalDate) : "";
+  const dateNeedsReview = legacyAttestationNeedsDateReview(row);
+  const date = dateNeedsReview ? "Date à vérifier" : historicalDate ? formatLifeDate(historicalDate) : "";
   const owner = row.ownerKind === "family"
     ? families.find(value => value.id === row.ownerId)
     : person(row.ownerId);
@@ -13718,6 +13759,9 @@ function legacyAttestationProofPageMarkup(item) {
   const facts = [
     `<div class="document-unified-fact"><strong>Fait concerné</strong><span>${esc(journeyLegacyAttestationLabel(row))}</span></div>`,
     date ? `<div class="document-unified-fact"><strong>Date attestée</strong><span>${esc(date)}</span></div>` : "",
+    dateNeedsReview ? `<div class="document-unified-fact"><strong>Valeur enregistrée</strong><span>${esc(attestation.date.value)} (${esc(attestation.date.type)})</span></div>` : "",
+    legacyAttestationQualification(attestation)
+      ? `<div class="document-unified-fact"><strong>Qualification</strong><span>${legacyAttestationQualification(attestation)}</span></div>` : "",
     attestation.comment ? `<div class="document-unified-fact document-unified-fact--wide"><strong>Commentaire</strong><span>${esc(attestation.comment)}</span></div>` : ""
   ].filter(Boolean).join("");
   const documentIds = [...new Set((attestation.documentIds || []).filter(id => typeof id === "string" && id))];

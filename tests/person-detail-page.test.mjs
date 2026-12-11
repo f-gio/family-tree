@@ -2227,8 +2227,14 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       `R58 : les associations préparées depuis Recherches apparaissent immédiatement avant Enregistrer (${JSON.stringify(pendingResearchState)})`);
     assert.equal(await page.locator("#personGenealogyEvidenceSection .person-detail-research-card--pending").count(), 2,
       "R58 : les deux cartes préparées sont rendues dans la section Recherches de la fiche en modification");
-    assert.equal(await page.locator("#personGenealogyEvidenceSection .person-detail-research-card--proof").count(), 3,
-      "R58 : la preuve déjà persistée coexiste avec les deux cartes en brouillon");
+    const proofCardsAfterContext = await page.locator("#personGenealogyEvidenceSection .person-detail-research-card--proof").evaluateAll(nodes =>
+      nodes.map(node => ({ legacy: node.dataset.legacyAttestation || "", pending: node.classList.contains("person-detail-research-card--pending"), proof: node.dataset.viewProof || "" })));
+    assert.equal(proofCardsAfterContext.length, 5,
+      `R58 : une preuve persistée, deux attestations legacy indépendantes et deux cartes en brouillon coexistent (${JSON.stringify(proofCardsAfterContext)})`);
+    assert.equal(proofCardsAfterContext.filter(card => card.pending).length, 2,
+      "R58 : les deux cartes en brouillon restent distinctes des données persistées");
+    assert.equal(proofCardsAfterContext.filter(card => card.legacy).length, 2,
+      "R89 : les deux attestations legacy conservées restent visibles en coexistence");
     assert.equal(await page.evaluate(() => window.__personPageTest.proofCreates.length), 0,
       "R58 : le rendu immédiat du brouillon n’écrit aucune preuve officielle");
     assert.ok(pendingContext.every(item => item.relation === "supports"),
@@ -4555,7 +4561,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     for (const [id, label] of [
       ["r67-comment", /Note legacy conservée/],
       ["r67-date", /1900/],
-      ["r67-source", /Justificatif associé/]
+      ["r67-source", /Source legacy synthétique/]
     ]) {
       const card = page.locator(`#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::${id}"]`);
       assert.equal(await card.count(), 1, `R67 : la variante ${id} reste une carte distincte`);

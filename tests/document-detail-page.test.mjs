@@ -69,10 +69,11 @@ window.__documentPageTest = {
           { id: "doc-assertion-revision", objectId: "doc-assertion-fixture", authorUid: "admin-fixture", createdAt: "2026-01-01T10:00:00.000Z", data: assertionData },
           { id: "doc-autonomous-assertion-revision", objectId: "doc-autonomous-assertion-fixture", authorUid: "admin-fixture", createdAt: "2026-01-02T10:00:00.000Z", data: autonomousAssertionData }
        ], genealogyFacts: [], genealogyFactRevisions: [],
-      genealogyProposals: [], genealogyEvents: [], genealogyNotifications: []
+      genealogyProposals: [], genealogyEvents: [], documentPersonMentions: [], documentPersonMentionKeys: [], genealogyNotifications: []
     };
     genealogyLoaded = true;
-    genealogyCollectionsLoaded = new Set(["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "genealogyNotifications"]);
+    genealogyCollectionErrors.clear();
+    genealogyCollectionsLoaded = new Set(["sourceDocuments", "sourceRevisions", "transcriptionHeads", "transcriptionRevisions", "genealogyProofs", "genealogyProofRevisions", "factConclusions", "conclusionRevisions", "genealogyAssertions", "genealogyAssertionRevisions", "genealogyFacts", "genealogyFactRevisions", "genealogyProposals", "genealogyEvents", "documentPersonMentions", "documentPersonMentionKeys", "genealogyNotifications"]);
     currentUserProfile = { role: "admin" };
     renderGenealogyWorkspace();
   },
@@ -266,6 +267,55 @@ window.__documentPageTest = {
 const __realShowAuthPanel = showAuthPanel;
 showAuthPanel = panel => { if (panel === "app") __realShowAuthPanel(panel); };
 `;
+
+test("V89 ciblé : suppression d’un document lié ne retire ni ses liens ni ses justificatifs", async t => {
+  let browser;
+  try { browser = await chromium.launch({ headless: true }); }
+  catch (error) { t.skip(`Chromium indisponible : ${error.message}`); return; }
+  const server = await startStaticServer(ROOT);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  const dialogs = [];
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("gstatic.com")
+      ? route.continue()
+      : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForFunction(() => typeof window.__documentPageTest === "object");
+    await page.evaluate(() => { window.__documentPageTest.show("directory"); window.__documentPageTest.seed(); });
+    await page.evaluate(() => window.__documentPageTest.openFromDirectory());
+    await page.waitForFunction(() => !document.getElementById("documentDetailView").hidden);
+    const before = await page.evaluate(() => window.__documentPageTest.state());
+    assert.equal(before.documentsCount, 1);
+    assert.equal(before.sourceCount, 1);
+    assert.equal(before.proofCount, 1);
+    await page.locator("#documentPageActionsBtn").click();
+    await page.waitForFunction(() => document.getElementById("documentPageActions")?.open === true);
+    const menuActions = await page.locator("#documentPageActionsMenu [data-document-page-action]").evaluateAll(nodes =>
+      nodes.map(node => node.dataset.documentPageAction));
+    assert.deepEqual(menuActions, ["download", "delete"],
+      "supprimer le document est distinct du retrait d’un lien ou d’un justificatif");
+    await page.locator('#documentPageActionsMenu [data-document-page-action="delete"]').click();
+    await page.waitForFunction(() => document.getElementById("toastMessage").textContent.includes("référencé"));
+    const after = await page.evaluate(() => window.__documentPageTest.state());
+    assert.equal(dialogs.length, 0, "une suppression référencée est refusée avant confirmation destructive");
+    assert.equal(after.documentsCount, 1, "le document original est conservé");
+    assert.equal(after.sourceCount, before.sourceCount, "la référence Source n’est pas dissociée par une tentative de suppression");
+    assert.equal(after.proofCount, before.proofCount, "le justificatif reste distinct et présent");
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
 
 test("la page Document restitue ses origines et conserve les parcours métier", async t => {
   let browser;

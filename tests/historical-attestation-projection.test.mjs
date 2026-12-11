@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { AUTH_BOOTSTRAP_PATCH, ROOT, startStaticServer } from "./helpers.mjs";
@@ -11,20 +11,20 @@ const hooks = `
 window.__historicalProjection = {
   show(view = "genealogy") { $("authScreen").hidden = true; $("topbar").hidden = false; setView(view); },
   seed() {
-    const documentItem = { id: "hist-doc", title: "Registre ancien", type: "Acte", fileName: "registre.pdf", mimeType: "application/pdf", personIds: [] };
+    const documentItem = { id: "hist-doc", title: "Registre ancien très long — série paroissiale et archives communales de Varese", type: "Acte", fileName: "registre.pdf", mimeType: "application/pdf", personIds: [] };
     const personItem = {
       id: "hist-person", firstName: "Ada", lastName: "Test", birthDate: "1890", deathDate: "",
       birthAttestations: [
         { id: "covered", documentIds: ["hist-doc"], proofIds: ["modern-proof"] },
         { id: "archived-link", documentIds: ["hist-doc"], proofIds: ["old-proof"] },
-        { id: "first", date: { type: "year", year: 1 }, documentIds: ["hist-doc"], comment: "Attestation distincte A" },
-        { id: "second", documentIds: ["hist-doc"], comment: "Attestation distincte B" }
+         { id: "first", date: { type: "year", year: 1 }, relation: "supports", documentIds: ["hist-doc", "hist-doc"], comment: "Attestation distincte A" },
+        { id: "second", date: { type: "unknown" }, documentIds: ["hist-doc"], comment: "Attestation distincte B" }
       ],
       deathAttestations: [], residences: [], professions: [],
       lifeEvents: [{
         id: "hist-military", kind: "military", dateInfo: { type: "year", year: 1914 },
         attestations: [{
-          id: "military-attestation", date: { type: "year", year: 1914 },
+          id: "military-attestation", date: { type: "exact", value: "0001-01-01" },
           documentIds: ["hist-doc"], comment: "Attestation de service militaire"
         }]
       }],
@@ -38,8 +38,9 @@ window.__historicalProjection = {
       sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [],
       genealogyProofs: [
         { id: "modern-proof", data: {
-          id: "modern-proof", factId: "birth-fact", factType: "birth", personIds: ["hist-person"],
-          documentId: "hist-doc", relation: "supports", technicalStatus: "active", sourceValue: "1890"
+         id: "modern-proof", factId: "birth-fact", factType: "birth", personIds: ["hist-person"],
+           documentId: "hist-doc", relation: "supports", technicalStatus: "active", sourceValue: "1890",
+           referenceDateInfo: { type: "exact", value: "0001-01-01" }
         } },
         { id: "old-proof", data: {
           id: "old-proof", factId: "old-birth-fact", factType: "birth", personIds: ["hist-person"],
@@ -66,6 +67,18 @@ window.__historicalProjection = {
     renderPersonPage(item, { kind: "view", view: "directory" });
     return $("personPageContent").innerText;
   },
+  enableAdmin() { currentUserProfile = { role: "admin", status: "approved" }; },
+  async openPersonEdit() {
+    renderPersonPage(people[0], { kind: "view", view: "directory" });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    $("personPageEditBtn").click();
+  },
+  cancelState() {
+    return {
+      sourceComment: people[0].birthAttestations.find(value => value.id === "first").comment,
+      updates: window.__personPageUpdates?.length || 0
+    };
+  },
   renderDocument() {
     renderUnifiedDocumentDetails(documents[0]);
     $("viewerDocumentDetails").hidden = false;
@@ -73,9 +86,10 @@ window.__historicalProjection = {
     return $("viewerDocumentDetailsContent").innerText;
   },
   renderResearch() {
-    const panel = document.createElement("div");
-    renderResearchProofs(panel, "");
-    $("genealogyView").append(panel);
+    setView("genealogy");
+    activeResearchTab = "proofs";
+    renderGenealogyWorkspace();
+    const panel = $("genealogyResults");
     return {
       text: panel.innerText, count: $("genealogyStatus").textContent, html: panel.innerHTML,
       sourceRows: genealogyLegacyAttestations(people, families).map(row => row.key),
@@ -87,6 +101,7 @@ window.__historicalProjection = {
     return document.querySelector('[data-research-count="proofs"]')?.textContent || "";
   },
   setFilters(filters) { Object.assign(researchProofFilters, filters); },
+  showProofs() { activeResearchTab = "proofs"; renderGenealogyWorkspace(); },
   legacyKey(id) {
     return genealogyLegacyAttestations(people, families).find(row => row.attestation.id === id)?.key || "";
   },
@@ -96,6 +111,7 @@ window.__historicalProjection = {
       detailVisible: !$("proofDetailView").hidden,
       detailTitle: $("proofPageTitle").textContent,
       detailText: $("proofPageContent").innerText,
+      militaryAttestationDate: structuredClone(people[0].lifeEvents[0].attestations[0].date),
       actionCount: $("proofPageActionsMenu").querySelectorAll("[data-genealogy-item-action]").length,
       horizontalOverflow: document.documentElement.scrollWidth > innerWidth
     };
@@ -146,6 +162,13 @@ async function fixture(t) {
   return { page, context, browser, server };
 }
 
+async function capture(page, name) {
+  const directory = process.env.HISTORICAL_PROJECTION_CAPTURE_DIR;
+  if (!directory) return;
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({ path: resolve(directory, name), fullPage: true });
+}
+
 test("restitution historique Personne, Document, Recherches et accès au détail", async t => {
   const run = await fixture(t);
   if (!run) return;
@@ -161,12 +184,28 @@ test("restitution historique Personne, Document, Recherches et accès au détail
     assert.match(await personCard.innerText(), /: 1/);
     assert.doesNotMatch(await personCard.innerText(), /janvier/i,
       "une année historique structurée reste une année, sans jour fabriqué");
+    assert.match(await personCard.innerText(), /Confirme/,
+      "Personne affiche le badge réellement présent");
+    const personMilitary = page.locator('#personPageResearch [data-legacy-attestation$=":military-attestation"]');
+    assert.match(await personMilitary.innerText(), /Service militaire\s*:\s*Date à vérifier/);
+    const journeyMilitary = page.locator('#personPageDetailedJourney [data-journey-kind="event"]');
+    await journeyMilitary.locator(":scope > summary").click();
+    assert.match(await journeyMilitary.locator(".life-entry-summary").innerText(), /1914/,
+      "la date officielle structurée de l’événement reste 1914");
+    assert.match(await journeyMilitary.locator(".life-attestation").innerText(), /Date à vérifier/);
+    const modernPersonCard = page.locator('#personPageResearch [data-view-proof="modern-proof"]');
+    assert.match(await modernPersonCard.innerText(), /Date de référence\s*:\s*1 janvier 1/,
+      "la date exacte du justificatif moderne n’est pas transformée par l’adaptateur legacy");
     const documentText = await page.evaluate(() => window.__historicalProjection.renderDocument());
     assert.match(documentText, /Justificatifs/);
     const documentCard = page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$="::first"]');
     assert.ok(await documentCard.locator(".person-detail-research-information").count(),
       "Document réutilise la capsule compacte commune");
     assert.ok(await documentCard.locator(".person-detail-research-chevron").count());
+    assert.equal(await documentCard.locator(".documentary-qualification").innerText(), "Confirme",
+      "Document affiche la qualification réellement portée par l’attestation");
+    const documentMilitary = page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$=":military-attestation"]');
+    assert.match(await documentMilitary.innerText(), /Service militaire\s*:\s*Date à vérifier/);
     const research = await page.evaluate(() => window.__historicalProjection.renderResearch());
     assert.equal(research.count, "5 justificatifs");
     assert.equal(await page.evaluate(() => window.__historicalProjection.syncHeader()), "5",
@@ -176,11 +215,16 @@ test("restitution historique Personne, Document, Recherches et accès au détail
     assert.ok(await researchCard.locator(".person-detail-research-chevron").count());
     assert.match(await researchCard.innerText(), /: 1/);
     assert.doesNotMatch(await researchCard.innerText(), /janvier/i);
+    assert.equal(await researchCard.locator(".documentary-qualification").innerText(), "Confirme");
+    const unqualifiedCard = page.locator('#genealogyView [data-legacy-attestation$="::second"]');
+    assert.equal(await unqualifiedCard.locator(".documentary-qualification").count(), 0,
+      "aucun badge n’est inventé lorsque l’attestation ne porte pas de qualification");
     assert.equal((research.html.match(/data-legacy-attestation=/g) || []).length, 4,
       "une attestation liée seulement à une preuve archivée redevient consultable");
     const researchMilitary = page.locator('#genealogyView [data-legacy-attestation$=":military-attestation"]');
-    assert.match(await researchMilitary.innerText(), /Service militaire\s*:\s*1914/);
+    assert.match(await researchMilitary.innerText(), /Service militaire\s*:\s*Date à vérifier/);
     assert.doesNotMatch(research.html, /data-research-proof="old-proof"/);
+    await page.evaluate(() => window.__historicalProjection.renderDocument());
     await page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$="::first"] [data-view-legacy-attestation]').click();
     const detail = await page.evaluate(() => window.__historicalProjection.state());
     assert.equal(detail.detailVisible, true);
@@ -188,9 +232,18 @@ test("restitution historique Personne, Document, Recherches et accès au détail
     assert.match(detail.detailText, /Registre ancien/);
     assert.match(detail.detailText, /Attestation distincte/);
     assert.match(detail.detailText, /date attestée\s+1/i);
+    assert.match(detail.detailText, /Qualification\s+Confirme/i);
     assert.doesNotMatch(detail.detailText, /janvier/i,
       "la consultation détaillée conserve le type d’année historique");
     assert.equal(detail.actionCount, 0, "aucune action de modification/suppression sur l’attestation historique");
+    await page.evaluate(() => window.__historicalProjection.renderDocument());
+    await page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$=":military-attestation"] [data-view-legacy-attestation]').click();
+    const militaryDetail = await page.evaluate(() => window.__historicalProjection.state());
+    assert.match(militaryDetail.detailText, /Date attestée\s+Date à vérifier/i);
+    assert.match(militaryDetail.detailText, /Valeur enregistrée\s+0001-01-01 \(exact\)/i,
+      "le détail conserve la valeur et le type exacts d’origine pour la traçabilité");
+    assert.deepEqual(militaryDetail.militaryAttestationDate, { type: "exact", value: "0001-01-01" },
+      "l’affichage n’altère pas la date historique stockée");
   } finally {
     await context.close();
     await browser.close();
@@ -210,9 +263,9 @@ test("coexistence moderne et historique sans fusion par document ou type de fait
     assert.doesNotMatch(result.html, /data-legacy-attestation="person:hist-person:birthAttestations::covered"/);
     await page.evaluate(() => window.__historicalProjection.setFilters({ qualification: "supports" }));
     const qualified = await page.evaluate(() => window.__historicalProjection.renderResearch());
-    assert.equal(qualified.count, "1 justificatif",
-      "le filtre de qualification ne prête pas une qualification aux attestations historiques");
-    assert.equal((qualified.html.match(/data-legacy-attestation=/g) || []).length, 0);
+    assert.equal(qualified.count, "2 justificatifs",
+      "le filtre retient seulement la qualification moderne ou legacy explicitement portée");
+    assert.equal((qualified.html.match(/data-legacy-attestation=/g) || []).length, 1);
     await page.evaluate(() => window.__historicalProjection.setFilters({ qualification: "" }));
     await page.locator('#genealogyView [data-view-legacy-attestation]').first().click();
     const detail = await page.evaluate(() => window.__historicalProjection.state());
@@ -246,6 +299,147 @@ test("parcours document et recherche restent lisibles sur desktop et mobile", as
       assert.ok(await researchButton.isVisible());
       assert.ok(await researchButton.evaluate(node => node.getBoundingClientRect().height >= 44));
     }
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("parité des capsules historiques et modernes : hover, grille/liste et édition responsive", async t => {
+  const run = await fixture(t);
+  if (!run) return;
+  const { page, context, browser, server } = run;
+  try {
+    for (const width of [320, 375, 390, 768, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => window.__historicalProjection.renderPerson());
+      const historicalPerson = page.locator('#personPageResearch [data-legacy-attestation$="::first"]');
+      const modernPerson = page.locator('#personPageResearch [data-view-proof="modern-proof"]');
+      await historicalPerson.hover();
+      const historicalPersonStyle = await historicalPerson.evaluate(node => {
+        const style = getComputedStyle(node);
+        const info = node.querySelector(".person-detail-research-information").getBoundingClientRect();
+        const action = node.querySelector(".person-detail-research-action").getBoundingClientRect();
+        return {
+          borderColor: style.borderTopColor, boxShadow: style.boxShadow,
+          width: node.getBoundingClientRect().width, infoWidth: info.width,
+          actionLeft: action.left, infoRight: info.right,
+          infoOverflow: node.querySelector(".person-detail-research-information").scrollWidth
+            > node.querySelector(".person-detail-research-information").clientWidth + 1
+        };
+      });
+      assert.notEqual(historicalPersonStyle.boxShadow, "none", `hover historique actif à ${width}px`);
+      assert.equal(historicalPersonStyle.infoOverflow, false, `pas de texte écrasé dans Personne à ${width}px`);
+      assert.ok(historicalPersonStyle.infoWidth > 0);
+      assert.ok(historicalPersonStyle.infoRight <= historicalPersonStyle.actionLeft + 1,
+        `texte et action ne se chevauchent pas dans Personne à ${width}px`);
+      if (await modernPerson.count()) {
+        await modernPerson.hover();
+        const modernShadow = await modernPerson.evaluate(node => getComputedStyle(node).boxShadow);
+        assert.equal(historicalPersonStyle.boxShadow, modernShadow,
+          `le hover legacy reprend la même ombre que le justificatif moderne à ${width}px`);
+      }
+
+      await page.evaluate(() => window.__historicalProjection.renderDocument());
+      const historicalDocument = page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$="::first"]');
+      await historicalDocument.hover();
+      const documentStyle = await historicalDocument.evaluate(node => {
+        const style = getComputedStyle(node);
+        const info = node.querySelector(".person-detail-research-information").getBoundingClientRect();
+        const action = node.querySelector(".person-detail-research-action").getBoundingClientRect();
+        return {
+          boxShadow: style.boxShadow, infoWidth: info.width, infoRight: info.right, actionLeft: action.left,
+          overflow: node.querySelector(".person-detail-research-information").scrollWidth
+            > node.querySelector(".person-detail-research-information").clientWidth + 1
+        };
+      });
+      assert.notEqual(documentStyle.boxShadow, "none", `hover actif dans Document à ${width}px`);
+      assert.equal(documentStyle.overflow, false, `pas de mots coupés dans Document à ${width}px`);
+      assert.ok(documentStyle.infoWidth > 0);
+      assert.ok(documentStyle.infoRight <= documentStyle.actionLeft + 1,
+        `texte et action ne se chevauchent pas dans Document à ${width}px`);
+      const modernDocument = page.locator('#viewerDocumentDetailsContent [data-unified-proof-card="modern-proof"]');
+      if (await modernDocument.count()) {
+        await modernDocument.hover();
+        const modernDocumentShadow = await modernDocument.evaluate(node => getComputedStyle(node).boxShadow);
+        assert.equal(documentStyle.boxShadow, modernDocumentShadow,
+          `le hover legacy de Document reprend R101 à ${width}px`);
+      }
+
+      await page.evaluate(() => window.__historicalProjection.renderResearch());
+      const researchCard = page.locator('#genealogyResults [data-legacy-attestation$="::first"]');
+      const qualification = researchCard.locator(".person-detail-research-qualification");
+      assert.equal(await qualification.innerText(), "Confirme", `badge conservé en Recherches à ${width}px`);
+      await researchCard.hover();
+      const gridMetrics = await researchCard.evaluate(node => {
+        const style = getComputedStyle(node);
+        const card = node.getBoundingClientRect();
+        const information = node.querySelector(".person-detail-research-information").getBoundingClientRect();
+        const action = node.querySelector(".person-detail-research-action").getBoundingClientRect();
+        const badge = node.querySelector(".person-detail-research-qualification").getBoundingClientRect();
+        const overlaps = (a, b) => a.left < b.right - 1 && a.right > b.left + 1
+          && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+        return {
+          boxShadow: style.boxShadow, cardWidth: card.width, informationWidth: information.width,
+          overlap: overlaps(information, badge) || overlaps(information, action) || overlaps(badge, action),
+          overflow: node.scrollWidth > node.clientWidth + 1
+        };
+      });
+      assert.notEqual(gridMetrics.boxShadow, "none", `hover actif dans Recherches à ${width}px`);
+      assert.equal(gridMetrics.overlap, false, `badge, texte et action distincts en grille à ${width}px`);
+      assert.equal(gridMetrics.overflow, false, `pas de débordement horizontal en grille à ${width}px`);
+      assert.ok(gridMetrics.informationWidth > 0);
+      if (width === 1280) {
+        await capture(page, "V89-recherches-grille-1280.png");
+        await page.evaluate(() => window.__historicalProjection.showProofs());
+        await page.locator('[data-genealogy-display-mode="list"]').click();
+        assert.ok(await page.locator("#genealogyResults").evaluate(node => node.classList.contains("research-results--list")),
+          "le vrai contrôle bascule vers la liste");
+        const listCard = page.locator('#genealogyResults [data-legacy-attestation$="::first"]');
+        const listMetrics = await listCard.evaluate(node => {
+          const info = node.querySelector(".person-detail-research-information").getBoundingClientRect();
+          const action = node.querySelector(".person-detail-research-action").getBoundingClientRect();
+          return {
+            overflow: node.scrollWidth > node.clientWidth + 1,
+            overlap: info.right > action.left + 1,
+            width: node.getBoundingClientRect().width
+          };
+        });
+        assert.equal(listMetrics.overflow, false, "pas de débordement horizontal en liste");
+        assert.equal(listMetrics.overlap, false, "texte et action ne se chevauchent pas en liste");
+        await capture(page, "V89-recherches-liste-1280.png");
+      }
+    }
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => {
+      window.__historicalProjection.enableAdmin();
+      return window.__historicalProjection.openPersonEdit();
+    });
+    const editable = page.locator('#personGenealogyEvidenceSection [data-legacy-attestation$="::first"]');
+    const editButton = editable.locator("[data-legacy-attestation-edit]");
+    const trashButton = editable.locator("[data-journey-attestation-delete]");
+    assert.equal(await editButton.getAttribute("aria-label"), "Modifier le justificatif de Naissance");
+    assert.equal(await editButton.locator("svg use").getAttribute("href"), "#icon-edit");
+    assert.equal(await trashButton.locator("svg use").getAttribute("href"), "#icon-trash");
+    assert.equal(await editable.locator("[data-view-document]").count(), 1,
+      "une référence documentaire répétée dans le legacy ne produit pas de boutons en doublon");
+    const actionStyles = await Promise.all([editButton, trashButton].map(button => button.evaluate(node => {
+      const style = getComputedStyle(node);
+      return { border: style.borderTopWidth, background: style.backgroundColor, color: style.color };
+    })));
+    assert.equal(actionStyles[0].border, "0px", "crayon sans contour");
+    assert.equal(actionStyles[1].border, "0px", "poubelle sans contour");
+    assert.notEqual(actionStyles[0].color, actionStyles[1].color, "actions modifier et supprimer restent sémantiquement colorées");
+    await capture(page, "V89-personne-modification-1280.png");
+    await editButton.click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    const afterCancel = await page.evaluate(() => window.__historicalProjection.cancelState());
+    assert.equal(afterCancel.sourceComment, "Attestation distincte A", "Annuler préserve l’attestation historique");
+    assert.equal(afterCancel.updates, 0, "Annuler n’enregistre aucune modification");
   } finally {
     await context.close();
     await browser.close();

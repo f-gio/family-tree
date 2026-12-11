@@ -7755,11 +7755,19 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
 .person-detail-research-delete .ui-icon { width: 1.125rem; height: 1.125rem; }
 .person-detail-research-qualification { grid-area: 1 / 2 / 3 / 3; display: flex; align-items: center; justify-content: center; min-width: 0; }
 .person-detail-research-card--proof .person-detail-research-action { grid-column: 3; }
+.person-detail-research-card--legacy-unqualified {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.person-detail-research-card--proof.person-detail-research-card--legacy-unqualified .person-detail-research-action {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
 /* R101 (V82) : survol de référence V80 (`.person-doc-card:hover`) — bordure
    renforcée + ombre `--shadow-medium`, sans changement de couleur de fond.
    Identique sur les justificatifs et les informations documentaires en
-   consultation, en modification, dans le brouillon et sur la fiche Document. */
-.person-detail-research-card--proof[role="button"]:hover { border-color: var(--color-border-strong); box-shadow: var(--shadow-medium); }
+   consultation, en modification, dans le brouillon et sur la fiche Document.
+   Les attestations historiques réutilisent cette même capsule sans role button. */
+.person-detail-research-card--proof:hover { border-color: var(--color-border-strong); box-shadow: var(--shadow-medium); }
 .person-detail-research-card--proof[role="button"]:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
 /* R101 (V82) : même effet de survol de référence sur les cartes de
    justificatif en modification — sans changement de fond, sans déplacement,
@@ -7787,6 +7795,12 @@ body:has(#personDetailView:not([hidden])):not(:has(#personPageEditHost:not([hidd
   #personPageResearch .person-detail-research-card--proof {
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
+}
+#genealogyResults .person-detail-research-card--proof {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+#genealogyResults .person-detail-research-card--legacy-unqualified {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 @media (max-width: 760px) {
   .person-detail-research-card--proof { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto; gap: var(--space-2); min-height: 0; padding: var(--space-3); }
