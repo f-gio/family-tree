@@ -168,7 +168,7 @@ import {
 import { PROOF_FACT_KINDS, PROOF_FACT_KIND_LABELS, PROOF_RELATION_LABELS, showProofFamilyRelation, validateProofGuidedFields, buildProofGuidedInput } from "./genealogy-proof-form.js";
 import { BACKUP_ARCHIVE_VERSION, createBackupArchiveManifest, compareBackupCaptureMarkers, generateBackupZip, readBackupZip, prepareBackupRestorePlan, addBackupArchiveFinalEntries } from "./backup-archive.js";
 import { personNameVariants, nameVariantLabel, validateNameVariant, personNameVariantsSearchText, nameVariantsWritePlan } from "./person-name-variants.js";
-import { LIFE_DATE_TYPES, LIFE_EVENT_KINDS, LIFE_EVENT_KIND_GROUPS, lifeEventKindLabel, formatLifeDate, buildLifeDate, personLifeList, lifeAttestations, validateLifeResidence, validateLifeProfession, validateLifeEvent, validateLifeAttestation, hasSimilarLifeAttestation, toggleIdInList, compareLifeEntries } from "./life-journey.js";
+import { LIFE_DATE_TYPES, LIFE_EVENT_KINDS, LIFE_EVENT_KIND_GROUPS, lifeEventKindLabel, formatLifeDate, normalizeLifeDate, buildLifeDate, personLifeList, lifeAttestations, validateLifeResidence, validateLifeProfession, validateLifeEvent, validateLifeAttestation, hasSimilarLifeAttestation, toggleIdInList, compareLifeEntries } from "./life-journey.js";
 
 /* Seuil minimal commun des sélecteurs de personnes (Documents, Archives,
    transfert multi-arbres) : une recherche n'a de sens qu'à partir de
@@ -2478,19 +2478,21 @@ function personPageLegacyResearchRows(item, linkedProofs) {
 function personPageLegacyAttestationMarkup(row) {
   const label = journeyLegacyAttestationLabel(row);
   const attestation = row.attestation;
-  const date = attestation.date ? formatLifeDate(attestation.date) : "";
   const sources = journeySourceLinks(activePersonPageItem, attestation.sourceIds, "source");
   const proofs = journeySourceLinks(activePersonPageItem, attestation.proofIds, "proof");
   const documentsMarkup = journeyDocumentLinks(attestation.documentIds);
   const references = [documentsMarkup, sources, proofs].filter(Boolean).join("");
   const editable = personPageInlineEditing && isAdminUser();
+  const details = editable
+    ? `${attestation.comment ? `<span class="card-meta">${esc(attestation.comment)}</span>` : ""}${references ? `<div class="person-detail-research-references">${references}</div>` : ""}`
+    : "";
   const ownerEntryId = ["birth", "death"].includes(row.factType) ? row.ownerId
     : row.ownerKind === "family" ? row.ownerId : row.entryId;
   const actionId = `${row.factType}:${ownerEntryId}:${attestation.id}`;
   const actions = editable
-    ? `<div class="person-detail-research-actions person-detail-research-legacy-actions"><button class="btn small" type="button" data-journey-attestation-edit="${esc(actionId)}" data-legacy-attestation-edit>Modifier</button><button class="btn icon-btn person-detail-research-delete" type="button" data-journey-attestation-delete="${esc(actionId)}" aria-label="Supprimer le justificatif de ${esc(label)}" title="Supprimer le justificatif">${icon("trash")}</button></div>`
+    ? `<button class="btn small" type="button" data-journey-attestation-edit="${esc(actionId)}" data-legacy-attestation-edit>Modifier</button><button class="btn icon-btn person-detail-research-delete" type="button" data-journey-attestation-delete="${esc(actionId)}" aria-label="Supprimer le justificatif de ${esc(label)}" title="Supprimer le justificatif">${icon("trash")}</button>`
     : "";
-  return `<article class="person-detail-research-card person-detail-research-card--legacy" data-legacy-attestation="${esc(row.key)}"><button class="person-detail-legacy-attestation-link" type="button" data-view-legacy-attestation="${esc(row.key)}">${esc(label)}</button><span class="person-detail-research-meta">${date ? `Justificatif · ${esc(date)}` : "Justificatif associé"}</span>${attestation.comment ? `<span class="card-meta">${esc(attestation.comment)}</span>` : ""}${references ? `<div class="person-detail-research-references">${references}</div>` : ""}${actions}</article>`;
+  return legacyAttestationCapsule(row, { actions, details });
 }
 
 function journeyLegacyAttestationLabel(row) {
@@ -2512,18 +2514,38 @@ function legacyAttestationOwnerLabel(row) {
   return journeyPersonLabel(person(row.ownerId));
 }
 
-function legacyAttestationReadCard(row, { documentId = "" } = {}) {
+/* L’attestation historique ne porte une date exploitable que si son format
+   structuré est valide. Ne jamais convertir une valeur scalaire en date. */
+function legacyAttestationDate(row) {
+  const value = row.attestation?.date;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const normalized = normalizeLifeDate(value);
+  return normalized.type === "unknown" ? null : normalized;
+}
+
+function legacyAttestationCapsule(row, { documentId = "", actions = "", details = "" } = {}) {
+  const attestation = row.attestation || {};
   const label = journeyLegacyAttestationLabel(row);
+  const date = legacyAttestationDate(row);
+  const documentLabels = [...new Set((attestation.documentIds || [])
+    .filter(id => id && id !== documentId).map(genealogyDocumentLabel).filter(Boolean))];
   const owner = legacyAttestationOwnerLabel(row);
-  const date = row.attestation?.date ? formatLifeDate(row.attestation.date) : "";
-  const documentLinks = documentId ? "" : journeyDocumentLinks(row.attestation?.documentIds || []);
-  return `<article class="person-detail-research-card person-detail-research-card--legacy" data-legacy-attestation="${esc(row.key)}">
-    <button class="btn person-detail-legacy-attestation-link" type="button" data-view-legacy-attestation="${esc(row.key)}">${esc(label)}</button>
-    <span class="person-detail-research-meta">${date ? `Justificatif historique · ${esc(date)}` : "Justificatif historique"}</span>
-    ${owner ? `<span class="card-meta">Personne ou foyer : ${esc(owner)}</span>` : ""}
-    ${row.attestation?.comment ? `<span class="card-meta">${esc(row.attestation.comment)}</span>` : ""}
-    ${documentLinks ? `<div class="person-detail-research-references">${documentLinks}</div>` : ""}
+  const subtitle = documentLabels.join(" · ") || owner;
+  const document = subtitle
+    ? `<span class="person-detail-research-document">${icon("document")}<span>${esc(subtitle)}</span></span>`
+    : "";
+  const value = date ? documentaryValueMarkup(label, date) : esc(label);
+  const indicator = actions
+    ? `<span class="person-detail-research-actions person-detail-research-action">${actions}</span>`
+    : `<button class="btn icon-btn person-detail-research-action person-detail-research-chevron" type="button" data-view-legacy-attestation="${esc(row.key)}" aria-label="Consulter le justificatif : ${esc(label)}" title="Consulter"><span aria-hidden="true">›</span></button>`;
+  return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--legacy" data-legacy-attestation="${esc(row.key)}">
+    <span class="person-detail-research-information">${value}</span>${document}
+    ${indicator}${details ? `<div class="person-detail-research-info-footer">${details}</div>` : ""}
   </article>`;
+}
+
+function legacyAttestationReadCard(row, { documentId = "" } = {}) {
+  return legacyAttestationCapsule(row, { documentId });
 }
 
 function legacyAttestationsNotCoveredByProofs(rows, proofs) {
@@ -12911,6 +12933,11 @@ function genealogyWorkspaceItems() {
   return [...sources, ...transcriptions, ...proofs, ...conclusions, ...proposals, ...events, ...notifications];
 }
 
+function activeResearchProofs() {
+  return (genealogyRecords.genealogyProofs || [])
+    .filter(record => genealogyRecordData(record).technicalStatus !== "historical");
+}
+
 const genealogyKindLabels = {
   source: "Source", "legacy-source": "Document", transcription: "Transcription",
   proof: "Preuve", conclusion: "Conclusion", proposal: "Proposition", event: "Historique", notification: "Notification"
@@ -13266,9 +13293,14 @@ function openResearchProofContribution() {
 }
 
 function syncResearchHeader() {
+  const researchProofs = activeResearchProofs();
+  const historicalProofs = legacyAttestationsNotCoveredByProofs(
+    genealogyLegacyAttestations(people, families), researchProofs
+  );
   const counts = {
     informations: (genealogyRecords.genealogyAssertions || []).filter(assertionIsActive).length,
-    proofs: (genealogyRecords.genealogyProofs || []).filter(record => genealogyRecordData(record).technicalStatus !== "historical").length,
+    proofs: researchProofs.filter(record => genealogyRecordData(record).technicalStatus !== "historical").length
+      + historicalProofs.length,
     transcriptions: (genealogyRecords.transcriptionHeads || []).length,
     conclusions: (genealogyRecords.factConclusions || []).length
   };
@@ -13307,7 +13339,8 @@ function applyResearchDisplayMode(panel) {
 }
 
 function renderResearchProofs(panel, queryText) {
-  const proofs = genealogyRecords.genealogyProofs.filter(record => {
+  const activeProofs = activeResearchProofs();
+  const proofs = activeProofs.filter(record => {
     const data = genealogyRecordData(record);
     const label = searchable([
       data.title, data.factType, data.sourceValue, data.interpretation,
@@ -13320,7 +13353,7 @@ function renderResearchProofs(panel, queryText) {
       && (!queryText || label.includes(queryText));
   });
   const legacyRows = legacyAttestationsNotCoveredByProofs(
-    genealogyLegacyAttestations(people, families), genealogyRecords.genealogyProofs
+    genealogyLegacyAttestations(people, families), activeProofs
   ).filter(row => {
     const attestation = row.attestation || {};
     const personIds = row.ownerKind === "family"
@@ -13332,7 +13365,7 @@ function renderResearchProofs(panel, queryText) {
        ni de qualification : ne pas leur inventer une correspondance. */
     if (researchProofFilters.fact || researchProofFilters.qualification) return false;
     const label = searchable([
-      journeyLegacyAttestationLabel(row), attestation.date, attestation.comment,
+      journeyLegacyAttestationLabel(row), formatLifeDate(legacyAttestationDate(row)), attestation.comment,
       ...personIds.map(id => journeyPersonLabel(person(id))),
       ...(attestation.documentIds || []).map(genealogyDocumentLabel)
     ].filter(Boolean).join(" "));
@@ -13670,7 +13703,8 @@ function proofDetailsMarkup(data, record) {
 function legacyAttestationProofPageMarkup(item) {
   const { row } = item.legacyAttestation;
   const attestation = row.attestation || {};
-  const date = attestation.date ? formatLifeDate(attestation.date) : "";
+  const historicalDate = legacyAttestationDate(row);
+  const date = historicalDate ? formatLifeDate(historicalDate) : "";
   const owner = row.ownerKind === "family"
     ? families.find(value => value.id === row.ownerId)
     : person(row.ownerId);
