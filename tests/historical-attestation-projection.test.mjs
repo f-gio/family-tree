@@ -310,10 +310,33 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
   const run = await fixture(t);
   if (!run) return;
   const { page, context, browser, server } = run;
+  const assertReviewCard = async (card, surface, width) => {
+    assert.match(await card.innerText(), /Date à vérifier/,
+      `${surface} conserve l’incertitude visible à ${width}px`);
+    const metrics = await card.evaluate(node => {
+      const info = node.querySelector(".person-detail-research-information");
+      const rect = node.getBoundingClientRect();
+      return {
+        left: rect.left, right: rect.right,
+        width: node.clientWidth, scrollWidth: node.scrollWidth,
+        infoWidth: info.clientWidth, infoScrollWidth: info.scrollWidth
+      };
+    });
+    assert.ok(metrics.left >= -1 && metrics.right <= width + 1,
+      `${surface} reste dans le viewport à ${width}px (${JSON.stringify(metrics)})`);
+    assert.ok(metrics.infoWidth > 0 && metrics.infoScrollWidth <= metrics.infoWidth + 1,
+      `${surface} n’écrase pas le libellé à ${width}px (${JSON.stringify(metrics)})`);
+    assert.ok(metrics.scrollWidth <= metrics.width + 1,
+      `${surface} ne déborde pas horizontalement à ${width}px (${JSON.stringify(metrics)})`);
+  };
   try {
     for (const width of [320, 375, 390, 768, 1024, 1280]) {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => window.__historicalProjection.renderPerson());
+      await assertReviewCard(
+        page.locator('#personPageResearch [data-legacy-attestation$=":military-attestation"]'),
+        "Personne", width
+      );
       const historicalPerson = page.locator('#personPageResearch [data-legacy-attestation$="::first"]');
       const modernPerson = page.locator('#personPageResearch [data-view-proof="modern-proof"]');
       await historicalPerson.hover();
@@ -342,6 +365,10 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
       }
 
       await page.evaluate(() => window.__historicalProjection.renderDocument());
+      await assertReviewCard(
+        page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$=":military-attestation"]'),
+        "Document", width
+      );
       const historicalDocument = page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$="::first"]');
       await historicalDocument.hover();
       const documentStyle = await historicalDocument.evaluate(node => {
@@ -368,6 +395,10 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
       }
 
       await page.evaluate(() => window.__historicalProjection.renderResearch());
+      await assertReviewCard(
+        page.locator('#genealogyResults [data-legacy-attestation$=":military-attestation"]'),
+        "Recherches", width
+      );
       const researchCard = page.locator('#genealogyResults [data-legacy-attestation$="::first"]');
       const qualification = researchCard.locator(".person-detail-research-qualification");
       assert.equal(await qualification.innerText(), "Confirme", `badge conservé en Recherches à ${width}px`);
