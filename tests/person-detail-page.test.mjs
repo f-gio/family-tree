@@ -328,7 +328,7 @@ window.__personPageTest = {
       editor: journeyEditor ? { ...journeyEditor } : null,
       inlineEditing: personPageInlineEditing,
       dialogOpen: $("personAttestationDialog")?.open || false,
-      editActionCount: document.querySelectorAll('.person-page-inline-legacy-research [data-journey-attestation-edit="marriage:person-page-r67-family:r67-valid"]').length,
+      editActionCount: document.querySelectorAll('#personPageEditHost [data-journey-attestation-edit="marriage:person-page-r67-family:r67-valid"]').length,
       marriageTarget: majorEventAttestationTarget("marriage", journeyEditor?.entryId),
       marriageForm: Boolean($("familyMarriageAttestationList")?.querySelector(".life-journey-form[data-journey-form]")),
       marriageList: $("familyMarriageAttestationList")?.innerHTML || "",
@@ -4577,7 +4577,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
-    const r75Trash = page.locator('.person-page-inline-legacy-research [data-journey-attestation-delete="marriage:person-page-r67-family:r67-valid"]');
+    const r75Trash = page.locator('#personGenealogyEvidenceSection [data-journey-attestation-delete="marriage:person-page-r67-family:r67-valid"]');
     assert.equal(await r75Trash.count(), 1, "R75 : la corbeille du mariage historique reste disponible");
     const r75RecherchesTrashes = page.locator(".person-page-inline-research-card .person-detail-research-delete");
     const r75ActionKinds = await r75RecherchesTrashes.evaluateAll(buttons => buttons.map(button => ({
@@ -4631,7 +4631,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       }
     }
     await resizeSettled(page, 1280, 900);
-    const r72MarriageCard = page.locator('.person-page-inline-legacy-research [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"]');
+    const r72MarriageCard = page.locator('#personPageEditHost [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"]');
     await r72MarriageCard.locator("[data-journey-attestation-edit]").click();
     await page.waitForFunction(() => document.getElementById("personAttestationDialog").open,
       undefined, { timeout: 5000 }).catch(async () => {
@@ -4643,9 +4643,9 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       "R72 : le document original est prérempli dans l’édition");
     await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
-    assert.equal(await page.locator('.person-page-inline-legacy-research [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"]').count(), 1,
+    assert.equal(await r72MarriageCard.count(), 1,
       "R72 : Annuler conserve le justificatif historique initial");
-    await page.locator('.person-page-inline-legacy-research [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"] [data-journey-attestation-edit]').click();
+    await r72MarriageCard.locator("[data-journey-attestation-edit]").click();
     await page.waitForSelector("#personAttestationDialog[open]");
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
     await page.locator("#journeyAttComment").fill("R72 — modification historique synthétique");
@@ -4664,7 +4664,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
       "R72 : l’enregistrement conserve le document source historique");
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
-    const r72Delete = page.locator('.person-page-inline-legacy-research [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"] [data-journey-attestation-delete]');
+    const r72Delete = r72MarriageCard.locator("[data-journey-attestation-delete]");
     assert.equal(await r72Delete.count(), 1, "R72 : le retrait vise le justificatif historique exact");
     await r72Delete.click();
     assert.equal(await page.evaluate(() => window.__personPageTest.r72MarriageDraft()), null,

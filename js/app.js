@@ -3751,6 +3751,12 @@ function journeyDateFormMarkup(dateInfo, { nativeDateVisual = false, attested = 
   </div>`;
 }
 
+function journeyProofAccessMarkup(attribute, id, documentLabel, attestedLine, ariaLabel) {
+  return `<button class="btn life-proof-access" type="button" ${attribute}="${esc(id)}" aria-label="${esc(ariaLabel)}">
+    ${icon("document")}<span class="life-proof-access-copy"><span class="life-proof-access-source">${esc(documentLabel)}</span>${attestedLine ? `<span class="life-proof-access-nature">${esc(attestedLine)}</span>` : ""}</span>
+  </button>`;
+}
+
 function journeySourceLinks(item, ids, linkKind) {
   const proofPeers = linkKind === "proof"
     ? (ids || []).map(id => {
@@ -3785,9 +3791,8 @@ function journeySourceLinks(item, ids, linkKind) {
          d'attribut), chevron supprimé — le bouton entier ouvre le détail. */
       const attestedLine = [value, distinction].filter(Boolean).join(" · ");
       const ariaNature = [factLabel, value].filter(Boolean).join(" : ");
-      return `<button class="btn life-proof-access" type="button" data-view-proof="${esc(id)}" aria-label="Consulter le justificatif ${esc(documentLabel)} — ${esc(ariaNature)}${distinction ? ` — ${esc(distinction)}` : ""}">
-        ${icon("document")}<span class="life-proof-access-copy"><span class="life-proof-access-source">${esc(documentLabel)}</span>${attestedLine ? `<span class="life-proof-access-nature">${esc(attestedLine)}</span>` : ""}</span>
-      </button>`;
+      return journeyProofAccessMarkup("data-view-proof", id, documentLabel, attestedLine,
+        `Consulter le justificatif ${documentLabel} — ${ariaNature}${distinction ? ` — ${distinction}` : ""}`);
     }
     const source = genealogyRecords.sourceDocuments.find(record => record.id === id);
     if (!source) return "";
@@ -3859,7 +3864,24 @@ function journeyPendingFactLinks(item, factIds) {
 function journeyAttestationRowsMarkup(kind, entry, item, { editable = false } = {}) {
   const attestations = lifeAttestations(entry);
   const editingAttestation = journeyEditor?.type === "attestation" && journeyEditor.entryKind === kind && journeyEditor.entryId === entry.id;
+  const legacyRows = !personPageInlineEditing && !editable && attestations.length
+    && ["event", "residence", "profession"].includes(kind)
+    ? genealogyLegacyAttestationsForPerson(item)
+      .filter(row => row.factType === kind && row.entryId === (entry.legacyEntryId ?? entry.id))
+    : [];
   const rows = attestations.map(attestation => {
+    // Le lien de consultation vise l'attestation, sans transformer son document en preuve structurée.
+    const legacyRow = !attestation.proofIds?.length && legacyRows.find(row =>
+      row.attestation === attestation || (attestation.id && row.attestation.id === attestation.id));
+    if (legacyRow) {
+      const label = journeyLegacyAttestationLabel(legacyRow);
+      const documentLabel = [...new Set((attestation.documentIds || []).map(genealogyDocumentLabel).filter(Boolean))]
+        .join(" · ") || label;
+      const value = [legacyAttestationDateLabel(legacyRow), attestation.comment].filter(Boolean).join(" · ");
+      const access = journeyProofAccessMarkup("data-view-legacy-attestation", legacyRow.key, documentLabel,
+        value, `Consulter le justificatif : ${label} — ${documentLabel}`);
+      return `<div class="life-attestation"><div class="life-attestation-links">${access}</div></div>`;
+    }
     const attestationDate = legacyAttestationDateLabel({
       factType: ["event", "life-event-panel"].includes(kind) ? "event" : kind,
       entryId: entry.id, ownerId: item.id, attestation
@@ -9048,13 +9070,6 @@ function enterPersonPageInlineEdit() {
     const researchCard = document.createElement("section");
     researchCard.className = "person-page-inline-card person-page-inline-research-card";
     researchCard.append(personPageInlineSectionHeader("Recherches", proposeProofButton), evidenceSection);
-    const legacyRows = genealogyLegacyAttestationsForPerson(activePersonPageItem, families);
-    if (legacyRows.length) {
-      const legacyResearch = document.createElement("div");
-      legacyResearch.className = "person-detail-research-list person-page-inline-legacy-research";
-      legacyResearch.innerHTML = legacyRows.map(personPageLegacyAttestationMarkup).join("");
-      researchCard.append(legacyResearch);
-    }
     documentPanel.replaceChildren(documentsCard, researchCard);
     personPageInlineDesktopSections = {
       documentPanel, documentsUnavailable, documentsSection, evidenceSection,
