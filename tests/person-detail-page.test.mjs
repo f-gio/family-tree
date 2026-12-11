@@ -4539,15 +4539,15 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     await page.locator('#personPageEditHost [data-close="personDialog"]').click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
-    assert.equal(await page.locator("#personPageResearch .person-detail-research-card--legacy [data-view-document]").count(), 9,
-      "les références documentaires historiques restent accessibles sans dédupliquer les documents");
+    assert.equal(await page.locator("#personPageResearch .person-detail-research-card--legacy [data-view-document]").count(), 0,
+      "les références documentaires passent par le détail, comme pour les justificatifs modernes");
     await page.evaluate(() => window.__personPageTest.seedR67MarriageRows());
     await page.waitForFunction(() => document.querySelectorAll('#personPageResearch [data-legacy-attestation^="family:person-page-r67-family:"]').length === 4);
     assert.equal(await page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-empty"]').count(), 0,
       "R67 : aucun résidu Mariage / Justificatif sans date ni référence indépendante");
-    assert.equal(await page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"] [data-view-document="person-page-document"]').count(), 1,
-      "R67 : une attestation historique sans date reste gérable dès qu’elle conserve le document original");
     const r72Marriage = page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"]');
+    assert.equal(await r72Marriage.count(), 1,
+      "R67 : une attestation historique sans date reste gérable dès qu’elle conserve le document original");
     await r72Marriage.locator("[data-view-legacy-attestation]").click();
     await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
     assert.match(await page.locator("#proofPageTitle").innerText(), /Mariage/,
@@ -4565,15 +4565,22 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     ]) {
       const card = page.locator(`#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::${id}"]`);
       assert.equal(await card.count(), 1, `R67 : la variante ${id} reste une carte distincte`);
-      assert.match(await card.innerText(), label, `R67 : la variante ${id} conserve son indice lisible`);
+      await card.locator("[data-view-legacy-attestation]").click();
+      await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+      assert.match(await page.locator("#proofPageContent").innerText(), label, `R67 : la variante ${id} conserve son information dans le détail`);
+      await page.locator("#proofPageBackBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
     }
-    assert.equal(await page.locator('#personPageResearch [data-legacy-attestation$="::r67-source"] [data-journey-open-source="legacy-source-only"]').count(), 1,
+    await page.locator('#personPageResearch [data-legacy-attestation$="::r67-source"] [data-view-legacy-attestation]').click();
+    assert.equal(await page.locator('#proofPageContent [data-proof-source-open="legacy-source-only"]').count(), 1,
       "R57 : la référence source seule résout vers une Source capturée et consultable");
-    await page.locator('#personPageResearch [data-legacy-attestation$="::r67-source"] [data-journey-open-source="legacy-source-only"]').click();
+    await page.locator('#proofPageContent [data-proof-source-open="legacy-source-only"]').click();
     await page.waitForFunction(() => !document.getElementById("sourceDetailView").hidden);
     assert.match(await page.locator("#sourcePageTitle").innerText(), /Source legacy synthétique/,
       "R57 : l’action d’une référence source seule ouvre sa source exacte");
     await page.locator("#sourcePageBackBtn").click();
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+    await page.locator("#proofPageBackBtn").click();
     await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
@@ -4658,10 +4665,12 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
     const r72SavedMarriage = page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"]');
-    assert.match(await r72SavedMarriage.innerText(), /R72 — modification historique synthétique/,
+    await r72SavedMarriage.locator("[data-view-legacy-attestation]").click();
+    assert.match(await page.locator("#proofPageContent").innerText(), /R72 — modification historique synthétique/,
       "R72 : la modification enregistrée est retrouvée après réouverture");
-    assert.equal(await r72SavedMarriage.locator('[data-view-document="person-page-document"]').count(), 1,
+    assert.equal(await page.locator('#proofPageContent [data-view-document="person-page-document"]').count(), 1,
       "R72 : l’enregistrement conserve le document source historique");
+    await page.locator("#proofPageBackBtn").click();
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
     const r72Delete = r72MarriageCard.locator("[data-journey-attestation-delete]");
@@ -5786,8 +5795,9 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
           contentId: content?.id,
           labelledBy: content?.getAttribute("aria-labelledby"),
           attestations: content?.querySelectorAll(".life-attestation").length || 0,
-          documentIds: [...(content?.querySelectorAll("[data-view-document]") || [])].map(link => link.dataset.viewDocument),
-          documentLinks: content?.querySelectorAll("[data-view-document]").length || 0,
+           attestationKeys: [...(content?.querySelectorAll(".life-proof-access[data-view-legacy-attestation]") || [])]
+             .map(link => link.dataset.viewLegacyAttestation.split(":").at(-1)),
+           directDocumentLinks: content?.querySelectorAll("[data-view-document]").length || 0,
           chevronTransform: chevron ? getComputedStyle(chevron).transform : "",
           iconBg: (() => { const svg = button?.querySelector(".timeline-icon"); return svg ? getComputedStyle(svg).backgroundColor : "absent"; })(),
           iconColor: (() => { const svg = button?.querySelector(".timeline-icon"); return svg ? getComputedStyle(svg).color : "absent"; })(),
@@ -5809,9 +5819,9 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
       assert.ok(mobileDetailed.contentId && mobileDetailed.labelledBy === detailedButtonId, `${width}px : contenu associé au déclencheur`);
        assert.equal(mobileDetailed.attestations, 2, `${width}px : les deux attestations historiques restent affichées après collecte`);
        assert.equal(mobileDetailed.attestationHeading, "Justificatifs", `${width}px : titre au pluriel pour les attestations historiques`);
-        assert.equal(mobileDetailed.documentLinks, 2, `${width}px : les références documentaires historiques restent accessibles`);
-        assert.deepEqual(mobileDetailed.documentIds, ["person-page-document", "person-page-pdf"],
-          `${width}px : les deux documents historiques sont conservés`);
+        assert.equal(mobileDetailed.directDocumentLinks, 0, `${width}px : pas de bouton répété vers le document`);
+        assert.deepEqual(mobileDetailed.attestationKeys, ["detailed-attestation-1", "detailed-attestation-2"],
+          `${width}px : les deux justificatifs historiques restent consultables séparément`);
       assert.ok(mobileDetailed.chevronTransform.startsWith("matrix(-1"), `${width}px : chevron bas vers haut à l’ouverture`);
       assert.equal(mobileDetailed.iconBg, "rgba(0, 0, 0, 0)", `${width}px : icône sans carré plein`);
       assert.equal(mobileDetailed.iconColor, "rgb(70, 98, 122)", `${width}px : icône en bleu source`);
@@ -5865,8 +5875,9 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
         panelTitle: panel?.querySelector(":scope > h4")?.textContent || "",
         panelBorder: panel ? getComputedStyle(panel).borderTopColor : "absent",
         attestations: document.querySelectorAll("#personPageTimelineDetail .life-attestation").length,
-        documentIds: [...document.querySelectorAll("#personPageTimelineDetail [data-view-document]")].map(link => link.dataset.viewDocument),
-        documentLinks: document.querySelectorAll("#personPageTimelineDetail [data-view-document]").length,
+         attestationKeys: [...document.querySelectorAll("#personPageTimelineDetail .life-proof-access[data-view-legacy-attestation]")]
+           .map(link => link.dataset.viewLegacyAttestation.split(":").at(-1)),
+         directDocumentLinks: document.querySelectorAll("#personPageTimelineDetail [data-view-document]").length,
         primaryFactsDisplay: panel?.querySelector(".life-event-primary-facts") ? getComputedStyle(panel.querySelector(".life-event-primary-facts")).display : "absent",
         attestationHeading: panel?.querySelector(".life-event-attestations h4")?.textContent || "",
         expanded: document.querySelector(`#personPageTimeline [data-life-event="detailed-event-${id}"]`)?.getAttribute("aria-expanded"),
@@ -5887,9 +5898,9 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.equal(desktopMetrics.panelTitle, "Baptême d’Ada", "titre de l’événement dans le panneau");
     assert.equal(desktopMetrics.panelBorder, "rgb(70, 98, 122)", "bordure bleue #46627a pour un événement de vie");
      assert.equal(desktopMetrics.attestations, 2, "les attestations historiques restent affichées après collecte");
-      assert.equal(desktopMetrics.documentLinks, 2, "les liens documentaires historiques restent affichés");
-      assert.deepEqual(desktopMetrics.documentIds, ["person-page-document", "person-page-pdf"],
-        "les deux documents historiques restent associés aux attestations");
+      assert.equal(desktopMetrics.directDocumentLinks, 0, "pas de bouton répété vers le document dans la frise");
+      assert.deepEqual(desktopMetrics.attestationKeys, ["detailed-attestation-1", "detailed-attestation-2"],
+        "les deux justificatifs historiques ont chacun leur accès depuis la frise");
     assert.equal(desktopMetrics.primaryFactsDisplay, "flex", "date et lieu sur une ligne souple");
      assert.equal(desktopMetrics.attestationHeading, "Justificatifs", "titre au pluriel pour les attestations historiques");
     assert.ok(desktopMetrics.icon, "1280px : icône de l’événement de vie présente");
@@ -5897,6 +5908,15 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
     assert.equal(desktopMetrics.icon.color, "rgb(70, 98, 122)", "1280px : icône en bleu source");
     assert.equal(desktopMetrics.icon.href, "#icon-church", "1280px : pictogramme église");
     assert.ok(desktopMetrics.icon.width >= 14 && desktopMetrics.icon.width <= 18, `1280px : taille d’icône visible (${desktopMetrics.icon.width}px)`);
+    for (const [attestationId, documentId] of [["detailed-attestation-1", "person-page-document"], ["detailed-attestation-2", "person-page-pdf"]]) {
+      await page.locator(`#personPageTimelineDetail [data-view-legacy-attestation$=":${attestationId}"]`).click();
+      await page.locator("#proofDetailView").waitFor();
+      assert.equal(await page.locator(`#proofPageContent [data-view-document="${documentId}"]`).count(), 1,
+        "le détail conserve le document associé au justificatif exact");
+      await page.locator("#proofPageBackBtn").click();
+      await detailedTrigger.evaluate(button => button.click());
+      await page.waitForFunction(() => !document.getElementById("personPageTimelineDetail").hidden);
+    }
      assert.equal(await detailedCard.locator(".life-attestation").count(), 2, "les deux attestations historiques sont consultables dans la carte");
     const desktopTitleColors = await page.evaluate(id => {
       const title = document.querySelector(`#personPageDetailedJourney [data-journey-id="${id}"] .life-entry-title`);
@@ -5974,7 +5994,7 @@ test("WebKit mobile : contrôles Date contenus et variantes en pile dans la fich
        une fois vidée de ses attestations. */
     for (let remaining = 2; remaining >= 1; remaining--) {
       const attestationDeleteIndex = webkitDialogs.length;
-      await page.locator(`#personPageDetailedJourney [data-journey-attestation-delete^="event:${detailedEntryId}"]`).first().click();
+      await page.locator(`#personGenealogyEvidenceSection [data-journey-attestation-delete^="event:${detailedEntryId}:"]`).first().click();
       for (let attempt = 0; attempt < 60 && webkitDialogs.length === attestationDeleteIndex; attempt++) await page.waitForTimeout(50);
       assert.match(webkitDialogs[attestationDeleteIndex] || "", /Supprimer cette attestation.*document original restera disponible/,
         `confirmation explicite du retrait de l'attestation restante (${remaining})`);

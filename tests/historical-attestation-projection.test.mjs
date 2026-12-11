@@ -22,7 +22,7 @@ window.__historicalProjection = {
       ],
       deathAttestations: [], residences: [], professions: [],
       lifeEvents: [{
-        id: "hist-military", kind: "military", dateInfo: { type: "year", year: 1914 },
+        id: "hist-military", kind: "military", dateInfo: { type: "year", year: 1914 }, showInLifeTimeline: true,
         attestations: [{
           id: "military-attestation", date: { type: "exact", value: "0001-01-01" },
           documentIds: ["hist-doc"], comment: "Attestation de service militaire"
@@ -193,6 +193,14 @@ test("restitution historique Personne, Document, Recherches et accès au détail
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => window.__historicalProjection.renderPerson());
+      const marker = page.locator('#personPageTimeline [data-life-event="detailed-event-hist-military"]');
+      if (await marker.getAttribute("aria-expanded") !== "true") await marker.press("Enter");
+      const timelinePanel = page.locator("#personPageTimelineDetail:visible, #personPageTimeline .timeline-accordion-content:visible");
+      const timelineLink = timelinePanel.locator('.life-proof-access[data-view-legacy-attestation$=":military-attestation"]');
+      await timelineLink.waitFor();
+      assert.match(await timelineLink.innerText(), /Date à vérifier/);
+      assert.equal(await timelinePanel.locator("[data-view-document]").count(), 0);
+      await marker.press("Enter");
       const journeyMilitary = page.locator('#personPageDetailedJourney [data-journey-kind="event"]');
       if (await journeyMilitary.getAttribute("open") === null) await journeyMilitary.locator(":scope > summary").click();
       assert.match(await journeyMilitary.locator(".life-entry-summary").innerText(), /1914/,
@@ -209,7 +217,7 @@ test("restitution historique Personne, Document, Recherches et accès au détail
           const button = document.querySelector("#personPageDetailedJourney .life-proof-access:hover");
           return button && getComputedStyle(button).borderTopColor !== restingBorder;
         }, { restingBorder });
-        await capture(page, "V90-parcours-1280.png");
+        await capture(page, "V91-parcours-1280.png");
       }
       await journeyLink.click();
       assert.match(await page.locator("#proofPageContent").innerText(), /0001-01-01 \(exact\)/);
@@ -218,6 +226,9 @@ test("restitution historique Personne, Document, Recherches et accès au détail
       await sourceDocument.click();
       await page.locator("#documentDetailView").waitFor();
       assert.match(await page.locator("#viewerTitle").textContent(), /Registre ancien très long/);
+      await page.locator(width <= 760 ? "#documentMobileBackBtn" : "#documentPageBackBtn").press("Enter");
+      await page.locator("#proofDetailView").waitFor();
+      assert.match(await page.locator("#proofPageContent").innerText(), /0001-01-01 \(exact\)/);
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.evaluate(() => window.__historicalProjection.renderPerson());
@@ -375,6 +386,13 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
       assert.equal(await unqualifiedPerson.locator(".documentary-qualification").count(), 0);
       const axes = await Promise.all([historicalPerson, unqualifiedPerson, modernPerson].map(chevronAxis));
       assert.ok(Math.max(...axes) - Math.min(...axes) <= 1, `chevrons alignés dans Personne à ${width}px : ${axes.join(", ")}`);
+      for (const card of [historicalPerson, unqualifiedPerson, modernPerson]) {
+        assert.equal(await card.locator(".person-detail-research-info-footer, [data-view-document]").count(), 0);
+      }
+      if (width > 760) {
+        assert.match(await unqualifiedPerson.evaluate(card => getComputedStyle(card).gridTemplateColumns), / 0px \S+$/,
+          "la colonne de qualification sans badge n’accueille plus le pied de carte");
+      }
       await historicalPerson.hover();
       const historicalPersonStyle = await historicalPerson.evaluate(node => {
         const style = getComputedStyle(node);
@@ -462,7 +480,7 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
       assert.equal(gridMetrics.overflow, false, `pas de débordement horizontal en grille à ${width}px`);
       assert.ok(gridMetrics.informationWidth > 0);
       if (width === 1280) {
-        await capture(page, "V90-recherches-grille-1280.png");
+        await capture(page, "V91-recherches-grille-1280.png");
         await page.evaluate(() => window.__historicalProjection.showProofs());
         await page.locator('[data-genealogy-display-mode="list"]').click();
         assert.ok(await page.locator("#genealogyResults").evaluate(node => node.classList.contains("research-results--list")),
@@ -479,7 +497,7 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
         });
         assert.equal(listMetrics.overflow, false, "pas de débordement horizontal en liste");
         assert.equal(listMetrics.overlap, false, "texte et action ne se chevauchent pas en liste");
-        await capture(page, "V90-recherches-liste-1280.png");
+        await capture(page, "V91-recherches-liste-1280.png");
       }
     }
 
@@ -500,8 +518,26 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
     assert.equal(await editButton.getAttribute("aria-label"), "Modifier le justificatif de Naissance");
     assert.equal(await editButton.locator("svg use").getAttribute("href"), "#icon-edit");
     assert.equal(await trashButton.locator("svg use").getAttribute("href"), "#icon-trash");
-    assert.equal(await editable.locator("[data-view-document]").count(), 1,
-      "une référence documentaire répétée dans le legacy ne produit pas de boutons en doublon");
+    const host = page.locator("#personPageEditHost");
+    const directActions = await host.locator('#personGenealogyEvidenceSection [data-view-document], #birthAttestationList [data-view-document], #personPageDetailedJourney [data-view-document]')
+      .evaluateAll(buttons => buttons.map(button => ({
+        section: button.closest("#personGenealogyEvidenceSection, #birthAttestationList, #personPageDetailedJourney")?.id,
+        attestation: button.closest(".life-attestation")?.querySelector("[data-journey-attestation-edit]")?.dataset.journeyAttestationEdit
+      })));
+    assert.deepEqual(directActions, [],
+      "les trois sections n’ajoutent aucun bouton vers le document de l’attestation");
+    assert.equal(await host.locator('#personDocumentsSection [data-view-document="hist-doc"]').count(), 1,
+      "la galerie garde son accès documentaire direct");
+    for (const suffix of ["birth:hist-person:first", "event:hist-military:military-attestation"]) {
+      assert.equal(await host.locator(`[data-journey-attestation-edit="${suffix}"]`).count(), 1);
+      assert.equal(await host.locator(`[data-journey-attestation-delete="${suffix}"]`).count(), 1);
+    }
+    const military = host.locator('#personPageDetailedJourney [data-journey-kind="event"]');
+    if (await military.getAttribute("open") === null) await military.locator(":scope > summary").click();
+    const editJourneyLink = military.locator(".life-proof-access[data-view-legacy-attestation]");
+    await editJourneyLink.waitFor();
+    assert.match(await editJourneyLink.innerText(), /Date à vérifier/);
+    assert.ok(await editJourneyLink.evaluate(node => node.getBoundingClientRect().height >= 44));
     const actionStyles = await Promise.all([editButton, trashButton].map(button => button.evaluate(node => {
       const style = getComputedStyle(node);
       return { border: style.borderTopWidth, background: style.backgroundColor, color: style.color };
@@ -510,7 +546,7 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
     assert.equal(actionStyles[1].border, "0px", "poubelle sans contour");
     assert.notEqual(actionStyles[0].color, actionStyles[1].color, "actions modifier et supprimer restent sémantiquement colorées");
     await editable.scrollIntoViewIfNeeded();
-    await capture(page, "V90-personne-modification-1280.png");
+    await capture(page, "V91-personne-modification-1280.png");
     await editButton.click();
     await page.waitForSelector("#personAttestationDialog[open]");
     await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
@@ -525,6 +561,11 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
     await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     assert.equal(await editable.count(), 1, "la mise à jour du brouillon ne crée pas une seconde carte");
+    assert.deepEqual((await page.evaluate(() => window.__historicalProjection.cancelState())).draftComments,
+      ["Attestation modifiée dans le brouillon"]);
+    page.once("dialog", dialog => dialog.dismiss());
+    await editJourneyLink.click();
+    assert.ok(await host.isVisible(), "refuser de quitter conserve la fiche en édition");
     assert.deepEqual((await page.evaluate(() => window.__historicalProjection.cancelState())).draftComments,
       ["Attestation modifiée dans le brouillon"]);
     page.once("dialog", dialog => dialog.accept());
