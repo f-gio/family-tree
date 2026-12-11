@@ -171,6 +171,51 @@ async function capture(page, name) {
   await page.screenshot({ path: resolve(directory, name), fullPage: true });
 }
 
+test("V92 : la carte historique Personne suit les interactions de la carte moderne", async t => {
+  const run = await fixture(t);
+  if (!run) return;
+  const { page, context, browser, server } = run;
+  try {
+    await page.evaluate(() => window.__historicalProjection.renderPerson());
+    const historical = page.locator('#personPageResearch [data-legacy-attestation$="::first"]');
+    const modern = page.locator('#personPageResearch [data-view-proof="modern-proof"]');
+    const styles = [];
+    for (const [card, expected] of [[historical, /Justificatif historique/], [modern, /Information attestée/]]) {
+      assert.equal(await card.getAttribute("role"), "button");
+      assert.equal(await card.getAttribute("tabindex"), "0");
+      assert.equal(await card.locator(".person-detail-research-chevron").getAttribute("aria-hidden"), "true");
+      assert.equal(await card.locator("button").count(), 0, "une seule cible interactive : la carte");
+      await card.hover();
+      const hover = await card.evaluate(node => getComputedStyle(node).boxShadow);
+      assert.notEqual(hover, "none");
+      await card.focus();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      const focus = await card.evaluate(node => {
+        const style = getComputedStyle(node);
+        return { visible: node.matches(":focus-visible"), outline: style.outline, cursor: style.cursor };
+      });
+      assert.equal(focus.visible, true);
+      assert.notEqual(focus.outline, "none");
+      styles.push({ hover, focus });
+      for (const gesture of ["titre", "Entrée", "Espace"]) {
+        if (gesture === "titre") await card.locator(".person-detail-research-information").click();
+        else await card.press(gesture === "Entrée" ? "Enter" : "Space");
+        await page.locator("#proofDetailView").waitFor();
+        assert.match(await page.locator("#proofPageContent").innerText(), expected);
+        await page.locator("#proofPageBackBtn").click();
+        await card.waitFor();
+        assert.equal(await card.count(), 1, "retour à la même fiche et au même justificatif");
+      }
+    }
+    assert.deepEqual(styles[0], styles[1], "les deux cartes utilisent les mêmes styles de survol, de focus et de pointeur");
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
 test("restitution historique Personne, Document, Recherches et accès au détail", async t => {
   const run = await fixture(t);
   if (!run) return;

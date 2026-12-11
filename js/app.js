@@ -2484,10 +2484,10 @@ function legacyAttestationActionsMarkup(row) {
   return `<button class="btn icon-btn person-detail-research-edit" type="button" data-journey-attestation-edit="${esc(actionId)}" data-legacy-attestation-edit aria-label="Modifier le justificatif de ${esc(label)}" title="Modifier le justificatif">${icon("edit")}</button><button class="btn icon-btn person-detail-research-delete" type="button" data-journey-attestation-delete="${esc(actionId)}" aria-label="Supprimer le justificatif de ${esc(label)}" title="Supprimer le justificatif">${icon("trash")}</button>`;
 }
 
-function personPageLegacyAttestationMarkup(row) {
+function personPageLegacyAttestationMarkup(row, { openOnCard = false } = {}) {
   const editable = personPageInlineEditing && isAdminUser();
   const actions = editable ? legacyAttestationActionsMarkup(row) : "";
-  return legacyAttestationCapsule(row, { actions, editing: editable });
+  return legacyAttestationCapsule(row, { actions, editing: editable, openOnCard });
 }
 
 function journeyLegacyAttestationLabel(row) {
@@ -2547,7 +2547,7 @@ function legacyAttestationRelation(attestation) {
   return Object.hasOwn(PROOF_RELATION_LABELS, relation) ? relation : "";
 }
 
-function legacyAttestationCapsule(row, { documentId = "", actions = "", editing = false } = {}) {
+function legacyAttestationCapsule(row, { documentId = "", actions = "", editing = false, openOnCard = false } = {}) {
   const attestation = row.attestation || {};
   const label = journeyLegacyAttestationLabel(row);
   const dateLabel = legacyAttestationDateLabel(row);
@@ -2560,10 +2560,13 @@ function legacyAttestationCapsule(row, { documentId = "", actions = "", editing 
     : "";
   const value = dateLabel ? documentaryValueMarkup(label, dateLabel) : esc(label);
   const qualification = legacyAttestationQualification(attestation);
+  const detailAction = `data-view-legacy-attestation="${esc(row.key)}" aria-label="Consulter le justificatif : ${esc(label)}"`;
+  const cardAction = openOnCard ? ` tabindex="0" role="button" ${detailAction}` : "";
   const indicator = actions
     ? `<span class="person-detail-research-actions person-detail-research-action">${actions}</span>`
-    : `<button class="btn icon-btn person-detail-research-action person-detail-research-chevron" type="button" data-view-legacy-attestation="${esc(row.key)}" aria-label="Consulter le justificatif : ${esc(label)}" title="Consulter"><span aria-hidden="true">›</span></button>`;
-  return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--legacy${qualification ? "" : " person-detail-research-card--legacy-unqualified"}${editing ? " person-detail-research-card--editing" : ""}" data-legacy-attestation="${esc(row.key)}">
+    : openOnCard ? `<span class="person-detail-research-action person-detail-research-chevron" aria-hidden="true">›</span>`
+      : `<button class="btn icon-btn person-detail-research-action person-detail-research-chevron" type="button" ${detailAction} title="Consulter"><span aria-hidden="true">›</span></button>`;
+  return `<article class="person-detail-research-card person-detail-research-card--proof person-detail-research-card--legacy${qualification ? "" : " person-detail-research-card--legacy-unqualified"}${editing ? " person-detail-research-card--editing" : ""}" data-legacy-attestation="${esc(row.key)}"${cardAction}>
     <span class="person-detail-research-information">${value}</span>${document}${qualification ? `<span class="person-detail-research-qualification">${qualification}</span>` : ""}
     ${indicator}
   </article>`;
@@ -2770,7 +2773,7 @@ function renderPersonDocuments(personId) {
         ? `<button class="btn small person-doc-edit" type="button" data-edit-genealogy-conclusion="${esc(item.record.id)}">${icon("edit")}<span class="sr-only">Réviser</span></button>`
         : "";
       return `<article class="person-doc-card" tabindex="0" aria-label="Consulter ${esc(title)}" ${viewAttribute}><div class="person-doc-meta"><strong class="person-doc-title">${esc(title)}</strong><span class="person-doc-subrow">${esc(genealogyKindLabels[item.kind])} · ${esc(status)}${reviseButton}</span></article>`;
-    }).join("") + personPageLegacyResearchRows(personItem, linkedProofs).map(personPageLegacyAttestationMarkup).join("")
+    }).join("") + personPageLegacyResearchRows(personItem, linkedProofs).map(row => personPageLegacyAttestationMarkup(row)).join("")
       + pendingProofs.map(personPagePendingResearchMarkup).join("");
   const justificationHeader = evidenceMarkup ? `<h4 class="person-detail-research-group-title">Justificatifs</h4>` : "";
   /* R94 : la section Recherches n'est vide que si elle ne porte AUCUN élément
@@ -3258,7 +3261,8 @@ function personPageResearchMarkup(item) {
   const proofCards = linkedProofs.map(record => personPageProofResearchTileMarkup(record));
   const removedProofIds = personPagePendingRemovedProofIds();
   const activeProofCards = proofCards.filter((_, index) => !removedProofIds.has(linkedProofs[index].id));
-  const legacyCards = personPageLegacyResearchRows(item, linkedProofs).map(personPageLegacyAttestationMarkup);
+  const legacyCards = personPageLegacyResearchRows(item, linkedProofs)
+    .map(row => personPageLegacyAttestationMarkup(row, { openOnCard: !personPageInlineEditing }));
   const pendingCards = personPagePendingProofAssociations(item).map(personPagePendingResearchMarkup);
   const conclusionCards = linkedConclusions.map(record => {
     const data = genealogyRecordData(record);
@@ -10321,7 +10325,7 @@ $("personJourneyEntryDialog").addEventListener("change", event => {
 $("personPageContent").addEventListener("keydown", event => {
   if (event.key !== "Enter" && event.key !== " ") return;
   if (event.target.closest("button")) return;
-  const card = event.target.closest("[data-view-document], [data-view-proof], [data-view-conclusion]");
+  const card = event.target.closest("[data-view-document], [data-view-proof], [data-view-conclusion], [data-view-legacy-attestation][role='button']");
   if (!card) return;
   event.preventDefault();
   card.click();

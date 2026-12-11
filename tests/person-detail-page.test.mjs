@@ -4548,7 +4548,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     const r72Marriage = page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"]');
     assert.equal(await r72Marriage.count(), 1,
       "R67 : une attestation historique sans date reste gérable dès qu’elle conserve le document original");
-    await r72Marriage.locator("[data-view-legacy-attestation]").click();
+    await r72Marriage.click();
     await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
     assert.match(await page.locator("#proofPageTitle").innerText(), /Mariage/,
       "R72 : l’action principale ouvre le détail de l’attestation historique, pas le document directement");
@@ -4565,13 +4565,13 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     ]) {
       const card = page.locator(`#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::${id}"]`);
       assert.equal(await card.count(), 1, `R67 : la variante ${id} reste une carte distincte`);
-      await card.locator("[data-view-legacy-attestation]").click();
+      await card.click();
       await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
       assert.match(await page.locator("#proofPageContent").innerText(), label, `R67 : la variante ${id} conserve son information dans le détail`);
       await page.locator("#proofPageBackBtn").click();
       await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
     }
-    await page.locator('#personPageResearch [data-legacy-attestation$="::r67-source"] [data-view-legacy-attestation]').click();
+    await page.locator('#personPageResearch [data-legacy-attestation$="::r67-source"]').click();
     assert.equal(await page.locator('#proofPageContent [data-proof-source-open="legacy-source-only"]').count(), 1,
       "R57 : la référence source seule résout vers une Source capturée et consultable");
     await page.locator('#proofPageContent [data-proof-source-open="legacy-source-only"]').click();
@@ -4665,7 +4665,7 @@ test("la page Personne consulte les données, réutilise la modale et restaure l
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     await page.evaluate(() => window.__personPageTest.openPersonPage("person-page-c"));
     const r72SavedMarriage = page.locator('#personPageResearch [data-legacy-attestation="family:person-page-r67-family:marriageAttestations::r67-valid"]');
-    await r72SavedMarriage.locator("[data-view-legacy-attestation]").click();
+    await r72SavedMarriage.click();
     assert.match(await page.locator("#proofPageContent").innerText(), /R72 — modification historique synthétique/,
       "R72 : la modification enregistrée est retrouvée après réouverture");
     assert.equal(await page.locator('#proofPageContent [data-view-document="person-page-document"]').count(), 1,
