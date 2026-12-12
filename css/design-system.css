@@ -3286,6 +3286,16 @@ label .field { margin-top: var(--space-2); }
   padding-top: var(--space-3);
   border-top: var(--border-subtle);
 }
+/* D2 — conteneur historique supplémentaire dans le Parcours : un rang sans
+   en-tête (la date figure déjà dans la ligne d'accès) n'a rien à séparer. Le
+   trait et le padding cumulaient avec le `gap` de `.life-attestations` et
+   gonflaient la zone de 44 à 57 px, alors que les justificatifs modernes
+   n'ont que le rang `.life-attestation-links`. Les rangs portant une tête
+   (date + commentaire) et les brouillons conservent leur séparateur. */
+.life-attestation:not(:has(.life-attestation-head)) {
+  padding-top: 0;
+  border-top: 0;
+}
 
 .life-attestation-links {
   display: flex;

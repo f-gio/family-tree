@@ -2535,16 +2535,46 @@ function legacyAttestationDateLabel(row) {
   return formatLifeDate(legacyAttestationDate(row));
 }
 
-function legacyAttestationQualification(attestation) {
+/* D4 — arbitrage du 12 décembre 2026 : CONVENTION MÉTIER HUMAINE, et non une
+   qualification retrouvée dans les données historiques. Toute attestation
+   historique dépourvue de qualification reçoit la qualification initiale
+   « Confirme » (supports). L'arbitrage ne s'applique QU'en l'absence de
+   qualification explicite : une valeur déjà enregistrée est rendue telle
+   quelle et n'est jamais réinitialisée ici.
+
+   V93 — distinction des trois états : une qualification explicite HORS MODÈLE
+   n'est jamais assimilée silencieusement à « Confirme ». Elle est rendue telle
+   quelle, avec un rappel d'attention, afin de rester visible et corrigeable. */
+const LEGACY_ATTESTATION_DEFAULT_RELATION = "supports";
+
+function legacyAttestationRelationState(attestation) {
   const relation = attestation?.relation;
-  return Object.hasOwn(PROOF_RELATION_LABELS, relation)
-    ? documentaryQualificationMarkup(relation)
-    : "";
+  if (relation === undefined || relation === null || relation === "") return "absent";
+  return Object.hasOwn(PROOF_RELATION_LABELS, relation) ? "valid" : "invalid";
+}
+
+function effectiveLegacyAttestationRelation(attestation) {
+  const state = legacyAttestationRelationState(attestation);
+  if (state === "valid") return attestation.relation;
+  if (state === "absent") return LEGACY_ATTESTATION_DEFAULT_RELATION;
+  return null;
+}
+
+function legacyAttestationQualification(attestation) {
+  /* Composant moderne réutilisé tel quel : aucune branche de rendu propre. */
+  const relation = effectiveLegacyAttestationRelation(attestation);
+  if (relation) return documentaryQualificationMarkup(relation);
+  /* Valeur explicite hors modèle : ni « Confirme », ni badge probatoire — la
+     valeur stockée reste lisible pour pouvoir être corrigée. */
+  const raw = String(attestation?.relation ?? "");
+  const shown = raw.length > 32 ? `${raw.slice(0, 32)}…` : raw;
+  return `<span class="genealogy-status-badge genealogy-status-badge--attention" title="${esc(raw)}">${esc(shown)}</span>`;
 }
 
 function legacyAttestationRelation(attestation) {
-  const relation = attestation?.relation;
-  return Object.hasOwn(PROOF_RELATION_LABELS, relation) ? relation : "";
+  /* Filtrage : une valeur hors modèle ne correspond à aucune qualification
+     connue et n'est jamais rangée dans « Confirme ». */
+  return effectiveLegacyAttestationRelation(attestation) || "";
 }
 
 function legacyAttestationCapsule(row, { documentId = "", actions = "", editing = false, openOnCard = false } = {}) {
@@ -2572,8 +2602,12 @@ function legacyAttestationCapsule(row, { documentId = "", actions = "", editing 
   </article>`;
 }
 
-function legacyAttestationReadCard(row, { documentId = "" } = {}) {
-  return legacyAttestationCapsule(row, { documentId });
+/* Lecture seule d'une attestation historique. `openOnCard` raccorde la capsule
+   au mécanisme commun des cartes modernes : toute la carte porte l'accès
+   (role=button, tabindex=0) et le chevron redevient un indicateur décoratif,
+   sans bordure ni cible secondaire. */
+function legacyAttestationReadCard(row, { documentId = "", openOnCard = false } = {}) {
+  return legacyAttestationCapsule(row, { documentId, openOnCard });
 }
 
 function legacyAttestationsNotCoveredByProofs(rows, proofs) {
@@ -4178,6 +4212,13 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
   const contextualMode = journeyEditor?.contextualMode === true;
   const personDraftMode = journeyEditor?.personDraftMode === true;
   const commentaryMode = contextualMode || personDraftMode;
+  /* D4 : le sélecteur n'apparaît que lorsqu'un enregistrement d'attestation est
+     réellement produit — pas pour une information relevée, un brouillon Personne
+     ni une collecte depuis un document. */
+  const showRelation = !documentMode && !personDraftMode && !journeyEditor?.assertionRevisionMode;
+  const relationValue = Object.hasOwn(PROOF_RELATION_LABELS, journeyAttestationDraft.relation)
+    ? journeyAttestationDraft.relation
+    : effectiveLegacyAttestationRelation(attestation);
   if (!documentMode) ensureJourneyAttestationDraft(item, attestation);
   else journeyAttestationDraft.documentIds = journeyAttestationDraft.documentIds.length ? journeyAttestationDraft.documentIds : [];
    return `<div class="life-journey-form attestation-form${contextualMode ? " attestation-form--contextual" : ""}" data-journey-form>
@@ -4277,6 +4318,14 @@ function journeyAttestationFormMarkup(item, entry, attestation, { pendingEntry =
           </div>
          </section>`}
       </section>
+    ${showRelation ? `<fieldset class="life-fields attestation-relation-field">
+      <legend>Qualification</legend>
+      <label class="sr-only" for="journeyAttRelation">Qualification du justificatif</label>
+      <select class="field" id="journeyAttRelation" data-journey-attestation-relation>
+        ${Object.keys(PROOF_RELATION_LABELS).map(key => `<option value="${esc(key)}"${relationValue === key ? " selected" : ""}>${esc(PROOF_RELATION_LABELS[key])}</option>`).join("")}
+      </select>
+      <p class="hint">Qualification de ce justificatif vis-à-vis du fait, modifiable exactement comme pour un justificatif moderne.</p>
+    </fieldset>` : ""}
     <div class="life-journey-form-actions">
       <button class="btn small" type="button" data-journey-attestation-cancel>Annuler</button>
       <button class="btn small primary" type="button" data-journey-attestation-save>${contextualMode ? "Enregistrer dans le brouillon Personne" : documentMode ? "Enregistrer la collecte" : (pendingEntry ? "Ajouter à l’élément" : "Enregistrer")}</button>
@@ -4361,6 +4410,8 @@ const journeyAttestationDraft = {
   documentQuery: "",
   documentSearchOpen: false,
   documentPage: 1,
+  /* D4 : qualification du justificatif, pilotée par le sélecteur du formulaire. */
+  relation: "",
    /* Panneau de justification directe dans la section « Informations et
       justificatifs » ; l'action active ne masque jamais l'état de l'autre. */
   panel: "",
@@ -5892,6 +5943,8 @@ function resetJourneyAttestationDraft(source = {}) {
   draft.collectionAction = source.collectionAction === "record" || source.collectionAction === "justify" ? source.collectionAction : "";
   draft.step = ["documents", "informations", "summary"].includes(source.step) ? source.step : "documents";
   draft.generalComment = typeof source.generalComment === "string" ? source.generalComment : "";
+  draft.relation = typeof source.relation === "string" && Object.hasOwn(PROOF_RELATION_LABELS, source.relation)
+    ? source.relation : "";
   draft.contextualComments = source.contextualComments && typeof source.contextualComments === "object"
     ? { ...source.contextualComments } : {};
   draft.justificationDirty = source.justificationDirty === true;
@@ -7420,7 +7473,8 @@ function journeyLoadDraftForAttestation(attestation) {
   const documentIds = [...new Set((attestation?.documentIds || []).filter(id => typeof id === "string" && id))];
   resetJourneyAttestationDraft({
     documentIds, associations: journeyExistingAssociations(documentIds),
-    generalComment: attestation?.comment || ""
+    generalComment: attestation?.comment || "",
+    relation: attestation?.relation
   });
   const draft = journeyAttestationDraft;
   /* Préremplissage du document : uniquement quand un seul est retenu. */
@@ -9970,6 +10024,13 @@ $("personAttestationDialog").addEventListener("input", event => {
   if (generalComment) {
     journeyAttestationDraft.generalComment = generalComment.value;
     refreshCollectionNavigation();
+    return;
+  }
+  const attestationRelation = event.target.closest("[data-journey-attestation-relation]");
+  if (attestationRelation) {
+    if (Object.hasOwn(PROOF_RELATION_LABELS, attestationRelation.value)) {
+      journeyAttestationDraft.relation = attestationRelation.value;
+    }
     return;
   }
   const documentSearch = event.target.closest("[data-journey-document-search]");
@@ -13463,13 +13524,13 @@ function renderResearchProofs(panel, queryText) {
     const citedAssertion = data.assertionId
       ? `<button class="btn small" type="button" data-research-open-assertion="${esc(data.assertionId)}">Consulter l’information documentaire</button>` : "";
      return `<article class="card research-proof-card" data-primary-tile data-genealogy-tile-kind="proof" data-genealogy-tile-id="${esc(record.id)}" tabindex="0" role="group" aria-label="Consulter le justificatif : ${esc(title)}" aria-keyshortcuts="Enter Space">
-       <div class="card-head"><div><h3>${esc(title)}</h3><p class="card-meta">${esc(PROOF_RELATION_LABELS[data.relation] || data.relation || "Relation non précisée")} · ${esc(data.scope || "Portée non précisée")}</p></div>
+       <div class="card-head"><div><h3>${esc(title)}</h3><p class="card-meta">${Object.hasOwn(PROOF_RELATION_LABELS, data.relation) ? documentaryQualificationMarkup(data.relation) : esc(data.relation || "Relation non précisée")} · ${esc(data.scope || "Portée non précisée")}</p></div>
       <button class="btn small" type="button" data-research-proof="${esc(record.id)}">Consulter le justificatif</button></div>
        <p>${documentaryValueMarkup(title, data.sourceValue, data.referenceDateInfo)}</p>
       ${peopleText ? `<p class="card-meta">Personnes : ${esc(peopleText)}</p>` : ""}
       ${documentText ? `<p class="card-meta">Document : ${esc(documentText)}</p>` : ""}
       ${citedAssertion}</article>`;
-   }), ...legacyRows.map(row => legacyAttestationReadCard(row))].join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
+   }), ...legacyRows.map(row => legacyAttestationReadCard(row, { openOnCard: true }))].join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
    const resultCount = proofs.length + legacyRows.length;
    $("genealogyStatus").textContent = `${resultCount} justificatif${resultCount > 1 ? "s" : ""}`;
    applyResearchDisplayMode(panel);
@@ -20893,7 +20954,7 @@ function renderUnifiedDocumentDetails(item) {
   const associationsLoading = !loadedPeople || sourceState === "loading" || proofState === "loading";
   const loadingNotice = associationsLoading ? `<p class="document-unified-notice document-associations-loading" role="status" aria-live="polite">Chargement des associations…</p>` : "";
    const proofSection = proofMarkup || legacyDocumentRows.length
-     ? `<div class="person-detail-research-group" aria-labelledby="documentStandaloneProofsHeading"><h5 id="documentStandaloneProofsHeading">Justificatifs</h5><div class="person-detail-research-list">${proofMarkup}${legacyDocumentRows.map(row => legacyAttestationReadCard(row, { documentId: item.id })).join("")}</div></div>`
+     ? `<div class="person-detail-research-group" aria-labelledby="documentStandaloneProofsHeading"><h5 id="documentStandaloneProofsHeading">Justificatifs</h5><div class="person-detail-research-list">${proofMarkup}${legacyDocumentRows.map(row => legacyAttestationReadCard(row, { documentId: item.id, openOnCard: true })).join("")}</div></div>`
      : "";
    $("viewerDocumentDetailsContent").innerHTML = `${transcriptionCard}${loadingNotice}<section class="document-unified-section"><h4>Personnes concernées</h4>${peopleMarkup}</section><section class="document-unified-section"><h4>Autres personnes mentionnées</h4>${mentionsMarkup}</section><section class="document-unified-section">${collectActions}${proofSection}${assertionBlock}</section><section class="document-unified-section">${sourceHead}${sourceMarkup}</section>${historicalGrid ? `<section class="document-unified-section document-historical-details"><h4>Informations historiques</h4>${historicalGrid}</section>` : ""}${mobileFileDetails}`;
   $("viewerFileMetadata").innerHTML = desktopMetadata;
@@ -24229,6 +24290,13 @@ function reportCollectedOutcome(summary, proofSummary = null) {
   toast(parts.join(" "), partial ? "error" : undefined);
 }
 
+/* Lecture de la qualification D4 : le contrôle fait foi à l'enregistrement ;
+   une valeur absente ou inconnue n'est jamais retenue. */
+function readJourneyAttestationRelation() {
+  const value = document.getElementById("journeyAttRelation")?.value;
+  return value && Object.hasOwn(PROOF_RELATION_LABELS, value) ? value : null;
+}
+
 async function journeySaveAttestationApply() {
   if (!journeyEditor || journeyEditor.type !== "attestation") return;
   if (journeyEditor.assertionRevisionMode) {
@@ -24484,7 +24552,9 @@ async function journeySaveAttestationApply() {
       comment,
       documentIds: documentRefs.ids,
       sourceIds: [...(existing?.sourceIds || [])],
-      proofIds: [...(existing?.proofIds || [])]
+      proofIds: [...(existing?.proofIds || [])],
+      relation: readJourneyAttestationRelation()
+        ?? (Object.hasOwn(PROOF_RELATION_LABELS, existing?.relation) ? existing.relation : LEGACY_ATTESTATION_DEFAULT_RELATION)
     };
     pendingRelationAttestations[context.kind] = existing
       ? current.map(value => value.id === existing.id ? next : value)
@@ -24518,7 +24588,8 @@ async function journeySaveAttestationApply() {
       comment,
       documentIds: documentRefsFrom([]).ids,
       sourceIds: [],
-      proofIds: []
+      proofIds: [],
+      relation: readJourneyAttestationRelation() ?? LEGACY_ATTESTATION_DEFAULT_RELATION
     }];
     /* §14.3 : l'élément du Parcours n'est pas encore enregistré — les
        associations restent en brouillon jusqu'à l'écriture parent. */
@@ -24554,7 +24625,16 @@ async function journeySaveAttestationApply() {
   const sourceIds = [...(previousAttestation?.sourceIds || [])];
   const proofIds = [...(previousAttestation?.proofIds || [])];
   const preservedReferenceCount = documentRefs.preservedUnavailable.length;
-  const record = { id: attId, date: attestationDate, comment, documentIds, sourceIds, proofIds };
+  /* D4 : la valeur saisie fait foi ; à défaut la qualification déjà enregistrée
+     est conservée — jamais écrasée, jamais réinitialisée. La convention ne
+     s'applique qu'en l'absence de qualification explicite. */
+  const selectedRelation = readJourneyAttestationRelation();
+  const storedRelation = Object.hasOwn(PROOF_RELATION_LABELS, previousAttestation?.relation)
+    ? previousAttestation.relation : null;
+  const record = {
+    id: attId, date: attestationDate, comment, documentIds, sourceIds, proofIds,
+    relation: selectedRelation ?? storedRelation ?? LEGACY_ATTESTATION_DEFAULT_RELATION
+  };
   const nextAttestations = journeyEditor.mode === "add"
     ? [...attestations, record]
     : attestations.map(value => value.id === attId ? record : value);

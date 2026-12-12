@@ -81,6 +81,30 @@ window.__historicalProjection = {
       updates: window.__personPageUpdates?.length || 0
     };
   },
+  /* D4 : qualification de l'attestation « first » dans la source, dans le
+     brouillon et dans le sélecteur du formulaire ouvert. */
+  qualificationState() {
+    const pick = record => record && "relation" in record ? record.relation : null;
+    return {
+      source: pick(people[0].birthAttestations.find(value => value.id === "first")),
+      draft: pick((personPageEditSession?.draftPerson.birthAttestations || [])
+        .find(value => value.id === "first")),
+      control: document.getElementById("journeyAttRelation")?.value ?? null
+    };
+  },
+  /* V93 : rendu de qualification pour une valeur donnée, sans perturber le
+     compte des attestations de la fixture. */
+  qualifyRelation(relation) {
+    const html = legacyAttestationQualification({ relation });
+    const node = document.createElement("div");
+    node.innerHTML = html;
+    return {
+      text: node.textContent.trim(),
+      isProbative: Boolean(node.querySelector(".documentary-qualification")),
+      isAttention: Boolean(node.querySelector(".genealogy-status-badge--attention"))
+    };
+  },
+  relationFor(relation) { return legacyAttestationRelation({ relation }); },
   renderDocument() {
     renderUnifiedDocumentDetails(documents[0]);
     $("viewerDocumentDetails").hidden = false;
@@ -251,6 +275,27 @@ test("restitution historique Personne, Document, Recherches et accès au détail
       assert.match(await journeyMilitary.locator(".life-entry-summary").innerText(), /1914/,
         "la date officielle structurée de l’événement reste 1914");
       assert.match(await journeyMilitary.locator(".life-attestation").innerText(), /Date à vérifier/);
+      /* D2 — conteneur historique supplémentaire : un rang du Parcours sans
+         en-tête (la date est déjà portée par la ligne d'accès) ne doit plus
+         cumuler un trait ni un padding au-dessus du `gap` de `.life-attestations`.
+         La zone doit rester à la hauteur exacte de la ligne d'accès, comme pour
+         un justificatif moderne. */
+      const bareRow = await journeyMilitary.locator(".life-attestation").first().evaluate(node => {
+        const style = getComputedStyle(node);
+        const links = node.querySelector(".life-attestation-links");
+        return {
+          hasHead: Boolean(node.querySelector(".life-attestation-head")),
+          paddingTop: style.paddingTop,
+          borderTopWidth: style.borderTopWidth,
+          rowHeight: Math.round(node.getBoundingClientRect().height),
+          linksHeight: links ? Math.round(links.getBoundingClientRect().height) : null
+        };
+      });
+      assert.equal(bareRow.hasHead, false, "le rang observé est bien un rang sans en-tête");
+      assert.equal(bareRow.paddingTop, "0px", "aucun padding haut superflu sur le conteneur historique du Parcours");
+      assert.equal(bareRow.borderTopWidth, "0px", "aucun trait supérieur superflu sur le conteneur historique du Parcours");
+      assert.ok(bareRow.rowHeight <= bareRow.linksHeight + 1,
+        `le conteneur n'ajoute pas de hauteur : ${bareRow.rowHeight} px pour une ligne de ${bareRow.linksHeight} px`);
       const journeyLink = journeyMilitary.locator('.life-proof-access[data-view-legacy-attestation$=":military-attestation"]');
       assert.equal(await journeyLink.count(), 1, "le Parcours réutilise le lien documentaire commun");
       assert.equal(await journeyMilitary.locator("[data-view-document]").count(), 0, "le document est accessible depuis le détail");
@@ -301,15 +346,23 @@ test("restitution historique Personne, Document, Recherches et accès au détail
     assert.doesNotMatch(await researchCard.innerText(), /janvier/i);
     assert.equal(await researchCard.locator(".documentary-qualification").innerText(), "Confirme");
     const unqualifiedCard = page.locator('#genealogyView [data-legacy-attestation$="::second"]');
-    assert.equal(await unqualifiedCard.locator(".documentary-qualification").count(), 0,
-      "aucun badge n’est inventé lorsque l’attestation ne porte pas de qualification");
+    /* D4 — arbitrage du 12 décembre 2026 : une attestation sans qualification
+       explicite reçoit la qualification initiale « Confirme ». Décision métier
+       humaine, non une qualification lue dans les données ; le composant moderne
+       est réutilisé et la valeur reste éditable. */
+    assert.equal(await unqualifiedCard.locator(".documentary-qualification").count(), 1,
+      "l'arbitrage D4 applique la qualification initiale à une attestation sans qualification explicite");
+    assert.equal(await unqualifiedCard.locator(".documentary-qualification").innerText(), "Confirme");
     assert.equal((research.html.match(/data-legacy-attestation=/g) || []).length, 4,
       "une attestation liée seulement à une preuve archivée redevient consultable");
     const researchMilitary = page.locator('#genealogyView [data-legacy-attestation$=":military-attestation"]');
     assert.match(await researchMilitary.innerText(), /Service militaire\s*:\s*Date à vérifier/);
     assert.doesNotMatch(research.html, /data-research-proof="old-proof"/);
     await page.evaluate(() => window.__historicalProjection.renderDocument());
-    await page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$="::first"] [data-view-legacy-attestation]').click();
+    /* D1 : la capsule Document est désormais activable comme la carte moderne
+       (role=button sur l'article) ; le chevron est décoratif. Le clic vise donc
+       la carte elle-même, pas un bouton chevron imbriqué. */
+    await page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$="::first"]').click();
     const detail = await page.evaluate(() => window.__historicalProjection.state());
     assert.equal(detail.detailVisible, true);
     assert.match(detail.detailText, /Justificatif historique/);
@@ -321,7 +374,7 @@ test("restitution historique Personne, Document, Recherches et accès au détail
       "la consultation détaillée conserve le type d’année historique");
     assert.equal(detail.actionCount, 0, "aucune action de modification/suppression sur l’attestation historique");
     await page.evaluate(() => window.__historicalProjection.renderDocument());
-    await page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$=":military-attestation"] [data-view-legacy-attestation]').click();
+    await page.locator('#viewerDocumentDetailsContent [data-legacy-attestation$=":military-attestation"]').click();
     const militaryDetail = await page.evaluate(() => window.__historicalProjection.state());
     assert.match(militaryDetail.detailText, /Date attestée\s+Date à vérifier/i);
     assert.match(militaryDetail.detailText, /Valeur enregistrée\s+0001-01-01 \(exact\)/i,
@@ -347,9 +400,9 @@ test("coexistence moderne et historique sans fusion par document ou type de fait
     assert.doesNotMatch(result.html, /data-legacy-attestation="person:hist-person:birthAttestations::covered"/);
     await page.evaluate(() => window.__historicalProjection.setFilters({ qualification: "supports" }));
     const qualified = await page.evaluate(() => window.__historicalProjection.renderResearch());
-    assert.equal(qualified.count, "2 justificatifs",
-      "le filtre retient seulement la qualification moderne ou legacy explicitement portée");
-    assert.equal((qualified.html.match(/data-legacy-attestation=/g) || []).length, 1);
+    assert.equal(qualified.count, "5 justificatifs",
+      "le filtre suit la qualification effective : la preuve moderne plus les attestations relevant de l'arbitrage D4");
+    assert.equal((qualified.html.match(/data-legacy-attestation=/g) || []).length, 4);
     await page.evaluate(() => window.__historicalProjection.setFilters({ qualification: "" }));
     await page.locator('#genealogyView [data-view-legacy-attestation]').first().click();
     const detail = await page.evaluate(() => window.__historicalProjection.state());
@@ -374,8 +427,18 @@ test("parcours document et recherche restent lisibles sur desktop et mobile", as
       assert.ok(await card.isVisible());
       assert.ok(await card.locator(".person-detail-research-information").count());
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-      const touchHeight = await card.locator("button").evaluate(node => node.getBoundingClientRect().height);
-      assert.ok(touchHeight >= 44, `cible tactile suffisante à ${width}px : ${touchHeight}`);
+      /* D1 : la cible tactile est la carte elle-même (role=button), au lieu du
+         bouton chevron imbriqué. Contrôles conservés et renforcés : hauteur,
+         rôle et atteignabilité clavier — la parité avec la carte moderne est
+         désormais vérifiée explicitement. */
+      const touch = await card.evaluate(node => ({
+        height: node.getBoundingClientRect().height,
+        role: node.getAttribute("role"),
+        tabIndex: node.tabIndex
+      }));
+      assert.ok(touch.height >= 44, `cible tactile suffisante à ${width}px : ${touch.height}`);
+      assert.equal(touch.role, "button", `capsule Document activable comme la carte moderne à ${width}px`);
+      assert.equal(touch.tabIndex, 0, `capsule Document atteignable au clavier à ${width}px`);
       const research = await page.evaluate(() => window.__historicalProjection.renderResearch());
       assert.equal(research.count, "5 justificatifs");
       assert.equal((research.html.match(/data-legacy-attestation=/g) || []).length, 4);
@@ -428,15 +491,21 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
         const { left, width } = node.getBoundingClientRect();
         return left + width / 2;
       });
-      assert.equal(await unqualifiedPerson.locator(".documentary-qualification").count(), 0);
+      /* D4 : le composant moderne est présent sur les deux capsules, y compris
+         celle sans qualification explicite. */
+      assert.equal(await unqualifiedPerson.locator(".documentary-qualification").count(), 1);
       const axes = await Promise.all([historicalPerson, unqualifiedPerson, modernPerson].map(chevronAxis));
       assert.ok(Math.max(...axes) - Math.min(...axes) <= 1, `chevrons alignés dans Personne à ${width}px : ${axes.join(", ")}`);
       for (const card of [historicalPerson, unqualifiedPerson, modernPerson]) {
         assert.equal(await card.locator(".person-detail-research-info-footer, [data-view-document]").count(), 0);
       }
       if (width > 760) {
-        assert.match(await unqualifiedPerson.evaluate(card => getComputedStyle(card).gridTemplateColumns), / 0px \S+$/,
-          "la colonne de qualification sans badge n’accueille plus le pied de carte");
+        /* D4 : la qualification est désormais toujours explicite sur ces
+           capsules — la colonne n'est plus jamais vide. L'ancien contrôle
+           (colonne à 0 px sans badge) décrivait un état que l'arbitrage supprime. */
+        const columns = await unqualifiedPerson.evaluate(card => getComputedStyle(card).gridTemplateColumns);
+        assert.doesNotMatch(columns, / 0px \S+$/,
+          "la colonne de qualification n'est plus jamais vide depuis l'arbitrage D4");
       }
       await historicalPerson.hover();
       const historicalPersonStyle = await historicalPerson.evaluate(node => {
@@ -594,11 +663,25 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
     await capture(page, "V91-personne-modification-1280.png");
     await editButton.click();
     await page.waitForSelector("#personAttestationDialog[open]");
+    /* D4 : le sélecteur de qualification est exposé par le formulaire et
+       prérempli avec la qualification explicite déjà portée par l'attestation —
+       jamais remplacée — puis reste modifiable. */
+    const relationSelect = page.locator("#journeyAttRelation");
+    assert.ok(await relationSelect.count(), "le formulaire d'attestation expose la qualification D4");
+    assert.equal(await relationSelect.inputValue(), "supports",
+      "le sélecteur reprend la qualification explicite existante");
+    await relationSelect.selectOption("contradicts");
+    assert.equal(await relationSelect.inputValue(), "contradicts", "la qualification est modifiable");
     await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     const afterCancel = await page.evaluate(() => window.__historicalProjection.cancelState());
     assert.equal(afterCancel.sourceComment, "Attestation distincte A", "Annuler préserve l’attestation historique");
     assert.equal(afterCancel.updates, 0, "Annuler n’enregistre aucune modification");
+    const afterRelationCancel = await page.evaluate(() => window.__historicalProjection.qualificationState());
+    assert.equal(afterRelationCancel.source, "supports",
+      "Annuler ne réécrit pas la qualification enregistrée");
+    assert.notEqual(afterRelationCancel.draft, "contradicts",
+      "Annuler n’intègre pas la qualification choisie au brouillon");
     await editButton.click();
     await page.waitForSelector("#personAttestationDialog[open]");
     await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
@@ -618,6 +701,230 @@ test("parité des capsules historiques et modernes : hover, grille/liste et édi
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     assert.deepEqual(await page.evaluate(() => window.__historicalProjection.cancelState()),
       { sourceComment: "Attestation distincte A", draftComments: [], updates: 0 });
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+test("V93 : l'absence et la valeur explicite hors modèle sont traitées distinctement", async t => {
+  const run = await fixture(t);
+  if (!run) return;
+  const { page, context, browser, server } = run;
+  try {
+    const cases = await page.evaluate(() => {
+      const q = window.__historicalProjection.qualifyRelation;
+      return {
+        absent: q(undefined),
+        vide: q(""),
+        supports: q("supports"),
+        contradicts: q("contradicts"),
+        mentions: q("mentions"),
+        ambiguous: q("ambiguous"),
+        invalide: q("valeur-hors-modele"),
+        invalideLongue: q("z".repeat(80))
+      };
+    });
+
+    /* Absence de qualification → arbitrage D4 : composant moderne « Confirme ». */
+    assert.equal(cases.absent.text, "Confirme", "une attestation sans qualification reçoit la convention D4");
+    assert.ok(cases.absent.isProbative, "l'absence reçoit le composant moderne");
+    assert.equal(cases.absent.isAttention, false, "l'absence n'est pas présentée comme une anomalie");
+    assert.equal(cases.vide.text, "Confirme", "une chaîne vide vaut absence");
+
+    /* Qualifications explicites valides → rendues telles quelles. */
+    assert.equal(cases.supports.text, "Confirme");
+    assert.equal(cases.contradicts.text, "Contredit");
+    assert.equal(cases.mentions.text, "Mentionne");
+    assert.equal(cases.ambiguous.text, "Ambiguë");
+    assert.ok(cases.contradicts.isProbative && cases.mentions.isProbative);
+
+    /* Valeur explicite hors modèle → JAMAIS assimilée à « Confirme ». */
+    assert.notEqual(cases.invalide.text, "Confirme",
+      "une qualification explicite invalide n'est jamais assimilée à Confirme");
+    assert.equal(cases.invalide.isProbative, false,
+      "aucun badge probatoire sur une valeur hors modèle");
+    assert.ok(cases.invalide.isAttention, "la valeur hors modèle est signalée");
+    assert.match(cases.invalide.text, /valeur-hors-modele/, "la valeur stockée reste lisible");
+    assert.ok(cases.invalideLongue.text.length <= 33, "la valeur affichée est bornée");
+    assert.ok(cases.invalideLongue.text.endsWith("…"));
+
+    /* Filtrage : hors modèle = aucune qualification connue ; absence = convention. */
+    const filtres = await page.evaluate(() => ({
+      invalide: window.__historicalProjection.relationFor("valeur-hors-modele"),
+      absent: window.__historicalProjection.relationFor(undefined),
+      valide: window.__historicalProjection.relationFor("mentions")
+    }));
+    assert.equal(filtres.invalide, "", "une valeur hors modèle ne rejoint aucune qualification filtrable");
+    assert.equal(filtres.absent, "supports", "l'absence relève de la convention D4 aussi pour le filtrage");
+    assert.equal(filtres.valide, "mentions", "une valeur valide est filtrée sur sa propre valeur");
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
+/* V93 — contrôles responsive ciblés sur les composants modifiés : badges,
+   chevrons, actions, sélecteur de qualification, alignements, débordements et
+   cibles tactiles. Les largeurs reprennent la campagne existante ; la
+   qualification desktop reste couverte par le test de parité. */
+test("V93 : composants modifiés conformes de 320 à 768 px (mobile et tablette)", async t => {
+  const run = await fixture(t);
+  if (!run) return;
+  const { page, context, browser, server } = run;
+  /* Fermer la fiche en modification peut demander confirmation d'abandon :
+     le scénario est ici terminé, la confirmation est donc acceptée. */
+  page.on("dialog", async dialog => {
+    if (dialog.type() === "confirm") await dialog.accept();
+    else await dialog.dismiss();
+  });
+  try {
+    /* ── A. Sélecteur de qualification : modale ouverte, puis largeurs ──────── */
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => {
+      window.__historicalProjection.enableAdmin();
+      return window.__historicalProjection.openPersonEdit();
+    });
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-legacy-attestation$="::first"] [data-legacy-attestation-edit]:visible').first().click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    /* Le design system applique à la classe .field le jeton --control-touch
+       (44 px) jusqu'à 760 px et --control-md (42 px) au-delà : le sélecteur D4
+       suit la règle commune de tous les champs. Exiger 44 px à la tablette
+       demanderait de changer .field pour l'ensemble des champs modernes —
+       comportement validé, hors périmètre. Les jetons sont mesurés, jamais
+       supposés. */
+    const dsTokens = await page.evaluate(() => {
+      const root = getComputedStyle(document.documentElement);
+      const toPx = value => value.trim().endsWith("rem")
+        ? parseFloat(value) * parseFloat(root.fontSize)
+        : parseFloat(value);
+      return {
+        touch: toPx(root.getPropertyValue("--control-touch")),
+        md: toPx(root.getPropertyValue("--control-md"))
+      };
+    });
+    assert.equal(dsTokens.touch, 44, "le jeton de cible tactile du design system vaut bien 44 px");
+    for (const width of [320, 375, 390, 768]) {
+      await page.setViewportSize({ width, height: 900 });
+      const selectMetrics = await page.evaluate(() => {
+        const select = document.getElementById("journeyAttRelation");
+        const dialog = document.getElementById("personAttestationDialog");
+        if (!select || !dialog) return null;
+        const rect = select.getBoundingClientRect();
+        const dialogRect = dialog.getBoundingClientRect();
+        return {
+          value: select.value,
+          options: select.options.length,
+          height: Math.round(rect.height),
+          contained: rect.left >= dialogRect.left - 1 && rect.right <= dialogRect.right + 1
+            && rect.top >= dialogRect.top - 1 && rect.bottom <= dialogRect.bottom + 1,
+          pageOverflow: document.documentElement.scrollWidth > innerWidth
+        };
+      });
+      assert.ok(selectMetrics, `selecteur de qualification present a ${width}px`);
+      assert.equal(selectMetrics.value, "supports", `convention D4 appliquee a ${width}px`);
+      assert.equal(selectMetrics.options, 4, `les quatre qualifications sont proposees a ${width}px`);
+      const requiredTouch = width <= 760 ? dsTokens.touch : dsTokens.md;
+      assert.ok(selectMetrics.height >= requiredTouch,
+        `cible tactile selecteur >= ${requiredTouch}px a ${width}px : ${selectMetrics.height}`);
+      assert.equal(selectMetrics.contained, true, `selecteur contenu dans la modale a ${width}px`);
+      assert.equal(selectMetrics.pageOverflow, false, `pas de debordement horizontal (modale) a ${width}px`);
+    }
+    await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.locator('#personPageEditHost [data-close="personDialog"]:visible').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+
+    /* ── B. Capsules en consultation : largeurs successives ─────────────────── */
+    for (const width of [320, 375, 390, 768]) {
+      await page.setViewportSize({ width, height: 900 });
+
+      /* (1) Capsule historique Document : cible, chevron, alignement, débordement. */
+      await page.evaluate(() => window.__historicalProjection.renderDocument());
+      const documentMetrics = await page.evaluate(() => {
+        const card = document.querySelector("#viewerDocumentDetailsContent [data-legacy-attestation]");
+        if (!card) return null;
+        const chevron = card.querySelector(".person-detail-research-chevron");
+        const info = card.querySelector(".person-detail-research-information");
+        const action = card.querySelector(".person-detail-research-action");
+        const rect = card.getBoundingClientRect();
+        const infoRect = info?.getBoundingClientRect();
+        const actionRect = action?.getBoundingClientRect();
+        return {
+          role: card.getAttribute("role"),
+          tabIndex: card.tabIndex,
+          height: Math.round(rect.height),
+          chevronTag: chevron?.tagName || null,
+          chevronBorder: chevron ? getComputedStyle(chevron).borderTopWidth : null,
+          overlap: Boolean(infoRect && actionRect && infoRect.right > actionRect.left + 1),
+          pageOverflow: document.documentElement.scrollWidth > innerWidth
+        };
+      });
+      assert.ok(documentMetrics, `capsule Document presente a ${width}px`);
+      assert.equal(documentMetrics.role, "button", `capsule Document activable a ${width}px`);
+      assert.equal(documentMetrics.tabIndex, 0, `capsule Document atteignable au clavier a ${width}px`);
+      assert.ok(documentMetrics.height >= 44, `cible tactile Document >= 44 px a ${width}px : ${documentMetrics.height}`);
+      assert.equal(documentMetrics.chevronTag, "SPAN", `chevron decoratif a ${width}px`);
+      assert.equal(documentMetrics.chevronBorder, "0px", `chevron sans bordure a ${width}px`);
+      assert.equal(documentMetrics.overlap, false, `texte et action alignes sans chevauchement dans Document a ${width}px`);
+      assert.equal(documentMetrics.pageOverflow, false, `pas de debordement horizontal (Document) a ${width}px`);
+
+      /* (2) Capsule historique Recherches : badge présent, cible, débordement. */
+      await page.evaluate(() => window.__historicalProjection.renderResearch());
+      const researchMetrics = await page.evaluate(() => {
+        const card = document.querySelector('#genealogyView [data-legacy-attestation$="::second"]');
+        if (!card) return null;
+        const badge = card.querySelector(".documentary-qualification");
+        const rect = card.getBoundingClientRect();
+        return {
+          badgeText: badge ? badge.textContent.trim() : "",
+          height: Math.round(rect.height),
+          cardOverflow: card.scrollWidth > card.clientWidth + 1,
+          pageOverflow: document.documentElement.scrollWidth > innerWidth
+        };
+      });
+      assert.ok(researchMetrics, `capsule Recherches presente a ${width}px`);
+      assert.equal(researchMetrics.badgeText, "Confirme", `badge D4 present a ${width}px`);
+      assert.ok(researchMetrics.height >= 44, `cible tactile Recherches >= 44 px a ${width}px : ${researchMetrics.height}`);
+      assert.equal(researchMetrics.cardOverflow, false, `pas de debordement interne (Recherches) a ${width}px`);
+      assert.equal(researchMetrics.pageOverflow, false, `pas de debordement horizontal (Recherches) a ${width}px`);
+
+      /* (3) Capsule historique Personne : badge présent et aligné. La fiche est
+             en modification : les capsules sont alors rendues dans l'hôte
+             d'édition, et non dans #personPageContent. */
+      await page.evaluate(() => window.__historicalProjection.renderPerson());
+      const personMetrics = await page.evaluate(() => {
+        const all = [...document.querySelectorAll('[data-legacy-attestation$="::second"]')];
+        const card = all.find(node => node.getClientRects().length > 0) || all[0] || null;
+        if (!card) return null;
+        const badge = card.querySelector(".documentary-qualification");
+        const info = card.querySelector(".person-detail-research-information");
+        const action = card.querySelector(".person-detail-research-action");
+        const infoRect = info?.getBoundingClientRect();
+        const actionRect = action?.getBoundingClientRect();
+        return {
+          badgeText: badge ? badge.textContent.trim() : "",
+          overlap: Boolean(infoRect && actionRect && infoRect.right > actionRect.left + 1),
+          height: Math.round(card.getBoundingClientRect().height),
+          pageOverflow: document.documentElement.scrollWidth > innerWidth,
+          debug: {
+            found: all.length,
+            visible: all.filter(node => node.getClientRects().length > 0).length,
+            contentHidden: document.getElementById("personPageContent")?.hidden ?? null,
+            hostHidden: document.getElementById("personPageEditHost")?.hidden ?? null
+          }
+        };
+      });
+      assert.ok(personMetrics, `capsule Personne presente a ${width}px`);
+      assert.equal(personMetrics.badgeText, "Confirme", `badge D4 present dans Personne a ${width}px`);
+      assert.ok(personMetrics.height >= 44,
+        `cible tactile Personne >= 44 px a ${width}px : ${personMetrics.height} — ${JSON.stringify(personMetrics.debug)}`);
+      assert.equal(personMetrics.overlap, false, `alignement Personne sans chevauchement a ${width}px`);
+      assert.equal(personMetrics.pageOverflow, false, `pas de debordement horizontal (Personne) a ${width}px`);
+    }
   } finally {
     await context.close();
     await browser.close();

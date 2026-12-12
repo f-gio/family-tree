@@ -4037,3 +4037,88 @@ test("GF02 : rapprochements compatibles, refus autoritatifs, droits et effets pa
     await signOutAll();
   }
 });
+
+/* ── D4 — arbitrage du 12 décembre 2026 : qualification des attestations
+   historiques. CONVENTION MÉTIER HUMAINE (MISSION-PROD-01-CONT-01-CONTRACT.md
+   §3), et non une valeur lue dans les données. Contrôles d'écriture sur
+   structures synthétiques représentatives : aucune archive familiale n'est
+   importée dans l'émulateur. ─────────────────────────────────────────────── */
+test("D4 : la qualification d'une attestation historique est acceptée, persistée et jamais réinitialisée", async () => {
+  const suffix = randomUUID().replaceAll("-", "");
+  const personId = `d4-attest-person-${suffix}`;
+  const eventId = `d4-attest-event-${suffix}`;
+  const attestationId = `d4-attest-${suffix}`;
+  const personRef = doc(db, "people", personId);
+  const base = {
+    id: attestationId,
+    date: { type: "year", year: 1901 },
+    documentIds: ["d4-doc"],
+    sourceIds: [],
+    proofIds: [],
+    comment: "Attestation synthétique D4"
+  };
+  const withSupports = [{ ...base, relation: "supports" }];
+  const withMentions = [{ ...base, relation: "mentions" }];
+  const session = (id, reason, before, after, extra = {}) => invokeBusinessCommand("person.edit-session", {
+    personId,
+    expected: { birthAttestations: { exists: true, value: before } },
+    changes: { birthAttestations: after },
+    familyChanges: [],
+    eventId: id,
+    reason,
+    ...extra
+  });
+  await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+  try {
+    await setDoc(doc(db, "people", personId), {
+      firstName: "D4", lastName: "Fictif", lifeEvents: [], professions: [],
+      birthAttestations: [base], updatedBy: memberUid
+    });
+
+    /* 1. Les Rules continuent de refuser l'écriture directe d'une liste legacy :
+       aucune modification de Rules n'a été nécessaire ni introduite. */
+    await expectPermissionDenied(updateDoc(personRef, { birthAttestations: withSupports }));
+
+    /* 2. La commande métier accepte la clé `relation` et la persiste. */
+    await session(eventId, "D4 : qualification initiale d'une attestation historique", [base], withSupports);
+    let stored = (await getDoc(personRef)).data().birthAttestations[0];
+    assert.equal(stored.relation, "supports", "la qualification initiale est réellement enregistrée");
+    assert.equal(stored.id, attestationId, "l'identifiant est préservé");
+    assert.deepEqual(stored.documentIds, ["d4-doc"], "les références documentaires sont préservées");
+    assert.equal(stored.comment, "Attestation synthétique D4", "le commentaire est préservé");
+
+    /* 3. Modification vers une autre valeur autorisée, persistée après relecture. */
+    const secondEventId = `d4-attest-event-2-${suffix}`;
+    await session(secondEventId, "D4 : modification de la qualification", withSupports, withMentions);
+    stored = (await getDoc(personRef)).data().birthAttestations[0];
+    assert.equal(stored.relation, "mentions", "la modification est persistée");
+
+    /* 4. Un réenregistrement qui ne touche pas la qualification ne la
+       réinitialise jamais vers « Confirme ». */
+    const thirdEventId = `d4-attest-event-3-${suffix}`;
+    const revised = [{ ...withMentions[0], comment: "Commentaire revu" }];
+    await session(thirdEventId, "D4 : réenregistrement sans toucher la qualification", withMentions, revised);
+    stored = (await getDoc(personRef)).data().birthAttestations[0];
+    assert.equal(stored.relation, "mentions", "aucune réinitialisation vers Confirme lors d'un réenregistrement");
+    assert.equal(stored.comment, "Commentaire revu", "l'autre modification est bien enregistrée");
+
+    /* 5. Une session dont l'état attendu ne correspond plus est refusée : aucune
+       écriture partielle, la qualification déjà enregistrée reste intacte. C'est
+       la garantie persistante qu'une session abandonnée ne modifie rien. */
+    const storedBefore = (await getDoc(personRef)).data();
+    await assert.rejects(
+      session(`d4-attest-event-4-${suffix}`, "D4 : session ouverte sur un état obsolète",
+        [{ ...withMentions[0], comment: "État obsolète" }], withSupports),
+      { code: "failed-precondition" }
+    );
+    assert.deepEqual((await getDoc(personRef)).data(), storedBefore,
+      "une session refusée ne modifie ni la qualification ni les autres champs");
+    assert.equal((await getDoc(doc(db, "genealogyEvents", `d4-attest-event-4-${suffix}`))).exists(), false,
+      "aucun événement de traçabilité n'est créé pour une session refusée");
+  } finally {
+    await deleteEmulatorFixture(["people", personId]);
+    await deleteEmulatorFixture(["genealogyEvents", eventId]);
+    await deleteEmulatorFixture(["genealogyEvents", `d4-attest-event-2-${suffix}`]);
+    await deleteEmulatorFixture(["genealogyEvents", `d4-attest-event-3-${suffix}`]);
+  }
+});

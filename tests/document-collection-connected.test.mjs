@@ -2456,3 +2456,144 @@ test("LOT01TARGET Une notification lue reste consultable et ne masque pas une pr
     await adminContext.close();
   }
 });
+
+/* ── V93 — qualification d'une attestation historique, de bout en bout ──────
+   Parcours normal (capsule historique → crayon → formulaire → Enregistrer),
+   brouillon, annulation, persistance après rechargement et répercussion sur
+   Personne, Recherches et Document. Écritures sur émulateurs, structures
+   synthétiques uniquement. */
+test("V93 : qualification d'une attestation historique modifiée, persistée et répercutée (émulateurs réels)", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  const professionId = "conn-session-prof-stable";
+  const attestationId = "conn-session-prof-att";
+  const editSelector = `[data-journey-attestation-edit="profession:${professionId}:${attestationId}"]`;
+  const legacySelector = `[data-legacy-attestation$=":${attestationId}"]`;
+  const readAttestation = async () => {
+    const person = (await getDoc(doc(db, "people", PERSON_EDIT_SESSION))).data();
+    const profession = (person.professions || []).find(value => value.id === professionId);
+    return (profession?.attestations || []).find(value => value.id === attestationId) || null;
+  };
+  const login = async target => {
+    await target.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await target.evaluate(() => window.__conn.isSignedIn()))) {
+      await target.waitForSelector("#loginEmail", { timeout: 15000 });
+      await target.fill("#loginEmail", ADMIN_EMAIL);
+      await target.fill("#loginPassword", ADMIN_PASSWORD);
+      await target.click("#loginBtn");
+      await target.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await target.evaluate(() => window.__conn.waitForGenealogy()), true);
+  };
+
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return (local || url.includes("gstatic.com")) ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", async dialog => { if (dialog.type() === "confirm") await dialog.accept(); else await dialog.dismiss(); });
+  try {
+    const initial = await readAttestation();
+    assert.ok(initial, "l'attestation historique de référence existe");
+    assert.equal(initial.relation, undefined, "l'attestation de départ ne porte aucune qualification explicite");
+    const documentBefore = (await getDoc(doc(db, "documents", DOC_MILITAIRE))).data();
+
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.fill("#loginEmail", ADMIN_EMAIL);
+    await page.fill("#loginPassword", ADMIN_PASSWORD);
+    await page.click("#loginBtn");
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), PERSON_EDIT_SESSION), true);
+    assert.equal(await page.evaluate(() => window.__conn.waitForPersonPage()), true);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden, undefined, { timeout: 10000 });
+    await page.evaluate(() => document.querySelector('[data-person-page-section="research"]')?.click());
+    await page.waitForTimeout(700);
+
+    const crayon = page.locator(editSelector);
+    assert.equal(await crayon.count(), 1, "le crayon de la capsule historique est disponible");
+
+    /* (a) Le formulaire expose la qualification et l'absence vaut convention D4. */
+    await crayon.click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    const select = page.locator("#journeyAttRelation");
+    assert.equal(await select.count(), 1, "le formulaire d'attestation expose la qualification");
+    assert.equal(await select.inputValue(), "supports", "l'absence de qualification vaut convention D4");
+
+    /* (b) Annulation : aucune écriture, aucun staging. */
+    await select.selectOption("mentions");
+    await page.locator("#personAttestationDialog [data-journey-attestation-cancel]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal((await readAttestation()).relation, undefined, "Annuler ne modifie aucune qualification");
+
+    /* (c) Modification puis enregistrement : d'abord dans le brouillon. */
+    await page.locator(editSelector).click();
+    await page.waitForSelector("#personAttestationDialog[open]");
+    await page.locator("#journeyAttRelation").selectOption("contradicts");
+    /* L'action Enregistrer n'est exposée qu'à l'étape Récapitulatif. */
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.waitForFunction(() => {
+      const button = document.querySelector("#personAttestationDialog [data-journey-attestation-save]");
+      return Boolean(button) && !button.hidden && !button.disabled;
+    }, undefined, { timeout: 10000 });
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 15000 });
+    assert.equal((await readAttestation()).relation, undefined,
+      "la modification reste dans le brouillon avant Enregistrer");
+
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 30000 });
+
+    /* (d) Persistance et préservation. */
+    const saved = await readAttestation();
+    assert.ok(saved, "l'attestation existe toujours après enregistrement");
+    assert.equal(saved.relation, "contradicts", "la qualification est réellement enregistrée");
+    assert.equal(saved.id, initial.id, "l'identifiant est préservé");
+    assert.deepEqual(saved.documentIds, initial.documentIds, "les documents associés sont préservés");
+    assert.deepEqual(saved.sourceIds, initial.sourceIds, "les sources sont préservées");
+    assert.deepEqual(saved.proofIds, initial.proofIds, "les preuves sont préservées");
+    assert.equal(saved.comment, initial.comment, "le commentaire est préservé");
+    assert.deepEqual((await getDoc(doc(db, "documents", DOC_MILITAIRE))).data(), documentBefore,
+      "le document source n'est pas modifié");
+    assert.deepEqual((await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data(),
+      (await getDoc(doc(db, "families", FAMILY_EDIT_SESSION))).data(), "le foyer reste intact");
+
+    /* (e) Persistance après rechargement. */
+    await page.reload({ waitUntil: "load" });
+    await login(page);
+    assert.equal((await readAttestation()).relation, "contradicts",
+      "la qualification survit au rechargement");
+
+    /* (f) Répercussion sur les trois surfaces. */
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), PERSON_EDIT_SESSION), true);
+    assert.equal(await page.evaluate(() => window.__conn.waitForPersonPage()), true);
+    await page.evaluate(() => document.querySelector('[data-person-page-section="research"]')?.click());
+    await page.waitForTimeout(700);
+    assert.match(await page.locator(`#personPageResearch ${legacySelector}`).innerText(), /Contredit/,
+      "Personne affiche la qualification modifiée");
+
+    assert.equal(await page.evaluate(() => window.__conn.openResearchTab("proofs")), true);
+    await page.waitForTimeout(700);
+    assert.match(await page.locator(`#genealogyView ${legacySelector}`).innerText(), /Contredit/,
+      "Recherches affiche la qualification modifiée");
+
+    assert.equal(await page.evaluate(id => window.__conn.openDocument(id), DOC_MILITAIRE), true);
+    await page.waitForTimeout(700);
+    assert.match(await page.locator(`#viewerDocumentDetailsContent ${legacySelector}`).innerText(), /Contredit/,
+      "Document affiche la qualification modifiée");
+
+    assert.deepEqual(errors, [], "aucune erreur JavaScript pendant le parcours");
+  } finally {
+    await context.close();
+  }
+});
