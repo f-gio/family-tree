@@ -67,6 +67,11 @@ window.__historicalProjection = {
     renderPersonPage(item, { kind: "view", view: "directory" });
     return $("personPageContent").innerText;
   },
+  setJourneyAttestations(attestations) {
+    people[0].lifeEvents[0].attestations = structuredClone(attestations);
+    closeTimelineDetailPanel();
+    this.renderPerson();
+  },
   enableAdmin() { currentUserProfile = { role: "admin", status: "approved" }; },
   async openPersonEdit() {
     renderPersonPage(people[0], { kind: "view", view: "directory" });
@@ -195,6 +200,65 @@ async function capture(page, name) {
   await page.screenshot({ path: resolve(directory, name), fullPage: true });
 }
 
+test("V94 : capsules historiques intégrées au détail du Parcours pour 2, 1 ou 0 justificatif", async t => {
+  const run = await fixture(t);
+  if (!run) return;
+  const { page, context, browser, server } = run;
+  try {
+    const cases = [
+      [
+        { id: "military-attestation", date: { type: "year", year: 1914 }, documentIds: ["hist-doc"] },
+        { id: "second-military-attestation", date: { type: "year", year: 1915 }, documentIds: ["hist-doc"] }
+      ],
+      [{ id: "military-attestation", date: { type: "year", year: 1914 }, documentIds: ["hist-doc"] }],
+      []
+    ];
+    for (const width of [1280, 1024, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const attestations of cases) {
+        await page.evaluate(values => window.__historicalProjection.setJourneyAttestations(values), attestations);
+        const marker = page.locator('#personPageTimeline [data-life-event="detailed-event-hist-military"]');
+        await marker.evaluate(node => node.click());
+        const panel = page.locator("#personPageTimelineDetail:visible, #personPageTimeline .timeline-accordion-content:visible");
+        await panel.first().waitFor({ state: "visible" });
+        const links = panel.locator(".life-attestation-links > .life-proof-access");
+        assert.equal(await links.count(), attestations.length,
+          `${width}px : le nombre de capsules correspond aux attestations historiques`);
+        assert.doesNotMatch(await panel.innerText(), /Justificatifs?/,
+          `${width}px : aucun titre de rubrique intermédiaire`);
+        assert.equal(await panel.locator(".life-event-attestations, .life-attestation").count(), 0,
+          `${width}px : aucune branche de présentation historique distincte`);
+        if (attestations.length) {
+          const row = await links.first().evaluate(node => {
+            const parent = node.parentElement;
+            const style = getComputedStyle(parent);
+            return {
+              classes: parent.className, display: style.display, flexWrap: style.flexWrap,
+              gap: style.gap, alignItems: style.alignItems, marginTop: style.marginTop
+            };
+          });
+          assert.deepEqual(row, {
+            classes: "life-attestation-links life-event-document-links",
+            display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", marginTop: "16px"
+          }, `${width}px : structure et géométrie de la rangée alignées sur le rendu moderne`);
+          assert.ok(await links.first().evaluate(node => node.getBoundingClientRect().height >= 44),
+            `${width}px : capsule directement intégrée conserve sa cible tactile`);
+        } else {
+          assert.match(await panel.innerText(), /1914/,
+            `${width}px : sans justificatif, les faits de l'événement restent accessibles`);
+          assert.equal(await panel.locator(".life-event-attestations, .life-attestation-links, [data-view-document]").count(), 0,
+            `${width}px : aucun bloc documentaire vide`);
+        }
+        await marker.evaluate(node => node.click());
+      }
+    }
+  } finally {
+    await context.close();
+    await browser.close();
+    await server.close();
+  }
+});
+
 test("V92 : la carte historique Personne suit les interactions de la carte moderne", async t => {
   const run = await fixture(t);
   if (!run) return;
@@ -259,7 +323,7 @@ test("restitution historique Personne, Document, Recherches et accès au détail
       "Personne affiche le badge réellement présent");
     const personMilitary = page.locator('#personPageResearch [data-legacy-attestation$=":military-attestation"]');
     assert.match(await personMilitary.innerText(), /Service militaire\s*:\s*Date à vérifier/);
-    for (const width of [1280, 390]) {
+    for (const width of [1280, 1024, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => window.__historicalProjection.renderPerson());
       const marker = page.locator('#personPageTimeline [data-life-event="detailed-event-hist-military"]');
@@ -268,6 +332,14 @@ test("restitution historique Personne, Document, Recherches et accès au détail
       const timelineLink = timelinePanel.locator('.life-proof-access[data-view-legacy-attestation$=":military-attestation"]');
       await timelineLink.waitFor();
       assert.match(await timelineLink.innerText(), /Date à vérifier/);
+      assert.doesNotMatch(await timelinePanel.innerText(), /Justificatifs?/,
+        "le détail du Parcours n'ajoute pas de rubrique historique");
+      assert.equal(await timelinePanel.locator(".life-event-attestations").count(), 0,
+        "aucun conteneur intermédiaire propre aux attestations historiques");
+      assert.equal(await timelinePanel.locator(".life-attestation").count(), 0,
+        "la capsule historique est directement intégrée à la rangée du détail");
+      assert.equal(await timelinePanel.locator(".life-attestation-links > .life-proof-access").count(), 1,
+        "la capsule utilise directement la rangée moderne commune");
       assert.equal(await timelinePanel.locator("[data-view-document]").count(), 0);
       await marker.press("Enter");
       const journeyMilitary = page.locator('#personPageDetailedJourney [data-journey-kind="event"]');

@@ -3930,7 +3930,10 @@ function journeyAttestationRowsMarkup(kind, entry, item, { editable = false, eve
       // Si Recherches porte déjà les actions de ce justificatif, ne pas les répéter sur le fait.
       const actions = editable && !legacyAttestationHasReference(attestation)
         ? legacyAttestationActionsMarkup(currentRow) : "";
-      return `<div class="life-attestation"><div class="life-attestation-links">${access}${actions}</div></div>`;
+      const historicalContent = `${access}${actions}`;
+      return kind === "life-event-panel"
+        ? historicalContent
+        : `<div class="life-attestation"><div class="life-attestation-links">${historicalContent}</div></div>`;
     }
     const attestationDate = legacyAttestationDateLabel({
       factType: ["event", "life-event-panel"].includes(kind) ? "event" : kind,
@@ -10529,15 +10532,11 @@ function lifeEventConsultationMarkup(event, { compact = false } = {}) {
     sourceIds = entry.sourceIds || [];
     proofIds = entry.proofIds || [];
   }
-  /* Accordéon mobile : l'en-tête affiche déjà le titre, la date, le lieu et le
-     contexte de l'union — seules les informations absentes de l'en-tête sont
-     conservées (le lieu de l'union notamment). */
-  const visibleFacts = compact ? facts.filter(value => event.type === "union" && value.label === "Lieu") : facts;
-  const factMarkup = visibleFacts.length
-    ? `<div class="life-event-primary-facts">${visibleFacts.map(value => `<div class="source-detail-fact"><strong>${esc(value.label)}</strong><span>${esc(value.value)}</span></div>`).join("")}</div>`
+  const attestationRows = attestations.length
+    ? journeyAttestationRowsMarkup("life-event-panel", { id: event.entryId ?? event.id, attestations }, item, { eventRows: personPageEventLegacyRows(item, event) })
     : "";
-  const attestationMarkup = attestations.length
-    ? `<section class="life-event-attestations" aria-label="Justificatifs"><h4>${attestations.length === 1 ? "Justificatif" : "Justificatifs"}</h4><div class="life-attestations">${journeyAttestationRowsMarkup("life-event-panel", { id: event.entryId ?? event.id, attestations }, item, { eventRows: personPageEventLegacyRows(item, event) })}</div></section>`
+  const attestationMarkup = attestationRows
+    ? `<div class="life-attestation-links life-event-document-links">${attestationRows}</div>`
     : "";
   const attestedDocumentIds = new Set(attestations.flatMap(value => value.documentIds || []));
   const attestedSourceIds = new Set(attestations.flatMap(value => value.sourceIds || []));
@@ -10568,6 +10567,15 @@ function lifeEventConsultationMarkup(event, { compact = false } = {}) {
   const links = [documentLinks, sourceLinks, proofLinks, pendingLinks].filter(Boolean).join("");
   const linksMarkup = links
     ? `<div class="life-attestation-links${attestations.length ? "" : " life-event-document-links"}">${links}</div>`
+    : "";
+  /* L'en-tête mobile reprend les faits quand il y a un détail documentaire.
+     Sans capsule ni autre complément, conserver les faits dans le panneau :
+     sinon l'accordéon s'ouvre sur une zone vide de hauteur nulle. */
+  const visibleFacts = compact && Boolean(attestationMarkup || linksMarkup)
+    ? facts.filter(value => event.type === "union" && value.label === "Lieu")
+    : facts;
+  const factMarkup = visibleFacts.length
+    ? `<div class="life-event-primary-facts">${visibleFacts.map(value => `<div class="source-detail-fact"><strong>${esc(value.label)}</strong><span>${esc(value.value)}</span></div>`).join("")}</div>`
     : "";
   return `${factMarkup}${attestationMarkup}${linksMarkup}`;
 }
