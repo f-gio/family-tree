@@ -783,16 +783,90 @@ test("LOT 01-D : faits autonomes, transition individuelle, justificatifs et auto
   });
   assert.equal((await getDoc(doc(db, "conclusionRevisions", "d-conclusion-rev-1"))).data().data.factRevisionId, "d-fact-rev-2");
 
+  const dependencyMessage = "Ce justificatif est utilisé par une ou plusieurs conclusions. Pour préserver la cohérence de vos recherches, vous devez d'abord modifier les conclusions concernées avant de pouvoir supprimer ce justificatif.";
+  await assert.rejects(
+    () => collaborationStore.deleteOfficial({ type: "proof", id: "d-proof-1", actorUid: adminUid }),
+    error => error?.code === "failed-precondition" && error.message === dependencyMessage,
+    "une tête de conclusion courante empêche la suppression"
+  );
   // ── Les références historiques sont validées par la callable elle-même ────
   // Les Rules refusent toute écriture SDK de ces collections : le serveur doit
   // en plus refuser une révision inexistante, un couple preuve/révision
   // incohérent et un justificatif examiné sans référence exacte.
+  const historyOnlyConclusionData = {
+    ...conclusionData,
+    conclusionId: "d-conclusion-history-only",
+    examinedProofIds: ["d-proof-1"],
+    examinedProofRevisions: [{ proofId: "d-proof-1", revisionId: "d-proof-rev-1" }]
+  };
+  await collaborationStore.createOfficial({
+    type: "conclusion", id: "d-conclusion-history-only", revisionId: "d-conclusion-history-rev-1",
+    eventId: "d-conclusion-history-ev-1", data: historyOnlyConclusionData,
+    actorUid: adminUid, reason: "Fixture historique de dépendance"
+  });
+  await collaborationStore.reviseOfficial({
+    type: "conclusion", id: "d-conclusion-history-only", revisionId: "d-conclusion-history-rev-2",
+    eventId: "d-conclusion-history-ev-2",
+    data: {
+      ...historyOnlyConclusionData,
+      examinedProofIds: ["d-proof-2"],
+      examinedProofRevisions: [{ proofId: "d-proof-2", revisionId: "d-proof-rev-2" }]
+    },
+    expectedRevisionId: "d-conclusion-history-rev-1",
+    actorUid: adminUid, reason: "Révision qui remplace la référence courante"
+  });
+  await collaborationStore.reviseOfficial({
+    type: "conclusion", id: "d-conclusion-1", revisionId: "d-conclusion-rev-2",
+    eventId: "d-conclusion-ev-2",
+    data: {
+      ...conclusionData,
+      examinedProofIds: ["d-proof-2"],
+      examinedProofRevisions: [{ proofId: "d-proof-2", revisionId: "d-proof-rev-2" }]
+    },
+    expectedRevisionId: "d-conclusion-rev-1",
+    actorUid: adminUid, reason: "La référence courante passe à un autre justificatif"
+  });
+  await assert.rejects(
+    () => collaborationStore.deleteOfficial({ type: "proof", id: "d-proof-1", actorUid: adminUid }),
+    error => error?.code === "failed-precondition" && error.message === dependencyMessage,
+    "une révision historique seule bloque la suppression sans révéler son contenu"
+  );
+  assert.equal((await getDoc(doc(db, "genealogyProofs", "d-proof-1"))).exists(), true,
+    "le refus conserve la tête du justificatif");
+  assert.equal((await getDoc(doc(db, "genealogyProofRevisions", "d-proof-rev-1"))).exists(), true,
+    "le refus conserve les révisions du justificatif");
+  assert.equal((await getDoc(doc(db, "conclusionRevisions", "d-conclusion-history-rev-1"))).exists(), true,
+    "la référence historique reste intacte");
+  assert.equal((await getDoc(doc(db, "officialDeletionLocks", "proof", "objects", "d-proof-1"))).exists(), false,
+    "le verrou transitoire est libéré après le refus");
+
   const conclusionPayload = (revisionId, eventId, dataOverrides) => ({
     id: "d-conclusion-srv", factId: "d-fact-1", factType: "profession",
     revisionId, eventId,
     data: { ...conclusionData, id: revisionId, conclusionId: "d-conclusion-srv", ...dataOverrides },
     reason: "Contrôle serveur des références historiques"
   });
+  const proofDeletionLockRef = doc(db, "officialDeletionLocks", "proof", "objects", "d-proof-1");
+  await setDoc(proofDeletionLockRef, {
+    objectType: "proof", objectId: "d-proof-1", actorUid: adminUid,
+    token: "test-lock-conclusion-race", createdAt: serverTimestamp()
+  });
+  try {
+    await assert.rejects(
+      invokeBusinessCommand("conclusion.create",
+        conclusionPayload("d-conclusion-lock-race-rev", "d-conclusion-lock-race-ev", {})),
+      error => error?.code === "failed-precondition" && /en cours de suppression/.test(error.message),
+      "une création de conclusion concurrente respecte le verrou acquis avant la suppression"
+    );
+    assert.equal((await getDoc(doc(db, "factConclusions", "d-conclusion-srv"))).exists(), false,
+      "le refus sous verrou ne crée pas de tête de conclusion");
+    assert.equal((await getDoc(doc(db, "conclusionRevisions", "d-conclusion-lock-race-rev"))).exists(), false,
+      "le refus sous verrou ne crée pas de révision");
+    assert.equal((await getDoc(doc(db, "genealogyEvents", "d-conclusion-lock-race-ev"))).exists(), false,
+      "le refus sous verrou ne crée pas d’événement");
+  } finally {
+    await deleteDoc(proofDeletionLockRef);
+  }
   const serverRefusal = error => /failed-precondition|invalid-argument/.test(error?.code || "")
     && /révision citée n’existe pas|Chaque justificatif examiné/.test(error?.message || "");
   await assert.rejects(
@@ -2762,6 +2836,15 @@ test("suppression définitive : permissions et dépendances", async () => {
   try {
     await store.createOfficial({ type: "source", id: "supp-source-b", revisionId: "supp-rev-sb", eventId: "supp-ev-sb", data: sourceData, reason: "Fixture dépendance", actorUid: adminUid });
     await store.createOfficial({ type: "proof", id: "supp-proof-linked", revisionId: "supp-rev-pl", eventId: "supp-ev-pl", data: proofData, reason: "Fixture dépendance", actorUid: adminUid });
+    await assert.rejects(
+      () => invokeBusinessCommand("official.delete", {
+        type: "proof", id: "supp-proof-linked", lockToken: "admin-call-without-client-lock"
+      }),
+      error => error?.code === "permission-denied",
+      "même un administrateur ne contourne pas l’acquisition du verrou par un appel direct"
+    );
+    assert.equal((await getDoc(doc(db, "genealogyProofs", "supp-proof-linked"))).exists(), true,
+      "l’appel direct refusé ne modifie pas la preuve");
     // 1. suppression d'une source référencée par une preuve : refus explicite
     await assert.rejects(
       () => store.deleteOfficial({ type: "source", id: "supp-source-b", actorUid: adminUid }),

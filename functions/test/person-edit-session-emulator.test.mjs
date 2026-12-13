@@ -418,7 +418,23 @@ test("V95-A — session Personne et opérations documentaires sont atomiques sur
         data: assertionData("Profession") }];
       request.payload.proofOperations = [{ action: "create", id: proofId, revisionId: proofRev,
         eventId: proofEvent, reason: "Preuve synthétique", data: proofData }];
+      const deletionLockRef = db.doc(`officialDeletionLocks/proof/objects/${proofId}`);
+      await deletionLockRef.set({
+        objectType: "proof", objectId: proofId, actorUid: adminUid, token: `lock-${suffix}`
+      });
       try {
+        await assert.rejects(
+          executeBusinessCommand({ db, uid: adminUid, request }),
+          error => error?.code === "failed-precondition" && /en cours de suppression/.test(error.message),
+          "la session Personne respecte un verrou de suppression de preuve"
+        );
+        assert.equal((await db.doc(`people/${personId}`).get()).data().firstName, "Avant",
+          "le refus sous verrou ne modifie pas la personne");
+        assert.equal((await refs[0].get()).exists, false, "le refus sous verrou ne crée pas le document");
+        assert.equal((await refs[1].get()).exists, false, "le refus sous verrou ne crée pas l’affirmation");
+        assert.equal((await refs[3].get()).exists, false, "le refus sous verrou ne crée pas le justificatif");
+        assert.equal((await refs[5].get()).exists, false, "le refus sous verrou ne crée pas l’événement de session");
+        await deletionLockRef.delete();
         const committed = await executeBusinessCommand({ db, uid: adminUid, request });
         assert.deepEqual(committed.proofOperationsResult, [{ id: proofId, revisionId: proofRev, action: "create", version: 1 }]);
         assert.equal((await refs[3].get()).exists, true);
@@ -430,7 +446,10 @@ test("V95-A — session Personne et opérations documentaires sont atomiques sur
           "la réponse idempotente confirme la preuve et sa version, elle ne la recrée pas");
         assert.equal((await refs[3].get()).data().version, 1);
         await db.doc(`people/${personId}`).update({ firstName: "Avant" });
-      } finally { await Promise.all(refs.map(ref => ref.delete())); }
+      } finally {
+        await deletionLockRef.delete();
+        await Promise.all(refs.map(ref => ref.delete()));
+      }
     });
 
     await t.test("la session refuse avant transaction un assemblage dépassant les 500 écritures Firestore", async () => {

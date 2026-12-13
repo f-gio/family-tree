@@ -10163,34 +10163,47 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 .research-information-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
-  align-items: start;
+  align-items: stretch;
   gap: var(--space-3);
 }
 .research-information-list > * { min-width: 0; }
-.research-proof-card { align-self: start; }
+.research-proof-card { align-self: stretch; }
 .research-proof-tile {
   display: grid;
   grid-template-areas: "heading heading" "document document" "people people" "footer footer";
+  grid-template-rows: subgrid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2);
+  grid-row: span 4;
+  row-gap: inherit;
+  column-gap: var(--space-2);
   min-width: 0;
   background: var(--color-surface-raised);
 }
 .research-proof-tile-heading,
 .research-proof-tile-people { min-width: 0; overflow-wrap: anywhere; }
-.research-proof-tile-heading { grid-area: heading; }
+.research-proof-tile-heading { grid-area: heading; align-self: start; }
 .research-proof-tile-type,
 .research-proof-tile-value { font-weight: 700; }
 .research-proof-tile .person-detail-research-document {
   grid-area: document;
   min-width: 0;
+  align-self: start;
   align-items: flex-start;
   overflow-wrap: anywhere;
 }
 .research-proof-tile-people {
   grid-area: people;
-  color: var(--color-text-muted);
+  display: flex;
+  align-self: start;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.35;
 }
+.research-proof-tile-people > .ui-icon { width: 1rem; height: 1rem; flex: 0 0 auto; margin-top: 0.1em; color: var(--color-text-muted); }
+.research-proof-tile-people > span { min-width: 0; overflow-wrap: anywhere; }
 #genealogyResults .research-proof-tile-footer {
   grid-area: footer;
   display: flex;
@@ -10205,9 +10218,15 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 }
 .research-proof-tile-chevron {
   flex: 0 0 auto;
-  color: var(--color-text-muted);
-  font-size: 1.25rem;
-  line-height: 1;
+  color: var(--color-brand);
+  font: var(--weight-medium) 1.75rem/1 var(--font-ui);
+  min-width: var(--control-touch);
+  text-align: center;
+}
+.research-proof-qualification-invalid {
+  border: 1px solid var(--color-warning);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
 }
 .research-tabs .btn[aria-pressed="true"] {
   background: var(--color-brand-soft);
@@ -10303,8 +10322,15 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #genealogyResults.research-results--list {
   grid-template-columns: minmax(0, 1fr);
 }
+#genealogyResults.research-results--cards .research-information-list {
+  grid-template-rows: repeat(4, auto);
+  grid-auto-rows: auto;
+  grid-auto-flow: row;
+}
 #genealogyResults.research-results--list .research-information-list {
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: none;
+  grid-auto-rows: auto;
 }
 #genealogyResults.research-results--list .research-information-list > .card,
 #genealogyResults.research-results--list .research-information-list > .research-proof-tile {
@@ -10314,14 +10340,21 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
   align-items: center;
   column-gap: var(--space-3);
 }
+#genealogyResults.research-results--list .research-information-list > .research-proof-tile { grid-row: auto; grid-template-rows: auto auto auto; }
 #genealogyResults .research-proof-tile {
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto auto auto auto;
 }
 #genealogyResults.research-results--list .research-proof-tile-footer {
   align-self: stretch;
   justify-content: flex-end;
-  gap: var(--space-2);
+  gap: var(--space-3);
+}
+#genealogyResults.research-results--list .research-proof-tile-people { grid-area: people; }
+#genealogyResults.research-results--list .research-proof-tile-footer { grid-area: footer; }
+#genealogyResults.research-results--cards .research-information-list > .research-proof-tile { grid-row: span 4; }
+.research-results--cards .research-information-list { align-items: stretch; }
+@supports not (grid-template-rows: subgrid) {
+  #genealogyResults.research-results--cards .research-proof-tile { grid-template-rows: minmax(2.7em, auto) minmax(1.35em, auto) minmax(1.35em, auto) minmax(1.5rem, auto); }
 }
 .research-other-filter { min-width: min(100%, 14rem); }
 

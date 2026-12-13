@@ -1502,6 +1502,11 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       await page.locator("#documentaryRetractionConfirmBtn").click();
       assert.equal(await page.evaluate(() => window.__collectionUiTest.assertionDraftAction("collect-assertion-1")), "retract",
         "la confirmation ne fait que préparer la suppression globale");
+      if (captureDir) await page.screenshot({ path: join(captureDir, "V96-C01-suppression-preparee.png"), animations: "disabled" });
+      assert.match(await page.locator("[data-person-documentary-block]").innerText(), /Suppression préparée — à enregistrer avec la fiche/,
+        "la suppression globale préparée porte son libellé propre, distinct du retrait par dissociation");
+      assert.doesNotMatch(await page.locator("[data-person-documentary-block]").innerText(), /Retrait préparé — à enregistrer avec la fiche/,
+        "le libellé de retrait n’est pas utilisé pour la suppression globale");
       assert.equal(await page.evaluate(() => window.__collectionUiTest.assertionCurrentRevision("collect-assertion-1")),
         "collect-assertion-1-rev", "la confirmation ne produit aucune écriture métier");
       await page.locator('[data-close="personDialog"]').filter({ hasText: "Annuler" }).click();
@@ -1542,8 +1547,8 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
        assert.match(multiPeople, /Maria Teresa Lucia Bianchi della Valle di San Giorgio/);
        assert.match(multiPeople, /custom-invalid/, "une qualification explicite invalide reste signalée");
        assert.doesNotMatch(multiPeople, /Portée|partial/, "la portée n’est pas répétée sur la tuile");
-      assert.match(await page.locator('[data-genealogy-tile-id="collect-proof-unassociated-fixture"]').innerText(),
-        /Aucune personne associée/);
+       assert.equal(await page.locator('[data-genealogy-tile-id="collect-proof-unassociated-fixture"] .research-proof-tile-people').innerText(),
+         "", "une preuve sans personne ne reçoit pas de personne fictive ou de mention trompeuse");
       assert.match(await page.locator('[data-genealogy-tile-id="collect-proof-unassociated-fixture"]').innerText(),
         /Aucun document associé/);
 
@@ -1622,10 +1627,39 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       }
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.locator('[data-genealogy-display-mode="cards"]').click();
+      const cardAlignment = await page.evaluate(() => {
+        const tiles = [...document.querySelectorAll("#genealogyResults .research-proof-tile")];
+        tiles[0]?.querySelector(".research-proof-tile-heading")?.replaceChildren(
+          document.createTextNode("Justificatif ancien de filiation et de résidence communale")
+        );
+        tiles[1]?.querySelector(".research-proof-tile-heading")?.replaceChildren(
+          document.createTextNode("Naissance")
+        );
+        const rect = (tile, selector) => {
+          const value = tile?.querySelector(selector)?.getBoundingClientRect();
+          return value ? { top: Math.round(value.top), height: Math.round(value.height) } : null;
+        };
+        return tiles.slice(0, 2).map(tile => ({
+          tile: (() => { const value = tile.getBoundingClientRect(); return { top: Math.round(value.top), height: Math.round(value.height) }; })(),
+          heading: rect(tile, ".research-proof-tile-heading"),
+          document: rect(tile, ".person-detail-research-document"),
+          person: rect(tile, ".research-proof-tile-people"),
+          footer: rect(tile, ".research-proof-tile-footer")
+        }));
+      });
+      assert.equal(cardAlignment.length, 2);
+      assert.ok(cardAlignment[0].heading.height > cardAlignment[1].heading.height,
+        `C05/C06 : scénario réel avec titres de une et deux lignes (${JSON.stringify(cardAlignment)})`);
+      for (const zone of ["document", "person", "footer"]) {
+        assert.equal(cardAlignment[0][zone].top, cardAlignment[1][zone].top,
+          `C06 : zone ${zone} alignée entre titres de hauteurs différentes (${JSON.stringify(cardAlignment)})`);
+      }
+      assert.equal(cardAlignment[0].tile.height, cardAlignment[1].tile.height,
+        `C05 : hauteur homogène sur une même rangée (${JSON.stringify(cardAlignment)})`);
       const captureDir = process.env.V95_CAPTURE_DIR;
       if (captureDir) {
         mkdirSync(captureDir, { recursive: true });
-        await page.screenshot({ path: join(captureDir, "V95-B-recherches-justificatifs-grille-mixte.png"), animations: "disabled" });
+         await page.screenshot({ path: join(captureDir, "V96-C02-C06-justificatifs-grille-mixte.png"), animations: "disabled" });
       }
       const legacyTile = page.locator('.research-proof-tile[data-genealogy-tile-kind="legacy-proof"]');
       await legacyTile.focus();
@@ -1646,12 +1680,12 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
         await page.locator('[data-research-tab="proofs"]').click();
         await page.locator('[data-genealogy-display-mode="list"]').click();
         await page.evaluate(() => window.__collectionUiTest.settle());
-        await page.screenshot({ path: join(captureDir, "V95-B-recherches-justificatifs-liste-mixte.png"), animations: "disabled" });
+         await page.screenshot({ path: join(captureDir, "V96-C02-C06-justificatifs-liste-mixte.png"), animations: "disabled" });
         await page.locator('[data-genealogy-display-mode="cards"]').click();
         await page.setViewportSize({ width: 375, height: 812 });
         await page.evaluate(() => window.__collectionUiTest.settle());
         await page.locator(".research-proof-tile").first().scrollIntoViewIfNeeded();
-        await page.screenshot({ path: join(captureDir, "V95-B-recherches-justificatifs-mobile-375.png"), animations: "disabled" });
+         await page.screenshot({ path: join(captureDir, "V96-C02-C06-justificatifs-mobile-375.png"), animations: "disabled" });
       }
     });
     if (process.env.V95_B_TARGETED === "1" || process.env.V95_A_TARGETED === "1") return;
@@ -3478,15 +3512,31 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       for (const mode of ["cards", "list"]) {
         await page.locator(`[data-genealogy-display-mode="${mode}"]`).click();
         const proofTile = page.locator(".research-proof-card").first();
+        const personBadgeStyle = await page.evaluate(() => {
+          const node = document.createElement("span");
+          node.className = "documentary-qualification documentary-qualification--supports";
+          document.body.append(node);
+          const style = getComputedStyle(node);
+          const result = { fontSize: style.fontSize, fontWeight: style.fontWeight, borderRadius: style.borderRadius, minHeight: style.minHeight, padding: style.padding };
+          node.remove();
+          return result;
+        });
         assert.equal(await proofTile.getAttribute("data-primary-tile"), "");
         assert.equal(await proofTile.getAttribute("tabindex"), "0");
-        const layout = await proofTile.evaluate(tile => ({
-          bg: getComputedStyle(tile).backgroundColor,
-          borderRadius: getComputedStyle(tile).borderRadius,
-          badge: tile.querySelector(".research-proof-tile-footer > :first-child")?.getBoundingClientRect().width || 0,
-          chevron: tile.querySelector(".research-proof-tile-chevron")?.getBoundingClientRect().width || 0
-        }));
-        assert.ok(layout.badge > 0 && layout.chevron > 0, `${mode} : qualification et chevron visibles`);
+          const layout = await proofTile.evaluate(tile => ({
+            bg: getComputedStyle(tile).backgroundColor,
+            borderRadius: getComputedStyle(tile).borderRadius,
+            badge: tile.querySelector(".research-proof-tile-footer > :first-child")?.getBoundingClientRect().width || 0,
+            chevron: tile.querySelector(".research-proof-tile-chevron")?.getBoundingClientRect().width || 0,
+            badgeStyle: (() => { const badge = tile.querySelector(".research-proof-tile-footer > :first-child"); const style = getComputedStyle(badge); return { fontSize: style.fontSize, fontWeight: style.fontWeight, borderRadius: style.borderRadius, minHeight: style.minHeight, padding: style.padding }; })(),
+            chevronStyle: (() => { const style = getComputedStyle(tile.querySelector(".research-proof-tile-chevron")); return { fontSize: style.fontSize, color: style.color, minWidth: style.minWidth }; })(),
+            person: (() => { const node = tile.querySelector(".research-proof-tile-people"); if (!node?.textContent.trim()) return null; const style = getComputedStyle(node); return { icon: node.querySelector("svg")?.getAttribute("aria-hidden"), fontSize: style.fontSize, fontWeight: style.fontWeight, color: style.color, text: node.innerText }; })()
+          }));
+          assert.ok(layout.badge > 0 && layout.chevron > 0, `${mode} : qualification et chevron visibles`);
+          assert.deepEqual(layout.badgeStyle, personBadgeStyle,
+            `${mode} : badge de Recherches reprend le style du badge fiche Personne`);
+          assert.ok(layout.person?.icon === "true" && Number(layout.person.fontWeight) > 400,
+            `${mode} : personne associée possède une icône décorative et une graisse intermédiaire ou forte`);
         await proofTile.click({ position: { x: 8, y: 8 } });
         await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
         assert.equal(await page.locator("#proofPageTitle").isVisible(), true,
@@ -3501,7 +3551,63 @@ test("la collecte documentaire est intégrée aux fiches existantes sans nouveau
       assert.match(await page.locator("#proofPageContent").innerText(), /Service militaire/);
       await page.locator("#proofPageBackBtn").click();
       await page.waitForFunction(() => document.getElementById("proofDetailView").hidden && !document.getElementById("genealogyView").hidden);
-      assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur non gérée sur l’ensemble du parcours");
+
+      /* C07 : le justificatif moderne est révisé depuis son détail Recherches
+         par le traitement officiel existant. Ce test UI simule le store ; la
+         persistance autoritative reste couverte séparément par l'émulateur. */
+      const revisionSetup = await page.evaluate(() => {
+        const proof = genealogyRecords.genealogyProofs.find(item => item.id === "collect-proof-fixture");
+        proof.data = { ...proof.data, factId: "fact-v96-proof", factType: "birth", sourceValue: "1900", relation: "supports" };
+        genealogyRecords.genealogyFacts.push({ id: "fact-v96-proof", data: { id: "fact-v96-proof", factType: "birth", subjectKind: "person", subjectId: "collect-person-fixture" } });
+        window.__v96RevisionCalls = [];
+        window.__v96OriginalReviseOfficial = genealogyStore.reviseOfficial;
+        genealogyStore.reviseOfficial = async input => { window.__v96RevisionCalls.push(input); };
+        renderGenealogyWorkspace();
+        return { admin: isAdminUser(), proof: proof.data };
+      });
+      assert.equal(revisionSetup.admin, true, "la fixture de qualification utilise les droits administrateur existants");
+      await page.locator('[data-genealogy-tile-id="collect-proof-fixture"]').click();
+      await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+      assert.equal(await page.locator("#proofPageReviseBtn").isVisible(), true,
+        "le détail du justificatif moderne expose Réviser aux administrateurs");
+      await page.locator("#proofPageReviseBtn").click();
+      await page.waitForFunction(() => document.getElementById("genealogyContributionDialog").open);
+      assert.equal(await page.locator('#genealogyOfficialProofFields input[name="proofRelation"]:checked').inputValue(), "supports",
+        "la qualification actuelle est préremplie dans le formulaire commun");
+      await page.locator('[data-close="genealogyContributionDialog"]').click();
+      assert.equal(await page.evaluate(() => window.__v96RevisionCalls.length), 0,
+        "Annuler ferme le formulaire sans appeler le traitement d'enregistrement");
+      await page.locator("#proofPageReviseBtn").click();
+      await page.waitForFunction(() => document.getElementById("genealogyContributionDialog").open);
+      await page.locator('#genealogyOfficialProofFields input[name="proofRelation"][value="contradicts"]').check({ force: true });
+      await page.locator("#genealogyContributionSubmitBtn").click();
+      await page.waitForFunction(() => !document.getElementById("genealogyContributionDialog").open);
+      const revisionCall = await page.evaluate(() => {
+        genealogyStore.reviseOfficial = window.__v96OriginalReviseOfficial;
+        return window.__v96RevisionCalls[0];
+      });
+      assert.equal(revisionCall?.type, "proof", "l'enregistrement passe par reviseOfficial, traitement existant");
+      assert.equal(revisionCall?.id, "collect-proof-fixture", "l'identifiant officiel est conservé");
+      assert.equal(revisionCall?.data?.relation, "contradicts", "la qualification choisie est enregistrée comme nouvelle révision");
+       assert.equal(revisionCall?.data?.documentId, revisionSetup.proof.documentId, "le document original reste lié");
+       assert.deepEqual(revisionCall?.data?.personIds, revisionSetup.proof.personIds, "les personnes et relations d'origine sont préservées");
+       assert.ok(revisionCall?.revisionId && revisionCall?.eventId, "la révision et son événement sont identifiés");
+       assert.equal(await page.locator("#proofPageReviseBtn").isVisible(), true,
+         "la page de détail reste ouverte après l'enregistrement autonome");
+       const dependencyMessage = "Ce justificatif est utilisé par une ou plusieurs conclusions. Pour préserver la cohérence de vos recherches, vous devez d'abord modifier les conclusions concernées avant de pouvoir supprimer ce justificatif.";
+       await page.evaluate(message => {
+         window.__v96OriginalDeleteOfficial = genealogyStore.deleteOfficial;
+         genealogyStore.deleteOfficial = async () => { throw new Error(message); };
+       }, dependencyMessage);
+       await page.locator("#proofPageActions summary").click();
+       await page.locator('#proofPageActionsMenu [data-genealogy-item-action="delete-official"]').click();
+       await page.waitForFunction(() => document.getElementById("permanentDeleteDialog").open);
+       await page.locator("#permanentDeleteConfirmBtn").click();
+       await page.waitForFunction(() => !document.getElementById("permanentDeleteDialog").open);
+       assert.equal(await page.locator("#toastMessage").innerText(), dependencyMessage,
+         "le refus de dépendance affiche le message explicite sans détail de conclusion");
+       await page.evaluate(() => { genealogyStore.deleteOfficial = window.__v96OriginalDeleteOfficial; });
+       assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur non gérée sur l’ensemble du parcours");
     });
 
     await t.test("UX-R31 à UX-R35 : miniatures, récapitulatif et commentaires harmonisés, y compris depuis la fiche Personne", async () => {

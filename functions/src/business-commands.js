@@ -14,6 +14,8 @@ import {
 const ID = value => typeof value === "string" && value.trim().length > 0
   && value.length <= 128 && !value.includes("/");
 const object = value => value && typeof value === "object" && !Array.isArray(value);
+const PROOF_CONCLUSION_DEPENDENCY_MESSAGE = "Ce justificatif est utilisé par une ou plusieurs conclusions. Pour préserver la cohérence de vos recherches, vous devez d'abord modifier les conclusions concernées avant de pouvoir supprimer ce justificatif.";
+const OFFICIAL_DELETION_IN_PROGRESS_MESSAGE = "Un justificatif est en cours de suppression. Rechargez avant de modifier cette conclusion ou la fiche Personne.";
 
 function invalid(message) { throw new HttpsError("invalid-argument", message); }
 function precondition(message) { throw new HttpsError("failed-precondition", message); }
@@ -841,6 +843,14 @@ async function editPersonSession({ db, uid, payload }) {
       && !primaryAdmin) {
       throw new HttpsError("permission-denied", "Un compte administrateur approuvé est requis pour modifier une information documentaire ou un fait officiel.");
     }
+    if (proofOperations.length) {
+      const proofDeletionLocks = await Promise.all(proofOperations.map(operation =>
+        tx.get(ref(db, "officialDeletionLocks/proof/objects", operation.id))
+      ));
+      if (proofDeletionLocks.some(snapshot => snapshot.exists)) {
+        precondition(OFFICIAL_DELETION_IN_PROGRESS_MESSAGE);
+      }
+    }
     if (!personSnap.exists) precondition("La personne n’existe plus.");
     const current = personSnap.data();
     for (const field of [...Object.keys(identity.changes), ...identity.deleteFields]) {
@@ -1326,6 +1336,16 @@ async function editLegacyProfession({ db, uid, payload }) {
 }
 
 async function validateConclusionReferences(tx, db, data) {
+  const proofIds = [...new Set([
+    ...(data.examinedProofIds || []),
+    ...(data.examinedProofRevisions || []).map(item => item.proofId)
+  ])];
+  const deletionLocks = await Promise.all(proofIds.map(id =>
+    tx.get(ref(db, "officialDeletionLocks/proof/objects", id))
+  ));
+  if (deletionLocks.some(snapshot => snapshot.exists)) {
+    precondition(OFFICIAL_DELETION_IN_PROGRESS_MESSAGE);
+  }
   const all = [];
   if (data.factRevisionId) all.push(["genealogyFactRevisions", data.factRevisionId, data.factId]);
   for (const item of data.examinedProofRevisions || []) all.push(["genealogyProofRevisions", item.revisionId, item.proofId]);
@@ -1413,6 +1433,50 @@ async function writeConclusion({ db, uid, payload }, revise) {
 const createConclusion = context => writeConclusion(context, false);
 const reviseConclusion = context => writeConclusion(context, true);
 
+function proofConclusionDependencyQueries(db, proofId, proofRevisionIds) {
+  const queries = [];
+  for (const field of ["examinedProofIds", "decisiveProofIds", "contradictoryProofIds"]) {
+    queries.push(
+      db.collection("factConclusions")
+        .where(`data.revision.${field}`, "array-contains", proofId).limit(1),
+      db.collection("factConclusions")
+        .where(`data.${field}`, "array-contains", proofId).limit(1),
+      db.collection("conclusionRevisions")
+        .where(`data.${field}`, "array-contains", proofId).limit(1)
+    );
+  }
+  const references = proofRevisionIds.map(revisionId => ({ proofId, revisionId }));
+  for (let offset = 0; offset < references.length; offset += 30) {
+    const batch = references.slice(offset, offset + 30);
+    queries.push(
+      db.collection("factConclusions")
+        .where("data.revision.examinedProofRevisions", "array-contains-any", batch).limit(1),
+      db.collection("factConclusions")
+        .where("data.examinedProofRevisions", "array-contains-any", batch).limit(1),
+      db.collection("conclusionRevisions")
+        .where("data.examinedProofRevisions", "array-contains-any", batch).limit(1)
+    );
+  }
+  return queries;
+}
+
+async function assertNoProofConclusionDependencies(transaction, db, proofId, proofRevisionIds) {
+  const snapshots = await Promise.all(proofConclusionDependencyQueries(db, proofId, proofRevisionIds)
+    .map(query => transaction.get(query)));
+  if (snapshots.some(snapshot => !snapshot.empty)) {
+    precondition(PROOF_CONCLUSION_DEPENDENCY_MESSAGE);
+  }
+}
+
+async function releaseOfficialDeletionLock(db, lockRef, uid, lockToken) {
+  return db.runTransaction(async transaction => {
+    const lock = await transaction.get(lockRef);
+    if (!lock.exists || lock.data().actorUid !== uid || lock.data().token !== lockToken) return false;
+    transaction.delete(lockRef);
+    return true;
+  });
+}
+
 async function deleteOfficial({ db, uid, payload }) {
   exactKeys(payload, ["type", "id", "lockToken"], "La suppression officielle");
   const { type, id, lockToken } = payload;
@@ -1423,38 +1487,51 @@ async function deleteOfficial({ db, uid, payload }) {
   const revisionCollection = type === "proof" ? "genealogyProofRevisions" : "sourceRevisions";
   const headRef = db.doc(`${headCollection}/${id}`);
   const lockRef = db.doc(`officialDeletionLocks/${type}/objects/${id}`);
-  const [head, lock, revisions, events, notifications] = await Promise.all([
-    headRef.get(), lockRef.get(),
-    db.collection(revisionCollection).where("objectId", "==", id).get(),
-    db.collection("genealogyEvents").where("objectId", "==", id).get(),
-    db.collection("genealogyNotifications").where("objectId", "==", id).where("recipientUid", "==", uid).get()
-  ]);
-  if (!head.exists) precondition("Cette fiche n'existe plus.");
-  if (!lock.exists || lock.data().objectType !== type || lock.data().objectId !== id
-    || lock.data().actorUid !== uid || lock.data().token !== lockToken) {
-    throw new HttpsError("permission-denied", "Le verrou de suppression est invalide ou a changé.");
-  }
-  if (!revisions.docs.some(snapshot => snapshot.id === head.data().revisionId)) {
-    precondition("La révision officielle est introuvable ; aucune donnée n'a été supprimée.");
-  }
-  if (type === "source") {
-    const proofs = await db.collection("genealogyProofs").where("data.documentId", "==", id).limit(1).get();
-    if (!proofs.empty) precondition("Suppression impossible : une preuve référence encore cette source.");
-  }
-  if (1 + revisions.size + events.size + notifications.size + 1 > 450) {
-    precondition("Suppression refusée : le volume dépasse le plafond transactionnel sécurisé.");
-  }
-  await db.runTransaction(async transaction => {
-    const [currentHead, currentLock] = await Promise.all([transaction.get(headRef), transaction.get(lockRef)]);
-    if (!currentHead.exists || currentHead.data().revisionId !== head.data().revisionId
-      || !currentLock.exists || currentLock.data().token !== lockToken || currentLock.data().actorUid !== uid) {
-      precondition("La fiche ou son verrou a changé pendant la suppression ; recommencez.");
+  try {
+    return await db.runTransaction(async transaction => {
+      const [currentHead, currentLock, revisions, events, notifications] = await Promise.all([
+        transaction.get(headRef), transaction.get(lockRef),
+        transaction.get(db.collection(revisionCollection).where("objectId", "==", id)),
+        transaction.get(db.collection("genealogyEvents").where("objectId", "==", id)),
+        transaction.get(db.collection("genealogyNotifications").where("objectId", "==", id)
+          .where("recipientUid", "==", uid))
+      ]);
+      if (!currentHead.exists) precondition("Cette fiche n'existe plus.");
+      if (!currentLock.exists || currentLock.data().objectType !== type || currentLock.data().objectId !== id
+        || currentLock.data().actorUid !== uid || currentLock.data().token !== lockToken) {
+        throw new HttpsError("permission-denied", "Le verrou de suppression est invalide ou a changé.");
+      }
+      if (!revisions.docs.some(snapshot => snapshot.id === currentHead.data().revisionId)) {
+        precondition("La révision officielle est introuvable ; aucune donnée n'a été supprimée.");
+      }
+      if (type === "proof") {
+        await assertNoProofConclusionDependencies(
+          transaction, db, id, revisions.docs.map(snapshot => snapshot.id)
+        );
+      } else {
+        const proofs = await transaction.get(db.collection("genealogyProofs")
+          .where("data.documentId", "==", id).limit(1));
+        if (!proofs.empty) precondition("Suppression impossible : une preuve référence encore cette source.");
+      }
+      if (1 + revisions.size + events.size + notifications.size + 1 > 450) {
+        precondition("Suppression refusée : le volume dépasse le plafond transactionnel sécurisé.");
+      }
+      transaction.delete(headRef);
+      for (const snapshot of [...revisions.docs, ...events.docs, ...notifications.docs]) {
+        transaction.delete(snapshot.ref);
+      }
+      transaction.delete(lockRef);
+      return { deleted: true, revisions: revisions.size, events: events.size, notifications: notifications.size };
+    });
+  } catch (error) {
+    try {
+      await releaseOfficialDeletionLock(db, lockRef, uid, lockToken);
+    } catch (releaseError) {
+      throw new HttpsError("failed-precondition",
+        `La suppression a été refusée (${error.message}), mais le verrou temporaire n'a pas pu être libéré (${releaseError.message}).`);
     }
-    transaction.delete(headRef);
-    for (const snapshot of [...revisions.docs, ...events.docs, ...notifications.docs]) transaction.delete(snapshot.ref);
-    transaction.delete(lockRef);
-  });
-  return { deleted: true, revisions: revisions.size, events: events.size, notifications: notifications.size };
+    throw error;
+  }
 }
 
 export async function executeBusinessCommand({ db, uid, request }) {

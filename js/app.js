@@ -3730,7 +3730,7 @@ function personDocumentaryBlockMarkup(item) {
       documentId: headData.documentId || "",
       documentLabel: documentItem ? documentDisplayLabel(documentItem) : (headData.documentId ? "Document indisponible" : ""),
       status: draftOperation?.action === "retract"
-        ? "Retrait préparé — à enregistrer avec la fiche"
+       ? "Suppression préparée — à enregistrer avec la fiche"
         : draftOperation?.action === "revise" && !(draftOperation.data?.subjectPersonIds || []).includes(item.id)
           ? "Dissociation préparée — à enregistrer avec la fiche"
           : draftOperation?.action === "revise" ? "Modification préparée" : "",
@@ -13783,14 +13783,14 @@ function researchProofTileMarkup({ id, legacy = false, type, value, documentLabe
     ? `<span class="research-proof-tile-type">${esc(type)}</span> : <strong class="research-proof-tile-value">${esc(value)}</strong>`
     : `<strong class="research-proof-tile-type">${esc(type)}</strong>`;
   const qualificationMarkup = qualification?.invalid
-    ? `<span class="genealogy-status-badge genealogy-status-badge--attention" title="${esc(qualification.label)}">${esc(qualification.label)}</span>`
+    ? `<span class="documentary-qualification research-proof-qualification-invalid" title="${esc(qualification.label)}">${esc(qualification.label)}</span>`
     : qualification?.relation
       ? documentaryQualificationMarkup(qualification.relation)
-      : `<span class="genealogy-status-badge">Qualification non précisée</span>`;
+      : `<span class="documentary-qualification documentary-qualification--supports">Qualification non précisée</span>`;
   return `<article class="person-detail-research-card person-detail-research-card--proof research-proof-card research-proof-tile" data-primary-tile data-genealogy-tile-kind="${tileKind}" data-genealogy-tile-id="${esc(id)}" tabindex="0" role="button" aria-label="Consulter le justificatif : ${esc(type)}${value ? ` : ${esc(value)}` : ""}" aria-keyshortcuts="Enter Space">
     <span class="person-detail-research-information research-proof-tile-heading">${typeValue}</span>
     <span class="person-detail-research-document">${icon("document")}<span>${esc(documentLabel || "Aucun document associé")}</span></span>
-    <span class="research-proof-tile-people">${esc(peopleText || "Aucune personne associée")}</span>
+    <span class="research-proof-tile-people">${peopleText ? `${icon("user")}<span>${esc(peopleText)}</span>` : ""}</span>
     <span class="person-detail-research-action research-proof-tile-footer"><span class="person-detail-research-qualification">${qualificationMarkup}</span><span class="research-proof-tile-chevron" aria-hidden="true">›</span></span>
   </article>`;
 }
