@@ -378,6 +378,12 @@ window.__mission001 = {
     }));
     return { head, revision, previous };
   }
+  ,applyPersonSessionCommand(operations) {
+    return operations.map(operation => {
+      const { head } = this.reviseAssertion(operation);
+      return { id: operation.id, revisionId: operation.revisionId, action: operation.action, version: head.version };
+    });
+  }
   ,showResearchHome() { setView("genealogy"); }
   ,showDirectory() { setView("directory"); }
   /* R105 (V82) : types synthétiques représentatifs des types réellement
@@ -581,6 +587,21 @@ persistAssertionRetraction = async operation => {
 };
 `;
 
+async function mockPersonSessionCallable(route, page) {
+  const body = route.request().postDataJSON();
+  const request = body?.data || body;
+  const payload = request?.payload || {};
+  const assertionOperationsResult = request?.name === "person.edit-session" && payload.assertionOperations?.length
+    ? await page.evaluate(operations => window.__mission001.applyPersonSessionCommand(operations), payload.assertionOperations)
+    : [];
+  return route.fulfill({
+    status: 200, contentType: "application/json",
+    body: JSON.stringify({ result: {
+      personId: payload.personId, eventId: payload.eventId, assertionOperationsResult
+    } })
+  });
+}
+
 async function openPerson(page) {
   await page.locator('#directoryList [data-directory-person="mission-person"]').click();
   await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
@@ -648,7 +669,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
   await context.route("**/*", async route => {
     const url = route.request().url();
     if (new URL(url).pathname.endsWith("/genealogyBusinessCommand")) {
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { ok: true } }) });
+      return mockPersonSessionCallable(route, page);
     }
     if (new URL(url).pathname.endsWith("/js/app.js")) {
       const response = await route.fetch();
@@ -1074,7 +1095,7 @@ test("Mission 001 — Recherches Personne : brouillon, annulations, accès et re
         `R91 : la cible tactile reste ≥ 44×44 px à ${width}px (${JSON.stringify(r91Trash)})`);
       const alignedActions = await page.evaluate(() => {
         const proof = document.querySelector('#personPageEditHost [data-remove-person-proof]');
-        const info = document.querySelector('#personPageEditHost [data-assertion-retract="mission-assertion-a"]');
+        const info = document.querySelector('#personPageEditHost [data-assertion-delete="mission-assertion-a"]');
         if (!proof || !info) return null;
         const proofBox = proof.getBoundingClientRect();
         const infoBox = info.getBoundingClientRect();
@@ -1757,7 +1778,7 @@ async function v81SetupPage(browser, server, viewport) {
   await context.route("**/*", async route => {
     const url = route.request().url();
     if (new URL(url).pathname.endsWith("/genealogyBusinessCommand")) {
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { ok: true } }) });
+      return mockPersonSessionCallable(route, page);
     }
     if (new URL(url).pathname.endsWith("/js/app.js")) {
       const response = await route.fetch();

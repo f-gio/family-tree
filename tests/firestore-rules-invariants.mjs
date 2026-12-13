@@ -33,10 +33,11 @@ export function assertFirestoreRulesSafety(rules) {
   const familiesStart = rules.indexOf("match /families/{familyId}");
   const documentsStart = rules.indexOf("match /documents/{documentId}");
   const chunksStart = rules.indexOf("match /documentChunks/{chunkId}");
+  const filePreparationsStart = rules.indexOf("match /personFilePreparations/{documentId}");
   const tasksStart = rules.indexOf("match /tasks/{taskId}");
   const catchAllStart = rules.indexOf("match /{document=**}");
-  const orderedBlocks = [settingsStart, usersStart, peopleStart, treesStart, familiesStart, documentsStart, chunksStart, tasksStart, catchAllStart];
-  for (const [name, index] of Object.entries({ settingsStart, usersStart, peopleStart, treesStart, familiesStart, documentsStart, chunksStart, tasksStart, catchAllStart })) {
+  const orderedBlocks = [settingsStart, usersStart, peopleStart, treesStart, familiesStart, documentsStart, chunksStart, filePreparationsStart, tasksStart, catchAllStart];
+  for (const [name, index] of Object.entries({ settingsStart, usersStart, peopleStart, treesStart, familiesStart, documentsStart, chunksStart, filePreparationsStart, tasksStart, catchAllStart })) {
     assert.ok(index >= 0, `Bloc Firestore manquant : ${name}`);
   }
   assert.deepEqual(orderedBlocks, [...orderedBlocks].sort((a, b) => a - b), "blocs des collections conservés dans l'ordre attendu");
@@ -86,12 +87,19 @@ export function assertFirestoreRulesSafety(rules) {
 
   const documents = rules.slice(documentsStart, chunksStart);
   assert.match(documents, /allow read: if isApproved\(\);/);
-  assert.match(documents, /allow create: if maintenanceUnlocked\(\) && isApproved\(\);/);
+  assert.match(documents,
+    /allow create: if maintenanceUnlocked\(\) && isApproved\(\)[\r\n\s]*&& !exists\(\/*databases\/\$\(database\)\/documents\/personFilePreparations\/\$\(documentId\)\);/,
+    "un document réservé à une préparation de fichier ne peut être publié directement par un ancien client");
   assert.doesNotMatch(documents, /allow [^;]*delete/, "la suppression physique des documents reste interdite");
-  const chunks = rules.slice(chunksStart, tasksStart);
+  const chunks = rules.slice(chunksStart, filePreparationsStart);
   assert.match(chunks, /allow create: if maintenanceUnlocked\(\) && isApproved\(\) && validChunk\(\)/);
   assert.doesNotMatch(chunks, /allow [^;]*update/, "les fragments documentaires existants restent immuables");
   assert.doesNotMatch(chunks, /allow [^;]*delete/, "la suppression isolée des fragments reste interdite");
+  const filePreparations = rules.slice(filePreparationsStart, tasksStart);
+  assert.match(filePreparations, /allow read: if isApproved\(\) && resource\.data\.ownerUid == request\.auth\.uid;/,
+    "une préparation binaire non publiée reste visible à son seul propriétaire");
+  assert.match(filePreparations, /allow create, update, delete: if false;/,
+    "le manifeste binaire est modifiable uniquement par le protocole serveur");
 
   const trees = rules.slice(treesStart, familiesStart);
   assert.match(trees, /allow read: if isApproved\(\);/);

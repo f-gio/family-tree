@@ -8,6 +8,8 @@ import { buildFactIdentityId, buildLegacyParentChildIdentityId } from "./genealo
 import { normalizedParentChildLinks } from "./family-relations.js";
 import { NAME_VARIANT_KINDS, nameVariantLabel } from "./person-name-variants.js";
 import { formatGenealogyDate } from "./genealogy-date.js";
+import { ASSERTION_KIND_TARGET_RULES, assertionKindCompatibleWithFact } from "./justification-compatibility.js";
+export { assertionKindCompatibleWithFact } from "./justification-compatibility.js";
 
 export const JUSTIFICATION_TARGETS_SCHEMA_VERSION = 1;
 
@@ -127,25 +129,6 @@ export function justificationTargetCategory(targetType) {
      compatible avec une profession enregistrée « cultivateur », et une date
      1904 avec une date enregistrée 1905. */
 
-const ASSERTION_KIND_TARGET_RULES = Object.freeze({
-  /* Le sexe n'est jamais déduit d'un nom : aucune cible person.gender. */
-  "person-name": ["person.name.", "person.death.aliveAt", "person.death.deceasedAt"],
-  occupation: ["person.profession."],
-  place: ["person.residence.place", "person.residence.address", "person.birth.place", "person.death.place",
-    "person.profession.place", "family.union.place", "person.lifeEvent.place"],
-  date: ["person.birth.date", "person.death.date", "person.residence.date", "person.profession.date",
-    "person.lifeEvent.date", "family.union.date", "family.union.endDate",
-    "person.death.aliveAt", "person.death.deceasedAt"],
-  relationship: ["family.union.partners", "family.parentChild.", "family.sibling", "family.union.spouse"],
-  event: ["person.lifeEvent.", "person.death.aliveAt", "person.death.deceasedAt"],
-  /* Aucune cible R1 ne correspond à une référence administrative : l'information
-     reste enregistrable et consultable, simplement sans rattachement de fait. */
-  "administrative-reference": [],
-  /* Aucune compatibilité universelle : une information libre se conserve sans
-     rattachement, ou se qualifie explicitement par un type structuré. */
-  "free-text": []
-});
-
 /** Vocabulaire exhaustif des types de cibles du registre. Sert à la parité
     déclarative avec `firestore.rules` (test `justification-rules-parity`) :
     toute nouvelle cible doit être classée explicitement dans la table. */
@@ -172,18 +155,6 @@ export const ASSERTION_KIND_TARGET_RULES_PUBLIC = ASSERTION_KIND_TARGET_RULES;
     provenance de modèle d'une suggestion guidée : une date de mariage n'est
     alors jamais compatible avec une date de naissance « parce que ce sont
     deux dates ». Sans métadonnée exploitable, seule la nature décide. */
-export function assertionKindCompatibleWithFact(kind, targetType, { factTargets = null } = {}) {
-  const rules = ASSERTION_KIND_TARGET_RULES[kind];
-  if (!Array.isArray(rules)) return false;
-  const type = typeof targetType === "string" ? targetType : "";
-  if (!type) return false;
-  const byNature = rules.some(rule => rule === "*" || (rule.endsWith(".") ? type.startsWith(rule) : type === rule));
-  if (!byNature) return false;
-  if (factTargets === null || factTargets === undefined) return true;
-  if (!Array.isArray(factTargets)) return false;
-  return factTargets.includes(type);
-}
-
 /** Catégories de faits compatibles avec un type d'information (diagnostic
     d'interface : n'affiche que les faits réellement rattachables). */
 export function compatibleFactCategoriesForAssertionKind(kind) {

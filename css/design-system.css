@@ -1191,6 +1191,7 @@ body:has(.person-modal-form .person-actions) .toast { bottom: 5.5rem; }
 .content-card.tile-context-open { content-visibility: visible; }
 .content-card[data-document-openable="true"]:focus-visible,
 .genealogy-entry[data-primary-tile]:focus-visible,
+.research-proof-tile[data-primary-tile]:focus-visible,
 .task-row[tabindex="0"]:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; box-shadow: var(--shadow-focus); }
 .directory-entry:hover,
 .content-card:hover { border-color: var(--color-border-strong); box-shadow: var(--shadow-medium); }
@@ -10167,6 +10168,47 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 }
 .research-information-list > * { min-width: 0; }
 .research-proof-card { align-self: start; }
+.research-proof-tile {
+  display: grid;
+  grid-template-areas: "heading heading" "document document" "people people" "footer footer";
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  min-width: 0;
+  background: var(--color-surface-raised);
+}
+.research-proof-tile-heading,
+.research-proof-tile-people { min-width: 0; overflow-wrap: anywhere; }
+.research-proof-tile-heading { grid-area: heading; }
+.research-proof-tile-type,
+.research-proof-tile-value { font-weight: 700; }
+.research-proof-tile .person-detail-research-document {
+  grid-area: document;
+  min-width: 0;
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.research-proof-tile-people {
+  grid-area: people;
+  color: var(--color-text-muted);
+}
+#genealogyResults .research-proof-tile-footer {
+  grid-area: footer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+#genealogyResults .research-proof-tile-footer .person-detail-research-qualification {
+  grid-area: auto;
+  justify-content: flex-start;
+}
+.research-proof-tile-chevron {
+  flex: 0 0 auto;
+  color: var(--color-text-muted);
+  font-size: 1.25rem;
+  line-height: 1;
+}
 .research-tabs .btn[aria-pressed="true"] {
   background: var(--color-brand-soft);
   color: var(--color-brand);
@@ -10264,11 +10306,22 @@ dialog#personAttestationDialog.person-attestation-dialog[open] {
 #genealogyResults.research-results--list .research-information-list {
   grid-template-columns: minmax(0, 1fr);
 }
-#genealogyResults.research-results--list .research-information-list > .card {
+#genealogyResults.research-results--list .research-information-list > .card,
+#genealogyResults.research-results--list .research-information-list > .research-proof-tile {
   display: grid;
+  grid-template-areas: "heading footer" "document footer" "people footer";
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
+  align-items: center;
   column-gap: var(--space-3);
+}
+#genealogyResults .research-proof-tile {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto auto;
+}
+#genealogyResults.research-results--list .research-proof-tile-footer {
+  align-self: stretch;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 .research-other-filter { min-width: min(100%, 14rem); }
 

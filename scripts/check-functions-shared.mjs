@@ -7,9 +7,12 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SHARED_MODULES = [
   "backup-archive.js",
   "backup-utils.js",
+  "document-person-mentions.js",
   "family-relations.js",
+  "genealogy-collaboration.js",
   "genealogy-date.js",
   "genealogy-identities.js",
+  "justification-compatibility.js",
   "tree-model.js"
 ];
 

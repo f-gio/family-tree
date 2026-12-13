@@ -41,6 +41,7 @@ import { TRANSFER_DIAGNOSTIC_STAGES, resolveTransferDiagnosticEnabled, buildTran
 import { createGenealogyCollaborationStore } from "./genealogy-collaboration-firestore.js";
 import { createGenealogyAssertionStore } from "./genealogy-assertions-firestore.js";
 import { createDocumentPersonMentionStore } from "./document-person-mentions-firestore.js";
+import { documentPersonMentionKeyId } from "./document-person-mentions.js";
 import { createGenealogyFactStore } from "./genealogy-facts-firestore.js";
 import { createGenealogyBusinessCommand } from "./genealogy-business-command.js";
 import { mergeProfessionViews } from "./genealogy-facts.js";
@@ -3409,7 +3410,8 @@ function personDocumentaryInfoCardMarkup(info) {
   let actions = "";
   if (mode === "edit") {
     actions = `<button class="btn icon-btn person-detail-research-edit" type="button" data-assertion-edit="${esc(key)}" data-assertion-context="person" aria-label="Modifier l’information" title="Modifier">${icon("edit")}</button>
-      <button class="btn icon-btn person-detail-research-delete" type="button" data-assertion-retract="${esc(key)}" data-assertion-context="person" aria-label="Retirer l’information" title="Retirer">${icon("trash")}</button>`;
+      <button class="btn icon-btn person-detail-research-delete" type="button" data-assertion-retract="${esc(key)}" data-assertion-context="person" aria-label="Retirer de cette personne" title="Retirer">${icon("unlink")}</button>
+      <button class="btn icon-btn danger person-detail-research-delete-global" type="button" data-assertion-delete="${esc(key)}" data-assertion-context="person" aria-label="Supprimer globalement l’information" title="Supprimer">${icon("trash")}</button>`;
   } else if (mode === "draft") {
     actions = `<button class="btn icon-btn person-detail-research-edit" type="button" data-collected-edit="${esc(editKey)}" aria-label="Modifier l’information préparée" title="Modifier">${icon("edit")}</button>
       <button class="btn icon-btn collection-draft-remove" type="button" data-collected-remove="${esc(editKey)}" aria-label="Retirer l’information du brouillon" title="Retirer du brouillon">${icon("minus")}</button>`;
@@ -4523,12 +4525,13 @@ function assertionRetractionControl(head, context = "document") {
   if (!isAdminUser() || !assertionIsActive(head)) return "";
   if (context === "person" && !personPageInlineEditing) return "";
   if (context === "person" && personPageEditSession?.assertionDrafts.get(head.id)?.action === "retract") {
-    return `<span class="card-meta" role="status">Retrait préparé — à enregistrer avec la fiche</span>`;
+    return `<span class="card-meta" role="status">Suppression globale préparée — à enregistrer avec la fiche</span>`;
   }
   if (context === "person") {
     return `${personPageEditSession?.assertionDrafts.get(head.id)?.action === "revise" ? '<span class="card-meta">Modification préparée</span>' : ""}
       <button class="btn icon-btn person-detail-research-edit" type="button" data-assertion-edit="${esc(head.id)}" data-assertion-context="person" aria-label="Modifier l’information" title="Modifier">${icon("edit")}</button>
-      <button class="btn icon-btn person-detail-research-delete" type="button" data-assertion-retract="${esc(head.id)}" data-assertion-context="person" aria-label="Retirer l’information" title="Retirer">${icon("trash")}</button>`;
+      <button class="btn icon-btn person-detail-research-delete" type="button" data-assertion-retract="${esc(head.id)}" data-assertion-context="person" aria-label="Retirer de cette personne" title="Retirer">${icon("unlink")}</button>
+      <button class="btn icon-btn danger person-detail-research-delete-global" type="button" data-assertion-delete="${esc(head.id)}" data-assertion-context="person" aria-label="Supprimer globalement l’information" title="Supprimer">${icon("trash")}</button>`;
   }
   return `${context === "person" && personPageEditSession?.assertionDrafts.get(head.id)?.action === "revise" ? '<span class="card-meta">Modification préparée</span>' : ""}
     <button class="btn small" type="button" data-assertion-edit="${esc(head.id)}" data-assertion-context="${context}">${icon("edit")}Modifier l’information</button>
@@ -4760,6 +4763,38 @@ document.addEventListener("click", event => {
 
 const pendingAssertionRetractions = new Map();
 let pendingDocumentaryRetraction = null;
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-assertion-delete]");
+  if (!button || button.disabled || !isAdminUser()) return;
+  const id = button.dataset.assertionDelete;
+  const head = genealogyRecords.genealogyAssertions.find(record => record.id === id);
+  if (!head || !assertionIsActive(head)) return toast("Cette information n’est plus active.", "error");
+  if (button.dataset.assertionContext !== "person" || !personPageInlineEditing || !personPageEditSession) return;
+  const headData = genealogyRecordData(head);
+  const revision = genealogyRecords.genealogyAssertionRevisions.find(record => record.id === headData.revisionId);
+  const snapshot = revision && genealogyRecordData(revision);
+  const data = snapshot?.kind ? snapshot : snapshot?.data || {};
+  const label = data.infoLabel || COMMON_KIND_LABELS[data.kind] || "Information documentaire";
+  const value = data.normalizedValue || data.literalValue || "Valeur non précisée";
+  pendingDocumentaryRetraction = {
+    button,
+    stagedGlobal: true,
+    operation: personPageEditSession.assertionDrafts.get(id)?.action === "retract"
+      ? personPageEditSession.assertionDrafts.get(id)
+      : {
+        action: "retract", id, expectedRevisionId: headData.revisionId,
+        revisionId: doc(refs.genealogyAssertionRevisions).id,
+        eventId: doc(refs.genealogyEvents).id,
+        reason: "Suppression globale préparée depuis la fiche Personne"
+      }
+  };
+  $("documentaryRetractionTitle").textContent = "Supprimer globalement l’information ?";
+  $("documentaryRetractionConfirmBtn").textContent = "Préparer la suppression";
+  $("documentaryRetractionMessage").textContent =
+    `Cette confirmation préparera le retrait de « ${label} : ${value} » de tous les espaces actifs. L’information, son original et son historique seront conservés. Une dépendance peut bloquer l’enregistrement. Rien ne sera écrit avant Enregistrer la fiche; Annuler abandonnera cette opération.`;
+  $("documentaryRetractionDialog").showModal();
+  $("documentaryRetractionConfirmBtn").focus({ preventScroll: true });
+});
 document.addEventListener("click", async event => {
   const button = event.target.closest("[data-assertion-retract]");
   if (!button || button.disabled || !isAdminUser()) return;
@@ -5790,9 +5825,6 @@ async function persistCollectedInformations(onlyDocumentIds = null) {
       } else if (role === "member" && uid) {
         const result = await documentCollectionStore.submitContributionProposal(state, { actorUid: uid, actorRole: "member" });
         summary.proposed += result.items.length;
-        for (const item of result.state.items) {
-          if (item.status === "failed" || item.status === "deferred") summary.failed += 1;
-        }
       } else {
         summary.blocked += state.items.filter(item => item.selected && item.status === "valid").length;
       }
@@ -8846,6 +8878,258 @@ function personPageEditPersonChanges() {
   return { expected, changes };
 }
 
+function personPageIdentityIntent(data, birthDateInfo, deathDateInfo, nameVariantsPlan) {
+  const session = personPageEditSession;
+  const base = session?.basePerson || {};
+  const values = { ...data, birthDateInfo, deathDateInfo };
+  const birthPlace = readLocationField("place");
+  const deathPlace = readLocationField("deathPlace");
+  if (birthPlace.placeInfo) values.birthPlaceInfo = birthPlace.placeInfo;
+  if (deathPlace.placeInfo) values.deathPlaceInfo = deathPlace.placeInfo;
+  if (nameVariantsPlan.action === "set") values.nameVariants = nameVariantsPlan.value;
+  const fields = [
+    ...personFields, "birthDateInfo", "deathDateInfo", "birthDate", "deathDate",
+    "birthPlaceInfo", "deathPlaceInfo", ...(nameVariantsPlan.action === "set" ? ["nameVariants"] : [])
+  ];
+  const changes = {}, deleteFields = [], expected = {};
+  for (const field of new Set(fields)) {
+    if (["updatedAt", "updatedBy", "updatedByName"].includes(field)) continue;
+    const shouldDelete = field === "birthDate" && birthDateInfo.type !== "exact"
+      || field === "deathDate" && deathDateInfo.type !== "exact"
+      || field === "birthPlaceInfo" && !birthPlace.placeInfo
+      || field === "deathPlaceInfo" && !deathPlace.placeInfo
+      || field === "nameVariants" && nameVariantsPlan.action === "delete";
+    if (shouldDelete) {
+      if (Object.hasOwn(base, field)) {
+        deleteFields.push(field);
+        expected[field] = { exists: true, value: clonePersonSessionValue(base[field]) };
+      }
+      continue;
+    }
+    if (!Object.hasOwn(values, field)) continue;
+    const beforeExists = Object.hasOwn(base, field);
+    const after = values[field];
+    if (beforeExists && stablePersonSessionValue(base[field]) === stablePersonSessionValue(after)) continue;
+    changes[field] = clonePersonSessionValue(after);
+    expected[field] = { exists: beforeExists, ...(beforeExists ? { value: clonePersonSessionValue(base[field]) } : {}) };
+  }
+  return { expected, changes, deleteFields };
+}
+
+function personPageAssertionOperations(session) {
+  return [...(session?.assertionDrafts?.values() || [])].map(operation => ({
+    action: operation.action,
+    id: operation.id,
+    expectedRevisionId: operation.expectedRevisionId,
+    revisionId: operation.revisionId,
+    eventId: operation.eventId,
+    reason: operation.reason,
+    ...(operation.action === "revise" ? { data: clonePersonSessionValue(operation.data) } : {})
+  }));
+}
+
+function personPageFactOperations(session) {
+  return [...(session?.factDrafts?.entries() || [])].map(([id, operation]) => ({
+    action: operation.action,
+    id,
+    expectedRevisionId: operation.expectedRevisionId,
+    revisionId: operation.revisionId,
+    eventId: operation.eventId,
+    reason: operation.reason,
+    ...(operation.action === "revise" ? { data: clonePersonSessionValue(operation.data) } : {})
+  }));
+}
+
+function personPageMentionOperations(session) {
+  return [...(session?.mentionDrafts?.entries() || [])]
+    .filter(([documentId]) => {
+      const pending = session.pendingDocuments?.get(documentId);
+      return !pending?.file || pending.preparation?.state === "sealed";
+    })
+    .flatMap(([, draft]) => draft.operations.map(operation => ({
+      action: operation.action, id: operation.id, eventId: operation.eventId,
+      ...(operation.action === "create" ? {} : {
+        expectedVersion: operation.original.version, expectedEventId: operation.original.eventId
+      }),
+      ...(operation.action === "retract" ? {} : { data: clonePersonSessionValue(operation.data) })
+    })));
+}
+
+function personPageDocumentOperationData(data) {
+  const { fileName, fileSize, storedSize, mimeType, compressed, ...metadata } = data;
+  return clonePersonSessionValue(metadata);
+}
+
+function personPageDocumentOperations(session) {
+  return [...(session?.pendingDocuments?.entries() || [])]
+    .filter(([, pending]) => !pending.file || pending.preparation?.state === "sealed")
+    .map(([id, pending]) => ({
+      action: "create", id, data: personPageDocumentOperationData(pending.data),
+      ...(pending.file ? { filePreparationVersion: pending.preparation.version } : {})
+    }));
+}
+
+function personPageCollectionOperations(session) {
+  if (!isAdminUser()) return [];
+  return [...(activeDocumentCollectionStates.entries())].flatMap(([documentId, state]) => {
+    const baseline = session.collectionBaseline.get(documentId);
+    if (!state || state === baseline) return [];
+    const itemIds = (state.items || []).filter(item => item.selected && item.status === "valid"
+      && item.assertion && !item.registration?.result).map(item => item.id);
+    return itemIds.length ? [{ documentId, itemIds }] : [];
+  });
+}
+
+function personPageOutsideProofOperations(session) {
+  if (!isAdminUser()) return [];
+  const operations = [];
+  const makeOperation = (draftEntry, record, dataFactory, reason) => {
+    if (!draftEntry.personSessionOperation) {
+      const eventId = doc(refs.genealogyEvents).id;
+      draftEntry.personSessionOperation = {
+        action: "revise",
+        id: record.id,
+        revisionId: doc(refs.genealogyProofRevisions).id,
+        eventId,
+        expectedRevisionId: record.revisionId,
+        reason,
+        data: { ...dataFactory(eventId), id: record.id }
+      };
+    }
+    return draftEntry.personSessionOperation;
+  };
+  for (const draft of journeyDraftAssociations.values()) {
+    for (const removal of draft.removedExisting || []) {
+      if (!removal.proofId) continue;
+      const record = genealogyRecords.genealogyProofs.find(proof => proof.id === removal.proofId);
+      if (!record) continue;
+      const data = genealogyRecordData(record);
+      if (removal.personSessionOperation) {
+        operations.push(removal.personSessionOperation);
+        continue;
+      }
+      const reason = "Association retirée depuis la fiche Personne";
+      operations.push(makeOperation(removal, record, eventId => ({
+        ...proofRevisionBaseData(data),
+        technicalStatus: "historical",
+        statusHistory: [...(data.statusHistory || []), {
+          from: data.technicalStatus || "active", to: "historical", reason, eventId,
+          actorUid: auth.currentUser?.uid || null, at: new Date().toISOString()
+        }]
+      }), reason));
+    }
+    for (const entry of draft.associations || []) {
+      if (!entry.existing && !entry.pendingRevision) {
+        if (entry.personSessionOperation) {
+          operations.push(entry.personSessionOperation);
+          continue;
+        }
+        const plan = planAssociationProofs({
+          associations: [entry],
+          existingProofs: genealogyRecords.genealogyProofs.map(proof => ({
+            ...genealogyRecordData(proof), id: proof.id
+          }))
+        });
+        for (const association of plan.plans) {
+          const id = association.associationId || createGenealogyId(refs.genealogyProofs);
+          entry.associationId = id;
+          const proof = createGenealogyProof({
+            id,
+            factId: association.factId,
+            factType: association.factType,
+            personIds: association.personIds,
+            familyId: association.familyId,
+            relationshipId: association.relationshipId,
+            documentId: association.documentId,
+            relation: association.relation,
+            sourceValue: association.sourceValue ?? null,
+            citationIt: null,
+            citationFr: null,
+            interpretation: association.interpretation || "",
+            referenceDateInfo: association.referenceDateInfo ?? null,
+            authorUid: auth.currentUser?.uid || null,
+            createdAt: new Date().toISOString()
+          });
+          entry.personSessionOperation = {
+            action: "create", id,
+            revisionId: doc(refs.genealogyProofRevisions).id,
+            eventId: doc(refs.genealogyEvents).id,
+            reason: "Création d’un justificatif depuis la fiche Personne",
+            data: proof
+          };
+          operations.push(entry.personSessionOperation);
+        }
+        continue;
+      }
+      if (!entry.pendingRevision || !entry.proofId) continue;
+      const record = genealogyRecords.genealogyProofs.find(proof => proof.id === entry.proofId);
+      if (!record) continue;
+      if (entry.personSessionOperation) {
+        operations.push(entry.personSessionOperation);
+        continue;
+      }
+      const reason = "Valeur documentaire modifiée depuis la fiche Personne";
+      operations.push(makeOperation(entry, record, () => ({
+        ...proofRevisionBaseData(genealogyRecordData(record)),
+        sourceValue: entry.sourceValue ?? null,
+        referenceDateInfo: entry.referenceDateInfo ?? null,
+        relation: entry.relation,
+        interpretation: entry.interpretation || ""
+      }), reason));
+    }
+  }
+  return operations;
+}
+
+function personPageProposalOperations(session) {
+  if (isAdminUser() || !currentUserProfile || currentUserProfile.role !== "member" || !auth.currentUser?.uid) return [];
+  return [...(activeDocumentCollectionStates.entries())].flatMap(([documentId, state]) => {
+    const baseline = session.collectionBaseline.get(documentId);
+    if (!state || state === baseline) return [];
+    const items = (state.items || []).filter(item => item.selected && item.status === "valid"
+      && item.assertion && !item.registration?.result);
+    if (!items.length) return [];
+    return [{ action: "create", id: `member-proposal-${documentId}`, eventId: `member-proposal-event-${documentId}`,
+      data: { collectionId: state.collectionId, documentId, authorUid: auth.currentUser.uid, items: items.map(item => ({ itemId: item.id, label: item.label, kind: item.kind, assertion: item.assertion })) } }];
+  });
+}
+
+function personPageProofOperations(session) {
+  if (!isAdminUser()) return [];
+  return [...(activeDocumentCollectionStates.entries())].flatMap(([documentId, state]) => {
+    const baseline = session.collectionBaseline.get(documentId);
+    if (!state || state === baseline) return [];
+    return (state.items || []).filter(item => item.selected && item.status === "valid"
+      && item.assertion && item.registration?.result && item.registration.revisionId
+      && item.reconciliation && item.reconciliation.kind !== "unlinked").map(item => ({
+      action: "create", id: doc(refs.genealogyProofs).id,
+      revisionId: doc(refs.genealogyProofRevisions).id,
+      eventId: doc(refs.genealogyEvents).id,
+      reason: "Rapprochement préparé dans la fiche Personne",
+      data: buildAssertionReconciliationProof({
+        assertionId: item.registration.assertionId,
+        assertionRevisionId: item.registration.revisionId,
+        assertion: item.assertion,
+        factId: item.reconciliation.factId,
+        factType: item.reconciliation.factType,
+        factRevisionId: item.reconciliation.factRevisionId,
+        factOwnerPersonId: item.reconciliation.factOwnerPersonId,
+        relation: item.reconciliation.relation || "mentions",
+        scope: item.reconciliation.scope ?? null,
+        makeId: () => doc(refs.genealogyProofs).id
+      })
+    }));
+  });
+}
+
+function personPageCommandDraftSignature(session, intent, identitySignature) {
+  return stablePersonSessionValue({
+    intent, identitySignature, assertionOperations: personPageAssertionOperations(session),
+    factOperations: personPageFactOperations(session), mentionOperations: personPageMentionOperations(session),
+    documentOperations: personPageDocumentOperations(session), collectionOperations: personPageCollectionOperations(session), proofOperations: [...personPageProofOperations(session), ...personPageOutsideProofOperations(session)]
+  });
+}
+
 function personPageCollectionDraftSignature(state) {
   if (!state || typeof state !== "object") return stablePersonSessionValue(state);
   const { collectionId, createdAt, updatedAt, ...meaningfulState } = state;
@@ -8885,6 +9169,22 @@ function capturePersonPageDocumentDraftBaseline() {
 
 function discardPersonPageEditDocumentDrafts() {
   if (!personPageEditSession) return;
+  const pendingCommand = Boolean(personPageEditSession.pendingCommand);
+  const preparations = [...(personPageEditSession.pendingDocuments || [])]
+    .filter(([, pending]) => pending.preparation?.version)
+    .map(([documentId, pending]) => ({ documentId, version: pending.preparation.version }));
+  if (preparations.length && pendingCommand) {
+    toast("Le résultat d’un enregistrement reste incertain : les fragments préparés sont conservés sans suppression. Vérifiez la fiche avant toute reprise.", "error");
+  } else if (preparations.length) {
+    void Promise.allSettled(preparations.map(preparation => genealogyBusinessCommand("person.file-abandon", preparation)))
+      .then(results => {
+        const failures = results.filter(result => result.status === "rejected").length;
+        toast(failures
+          ? `${failures} préparation(s) n’ont pas pu être marquées abandonnées ; les fragments restent conservés.`
+          : "Préparations abandonnées signalées ; les fragments techniques restent conservés.",
+        failures ? "error" : "info");
+      });
+  }
   for (const id of personPageEditSession.pendingDocuments?.keys() || []) {
     documents = documents.filter(item => item.id !== id);
   }
@@ -13477,6 +13777,24 @@ function applyResearchDisplayMode(panel) {
   panel?.classList.toggle("research-results--cards", researchDisplayMode === "cards");
 }
 
+function researchProofTileMarkup({ id, legacy = false, type, value, documentLabel, peopleText, qualification }) {
+  const tileKind = legacy ? "legacy-proof" : "proof";
+  const typeValue = value
+    ? `<span class="research-proof-tile-type">${esc(type)}</span> : <strong class="research-proof-tile-value">${esc(value)}</strong>`
+    : `<strong class="research-proof-tile-type">${esc(type)}</strong>`;
+  const qualificationMarkup = qualification?.invalid
+    ? `<span class="genealogy-status-badge genealogy-status-badge--attention" title="${esc(qualification.label)}">${esc(qualification.label)}</span>`
+    : qualification?.relation
+      ? documentaryQualificationMarkup(qualification.relation)
+      : `<span class="genealogy-status-badge">Qualification non précisée</span>`;
+  return `<article class="person-detail-research-card person-detail-research-card--proof research-proof-card research-proof-tile" data-primary-tile data-genealogy-tile-kind="${tileKind}" data-genealogy-tile-id="${esc(id)}" tabindex="0" role="button" aria-label="Consulter le justificatif : ${esc(type)}${value ? ` : ${esc(value)}` : ""}" aria-keyshortcuts="Enter Space">
+    <span class="person-detail-research-information research-proof-tile-heading">${typeValue}</span>
+    <span class="person-detail-research-document">${icon("document")}<span>${esc(documentLabel || "Aucun document associé")}</span></span>
+    <span class="research-proof-tile-people">${esc(peopleText || "Aucune personne associée")}</span>
+    <span class="person-detail-research-action research-proof-tile-footer"><span class="person-detail-research-qualification">${qualificationMarkup}</span><span class="research-proof-tile-chevron" aria-hidden="true">›</span></span>
+  </article>`;
+}
+
 function renderResearchProofs(panel, queryText) {
   const activeProofs = activeResearchProofs();
   const proofs = activeProofs.filter(record => {
@@ -13525,20 +13843,44 @@ function renderResearchProofs(panel, queryText) {
     ].filter(value => Object.hasOwn(PROOF_RELATION_LABELS, value)))].map(value => [value, PROOF_RELATION_LABELS[value]]))}
   </div>`;
    panel.innerHTML = `<section class="research-information-content">${controls}<div class="research-information-list">${proofs.length || legacyRows.length ? [...proofs.map(record => {
-    const data = genealogyRecordData(record);
-    const title = proofFactLabel(data.factType) || "Justificatif";
-    const peopleText = genealogyPersonNames(data.personIds).join(", ");
-    const documentText = genealogyDocumentLabel(data.documentId);
-    const citedAssertion = data.assertionId
-      ? `<button class="btn small" type="button" data-research-open-assertion="${esc(data.assertionId)}">Consulter l’information documentaire</button>` : "";
-     return `<article class="card research-proof-card" data-primary-tile data-genealogy-tile-kind="proof" data-genealogy-tile-id="${esc(record.id)}" tabindex="0" role="group" aria-label="Consulter le justificatif : ${esc(title)}" aria-keyshortcuts="Enter Space">
-       <div class="card-head"><div><h3>${esc(title)}</h3><p class="card-meta">${Object.hasOwn(PROOF_RELATION_LABELS, data.relation) ? documentaryQualificationMarkup(data.relation) : esc(data.relation || "Relation non précisée")} · ${esc(data.scope || "Portée non précisée")}</p></div>
-      <button class="btn small" type="button" data-research-proof="${esc(record.id)}">Consulter le justificatif</button></div>
-       <p>${documentaryValueMarkup(title, data.sourceValue, data.referenceDateInfo)}</p>
-      ${peopleText ? `<p class="card-meta">Personnes : ${esc(peopleText)}</p>` : ""}
-      ${documentText ? `<p class="card-meta">Document : ${esc(documentText)}</p>` : ""}
-      ${citedAssertion}</article>`;
-   }), ...legacyRows.map(row => legacyAttestationReadCard(row, { openOnCard: true }))].join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
+     const data = genealogyRecordData(record);
+     const title = COMMON_KIND_LABELS[data.factType] || documentaryFactLabel(data.factType) || "Justificatif";
+     const value = documentaryValueSummary(data.sourceValue, data.referenceDateInfo);
+     const qualification = Object.hasOwn(PROOF_RELATION_LABELS, data.relation)
+       ? { relation: data.relation }
+       : data.relation ? { invalid: true, label: data.relation } : null;
+     return researchProofTileMarkup({
+       id: record.id,
+       type: title,
+       value,
+       documentLabel: data.documentId ? genealogyDocumentLabel(data.documentId) || "Document indisponible" : "",
+       peopleText: genealogyPersonNames(data.personIds).join(", "),
+       qualification
+     });
+    }), ...legacyRows.map(row => {
+      const attestation = row.attestation || {};
+      const personIds = row.ownerKind === "family"
+        ? families.find(family => family.id === row.ownerId)?.partnerIds || []
+        : [row.ownerId];
+      const documentIds = [...new Set(attestation.documentIds || [])];
+      const documentLabels = documentIds.map(genealogyDocumentLabel).filter(Boolean);
+      const documentLabel = documentLabels.length > 1
+        ? `${documentLabels[0]} et ${documentLabels.length - 1} autre${documentLabels.length > 2 ? "s" : ""}`
+        : documentLabels[0] || "";
+      const relationState = legacyAttestationRelationState(attestation);
+      const qualification = relationState === "invalid"
+        ? { invalid: true, label: String(attestation.relation) }
+        : { relation: effectiveLegacyAttestationRelation(attestation) };
+      return researchProofTileMarkup({
+        id: row.key,
+        legacy: true,
+        type: journeyLegacyAttestationLabel(row),
+        value: legacyAttestationDateLabel(row) || "",
+        documentLabel,
+        peopleText: personIds.map(id => person(id) ? journeyPersonLabel(person(id)) : "").filter(Boolean).join(", "),
+        qualification
+      });
+    })].join("") : emptyState({ iconName: "document", title: "Aucun justificatif trouvé", description: "Modifiez les filtres ou consultez les justificatifs depuis leur fait." })}</div></section>`;
    const resultCount = proofs.length + legacyRows.length;
    $("genealogyStatus").textContent = `${resultCount} justificatif${resultCount > 1 ? "s" : ""}`;
    applyResearchDisplayMode(panel);
@@ -13799,6 +14141,14 @@ function renderGenealogyWorkspace() {
 }
 
 function proofDetailsMarkup(data, record) {
+  const proofScopeLabel = {
+    "whole-fact": "Toute l’information",
+    attribute: "Attribut",
+    "punctual-mention": "Mention ponctuelle",
+    "attested-period": "Période attestée",
+    partial: "Portée partielle",
+    indeterminate: "Indéterminée"
+  }[data.scope] || data.scope || "";
   const relationLabel = PROOF_RELATION_LABELS[data.relation] || data.relation || "";
   const personEntries = (data.personIds || []).map(personId => {
     const person = people.find(item => item.id === personId);
@@ -13813,6 +14163,7 @@ function proofDetailsMarkup(data, record) {
   const documentaryValue = documentaryValueParts(data.sourceValue, data.referenceDateInfo);
   const facts = [
     ["Information attestée", esc(factLabel)],
+    proofScopeLabel ? ["Portée du justificatif", esc(proofScopeLabel)] : null,
     ["Personne concernée", personEntries ? (data.personIds || []).map(id => esc(directoryPersonName(people.find(item => item.id === id) || {}))).filter(Boolean).join(", ") : "Aucune personne associée"],
     ["Valeur documentaire", documentaryValue.value
       ? `${documentaryValueMarkup(factLabel, data.sourceValue, data.referenceDateInfo)}`
@@ -13824,7 +14175,7 @@ function proofDetailsMarkup(data, record) {
     const passageLabel = data.passageLineLabel ? `Passage · ${data.passageLineLabel}` : "Passage cité";
     facts.push(["Passage", esc(passageLabel)]);
   }
-  const factMarkup = facts.filter(([, value]) => value !== null && value !== "" && value !== undefined)
+  const factMarkup = facts.filter((fact) => fact && fact[1] !== null && fact[1] !== "" && fact[1] !== undefined)
     .map(([label, value]) => `<div class="document-unified-fact"><strong>${esc(label)}</strong><span>${value}</span></div>`).join("");
   const citationIt = data.citationIt && data.citationIt.textIt !== null && data.citationIt.textIt !== undefined && String(data.citationIt.textIt).trim()
     ? String(data.citationIt.textIt)
@@ -19999,6 +20350,12 @@ async function handleGenealogyWorkspaceClick(event) {
   if (!tile || event.target.closest("button, a, input, select, textarea, summary, .tile-context-actions")) return;
   const tileKind = tile.dataset.genealogyTileKind;
   const tileId = tile.dataset.genealogyTileId;
+  if (tileKind === "legacy-proof") {
+    const row = genealogyLegacyAttestations(people, families).find(value => value.key === tileId);
+    if (!row) return toast("Ce justificatif historique n’est plus disponible.", "error");
+    preparePrimaryTileActivation(event, tile, null);
+    return openLegacyAttestationRow(row);
+  }
   const tileItem = genealogyWorkspaceItems().find(value => value.kind === tileKind && value.record.id === tileId);
   if (!tileItem) return;
   preparePrimaryTileActivation(event, tile, tileItem.kind === "source" || tileItem.kind === "proof" ? null : $("genealogyItemDialog"));
@@ -21584,7 +21941,8 @@ async function saveDocument(event) {
   }
   const file = $("documentFile").files[0];
   const externalUrl = $("documentUrl").value.trim();
-  if (journeyAttestationAwaitingNewDocument && journeyEditor?.personDraftMode) {
+  if (journeyAttestationAwaitingNewDocument
+    && (journeyEditor?.personDraftMode || (personPageInlineEditing && personPageEditSession))) {
     const session = personPageEditSession;
     if (!session || !personPageInlineEditing || id) {
       return toast("Le brouillon Personne n’est plus disponible. Le document n’a pas été enregistré.", "error");
@@ -22046,6 +22404,11 @@ function stageDocumentMentionChanges() {
   }
   for (const [personId, next] of desiredByPerson) {
     if (!baseByPerson.has(personId)) operations.push({ action: "create", id: doc(refs.documentPersonMentions).id, data: next });
+  }
+  const previous = personPageEditSession.mentionDrafts.get(documentMentionEditor.documentId)?.operations || [];
+  for (const operation of operations) {
+    const same = previous.find(candidate => candidate.id === operation.id && candidate.action === operation.action);
+    operation.eventId = same?.eventId || doc(refs.genealogyEvents).id;
   }
   if (operations.length) personPageEditSession.mentionDrafts.set(documentMentionEditor.documentId, { desired, operations });
   else personPageEditSession.mentionDrafts.delete(documentMentionEditor.documentId);
@@ -22831,26 +23194,6 @@ function applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo,
   return merged;
 }
 
-async function persistPersonPageIdentity(id, data, basePerson) {
-  const personRef = doc(db, "people", id);
-  await runTransaction(db, async transaction => {
-    const snapshot = await transaction.get(personRef);
-    if (!snapshot.exists()) throw new Error("La personne n’existe plus. Rechargez la fiche.");
-    const current = snapshot.data();
-    const checkedFields = Object.keys(data).filter(field =>
-      !["updatedAt", "updatedBy", "updatedByName"].includes(field));
-    for (const field of checkedFields) {
-      const expectedExists = Object.hasOwn(basePerson, field);
-      const currentExists = Object.hasOwn(current, field);
-      if (expectedExists !== currentExists
-        || (expectedExists && stablePersonSessionValue(basePerson[field]) !== stablePersonSessionValue(current[field]))) {
-        throw new Error(`Le champ « ${field} » a été modifié depuis l’ouverture de la fiche. Vos saisies restent dans le brouillon; rechargez avant de réessayer.`);
-      }
-    }
-    transaction.update(personRef, data);
-  });
-}
-
 function applyPersonSessionPatch(record, { data, deleteFields = [], expected }) {
   const updated = { ...record };
   for (const field of [...Object.keys(data), ...deleteFields]) {
@@ -22891,11 +23234,15 @@ function personPageSessionIntent() {
 }
 
 async function confirmPersonPageSessionCommand(session, pending, { retry = false } = {}) {
-  const { command, signature } = pending;
-  const confirmOnly = retry && signature !== stablePersonSessionValue(personPageSessionIntent());
+  const { command, signature, identity } = pending;
+  const confirmOnly = retry && signature !== personPageCommandDraftSignature(
+    session, personPageSessionIntent(), currentPersonPageDraftSignature()
+  );
   try {
     const result = await genealogyBusinessCommand("person.edit-session", confirmOnly ? { ...command, confirmOnly } : command);
     if (confirmOnly && !result?.idempotent) throw new Error("Le résultat du premier envoi est incertain.");
+    pending.result = result;
+    if (!pending.result) throw new Error("Résultat personne vide");
   } catch (error) {
     if (!retry && /^functions\/(?:unauthenticated|permission-denied|invalid-argument|failed-precondition)$/.test(error.code || "")
       && error.details?.personSessionOutcome !== "unverified-event") {
@@ -22904,82 +23251,191 @@ async function confirmPersonPageSessionCommand(session, pending, { retry = false
     }
     throw new Error(`Impossible de confirmer la commande Personne précédente. Vos saisies restent dans le brouillon. ${error.message || ""}`.trim());
   }
-  const draftChanged = signature !== stablePersonSessionValue(personPageSessionIntent());
+  const draftChanged = signature !== personPageCommandDraftSignature(
+    session, personPageSessionIntent(), currentPersonPageDraftSignature()
+  );
   applyCommittedPersonPageSessionLists(session, command, draftChanged);
-  session.pendingCommand = null;
+  const committedAssertions = command.assertionOperations || [];
+  for (const operation of committedAssertions) {
+    const result = pending.result?.assertionOperationsResult?.find(item => item.id === operation.id);
+    if (!result) throw new Error("Le résultat d’une information n’a pas été confirmé. Rechargez avant de poursuivre.");
+    if (operation.action === "revise" && result) {
+      genealogyRecords.genealogyAssertions = genealogyRecords.genealogyAssertions.map(head => head.id === operation.id
+        ? { ...head, subjectPersonIds: operation.data.subjectPersonIds, revisionId: operation.revisionId,
+          version: result.version, eventId: operation.eventId, updatedBy: auth.currentUser?.uid || "" } : head);
+      genealogyRecords.genealogyAssertionRevisions.push({
+        id: operation.revisionId, objectId: operation.id, revisionNumber: result.version,
+        previousRevisionId: operation.expectedRevisionId, data: operation.data, eventId: operation.eventId
+      });
+      syncAssertionCollectionDrafts(operation);
+    } else if (operation.action === "retract" && result) {
+      genealogyRecords.genealogyAssertions = genealogyRecords.genealogyAssertions.map(head => head.id === operation.id
+        ? { ...head, state: "retracted", revisionId: operation.revisionId,
+          version: result.version, eventId: operation.eventId, updatedBy: auth.currentUser?.uid || "" } : head);
+      const previous = genealogyRecords.genealogyAssertionRevisions.find(item => item.id === operation.expectedRevisionId);
+      genealogyRecords.genealogyAssertionRevisions.push({
+        id: operation.revisionId, objectId: operation.id, revisionNumber: result.version,
+        previousRevisionId: operation.expectedRevisionId, data: previous?.data || {}, eventId: operation.eventId
+      });
+      pendingAssertionRetractions.delete(operation.id);
+      for (const [documentId, state] of activeDocumentCollectionStates) {
+        const remaining = (state.items || []).filter(item => item.registration?.assertionId !== operation.id
+          && item.registration?.ids?.assertionId !== operation.id);
+        if (remaining.length === (state.items || []).length) continue;
+        state.items = remaining;
+        persistCollectionDraft(documentId);
+      }
+      renderCollectedSection();
+    }
+    session.assertionDrafts.delete(operation.id);
+  }
+  if (committedAssertions.length) refreshAssertionSurfaces();
+  for (const operation of command.factOperations || []) {
+    const result = pending.result?.factOperationsResult?.find(item => item.id === operation.id);
+    if (!result) throw new Error("Le résultat du fait officiel n’a pas été confirmé. Rechargez avant de poursuivre.");
+    const previousRevision = (genealogyRecords.genealogyFactRevisions || [])
+      .find(revision => revision.id === operation.expectedRevisionId);
+    genealogyRecords.genealogyFacts = (genealogyRecords.genealogyFacts || []).map(head =>
+      head.id === operation.id ? {
+        ...head, revisionId: operation.revisionId, version: result.version,
+        ...(operation.action === "retract" ? { state: "retracted" } : {})
+      } : head);
+    genealogyRecords.genealogyFactRevisions = [
+      ...(genealogyRecords.genealogyFactRevisions || []).filter(revision => revision.id !== operation.revisionId),
+      { id: operation.revisionId, objectId: operation.id, revisionNumber: result.version,
+        previousRevisionId: operation.expectedRevisionId,
+        data: operation.action === "retract" ? previousRevision?.data : operation.data }
+    ];
+    if (stablePersonSessionValue(session.factDrafts.get(operation.id)) === stablePersonSessionValue(
+      Object.fromEntries(Object.entries(operation).filter(([key]) => key !== "id")))) {
+      session.factDrafts.delete(operation.id);
+    }
+  }
+  for (const operation of command.mentionOperations || []) {
+    const result = pending.result?.mentionOperationsResult?.find(item => item.id === operation.id);
+    if (!result) throw new Error("Le résultat de la mention n’a pas été confirmé. Rechargez avant de poursuivre.");
+    const staged = personPageMentionOperations(session).find(item => item.id === operation.id);
+    const current = (genealogyRecords.documentPersonMentions || []).find(item => item.id === operation.id);
+    const record = {
+      ...(current || {}), ...(operation.data || {}), id: operation.id,
+      recordType: "mention", mentionId: operation.id,
+      status: operation.action === "retract" ? "retracted" : "active",
+      version: result.version, eventId: operation.eventId,
+      duplicateKeyId: operation.data ? documentPersonMentionKeyId(operation.data) : current?.duplicateKeyId
+    };
+    genealogyRecords.documentPersonMentions = [
+      ...(genealogyRecords.documentPersonMentions || []).filter(item => item.id !== operation.id), record
+    ];
+    if (stablePersonSessionValue(staged) === stablePersonSessionValue(operation)) {
+      for (const [documentId, draft] of session.mentionDrafts) {
+        draft.operations = draft.operations.filter(candidate =>
+          !(candidate.id === operation.id && candidate.eventId === operation.eventId));
+        if (!draft.operations.length) session.mentionDrafts.delete(documentId);
+      }
+    }
+  }
+  for (const operation of command.proofOperations || []) {
+    const result = pending.result?.proofOperationsResult?.find(item => item.id === operation.id);
+    if (!result) throw new Error("Le résultat du justificatif n’a pas été confirmé. Rechargez avant de poursuivre.");
+    applyLocalProofSnapshot({
+      id: operation.id,
+      data: operation.data,
+      revisionId: result.revisionId,
+      previousRevisionId: operation.expectedRevisionId,
+      eventId: operation.eventId,
+      authorUid: auth.currentUser?.uid || null
+    });
+    for (const [draftId, draft] of journeyDraftAssociations) {
+      draft.removedExisting = (draft.removedExisting || []).filter(removal => {
+        if (removal.proofId !== operation.id) return true;
+        delete removal.personSessionOperation;
+        return false;
+      });
+      for (const entry of draft.associations || []) {
+        if (operation.action === "create" && entry.associationId === operation.id) {
+          entry.existing = true;
+          entry.proofId = operation.id;
+          entry.proofRevisionId = result.revisionId;
+          entry.proofData = operation.data;
+          delete entry.personSessionOperation;
+          continue;
+        }
+        if (entry.proofId !== operation.id || !entry.pendingRevision) continue;
+        entry.sourceValue = operation.data.sourceValue;
+        entry.referenceDateInfo = operation.data.referenceDateInfo;
+        entry.relation = operation.data.relation;
+        entry.interpretation = operation.data.interpretation;
+        entry.pendingRevision = false;
+        delete entry.personSessionOperation;
+      }
+      const hasPendingProofWork = (draft.removedExisting || []).length
+        || (draft.associations || []).some(entry => entry.pendingRevision || !entry.existing);
+      if (!hasPendingProofWork) {
+        session.pendingAssociationIds.delete(draftId);
+        if (!(draft.associations || []).length && !(draft.removedExisting || []).length) {
+          journeyDraftAssociations.delete(draftId);
+        }
+      }
+    }
+  }
+  for (const operation of command.documentOperations || []) {
+    const pendingDocument = session.pendingDocuments.get(operation.id);
+    if (pendingDocument && stablePersonSessionValue(personPageDocumentOperationData(pendingDocument.data)) === stablePersonSessionValue(operation.data)
+      && (!pendingDocument.file || pendingDocument.preparation?.version === operation.filePreparationVersion)) {
+      if (pendingDocument.file) {
+        const file = pendingDocument.file;
+        const fileData = {
+          storageMode: "firestore-chunks", chunkVersion: operation.filePreparationVersion,
+          chunkCount: Math.ceil(file.size / FILE_CHUNK_BYTES), fileName: file.name,
+          fileSize: file.size, storedSize: file.size, mimeType: file.type || "application/octet-stream", compressed: false
+        };
+        documents = documents.map(item => item.id === operation.id ? { ...item, ...fileData } : item);
+      }
+      session.pendingDocuments.delete(operation.id);
+    }
+  }
+  if (command.identity) {
+    session.identityBaselineSignature = currentPersonPageDraftSignature();
+    personPageInlineInitialDraft = session.identityBaselineSignature;
+    applySavedIdentityToLocalPerson(command.personId, identity.data, identity.birthDateInfo,
+      identity.deathDateInfo, identity.nameVariantsPlan);
+  }
   if (draftChanged) {
     throw new Error("Le premier envoi est confirmé. Les changements apportés depuis cet envoi restent dans le brouillon. Vérifiez-les puis cliquez à nouveau sur Enregistrer.");
   }
+  session.pendingCommand = null;
 }
 
-async function persistPersonPageDraftDocuments(session) {
-  for (const [id, pending] of [...(session.pendingDocuments || [])]) {
-    let chunkVersion = "";
-    let chunkCount = 0;
+async function preparePersonPageDraftFiles(session) {
+  for (const [documentId, pending] of session.pendingDocuments || []) {
+    if (!pending.file || pending.preparation?.state === "sealed") continue;
     try {
-      const payload = { ...pending.data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
-      if (pending.file) {
-        chunkVersion = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-        chunkCount = await writeFileChunks(id, chunkVersion, pending.file);
-        Object.assign(payload, {
-          storageMode: "firestore-chunks", chunkVersion, chunkCount,
-          fileName: pending.file.name, fileSize: pending.file.size,
-          storedSize: pending.file.size, mimeType: pending.file.type || "application/octet-stream",
-          compressed: false
-        });
-      }
-      await setDoc(doc(db, "documents", id), payload);
-      session.pendingDocuments.delete(id);
-      session.persistedPartially = true;
-      documents = documents.map(item => item.id === id ? { ...item, ...pending.data, ...payload, id } : item);
-    } catch (error) {
-      if (chunkVersion) await deleteFileChunks({ id, chunkVersion, chunkCount });
-      session.documentWorkPending = true;
-      throw new Error(`Le document ${id} n’a pas été enregistré. Il reste dans le brouillon Personne. ${describeCollectionFailure(error, "Réessayez l’enregistrement.")}`);
-    }
-  }
-}
-
-async function persistPersonPageMentionDrafts(session) {
-  for (const [documentId, draft] of [...(session.mentionDrafts || [])]) {
-    const operations = [...(draft.operations || [])];
-    for (const operation of operations) {
-      const eventId = doc(refs.genealogyEvents).id;
-      try {
-        let saved;
-        if (operation.action === "create") {
-          saved = await documentPersonMentionStore.create({
-            id: operation.id,
-            eventId,
-            data: operation.data,
-            actorUid: auth.currentUser?.uid || ""
-          });
-        } else if (operation.action === "revise") {
-          saved = await documentPersonMentionStore.revise({
-            id: operation.id,
-            eventId,
-            data: operation.data,
-            actorUid: auth.currentUser?.uid || ""
-          });
-        } else if (operation.action === "retract") {
-          saved = await documentPersonMentionStore.retract({
-            id: operation.id,
-            eventId,
-            actorUid: auth.currentUser?.uid || ""
-          });
+      const file = pending.file;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+        .map(value => value.toString(16).padStart(2, "0")).join("");
+      const version = pending.preparation?.version || doc(refs.people).id;
+      pending.preparation = { version, sha256, state: "preparing" };
+      const reservation = await genealogyBusinessCommand("person.file-begin", {
+        documentId, personId: session.personId, version, size: bytes.length, sha256,
+        fileName: file.name, mimeType: file.type || "application/octet-stream"
+      });
+      if (reservation.state !== "sealed") {
+        for (let index = 0; index < reservation.chunkCount; index++) {
+          const part = bytes.subarray(index * FILE_CHUNK_BYTES, (index + 1) * FILE_CHUNK_BYTES);
+          let binary = "";
+          for (let offset = 0; offset < part.length; offset += 32768) {
+            binary += String.fromCharCode(...part.subarray(offset, offset + 32768));
+          }
+          await genealogyBusinessCommand("person.file-chunk", { documentId, version, index, base64: btoa(binary) });
         }
-        genealogyRecords.documentPersonMentions = [
-          ...(genealogyRecords.documentPersonMentions || []).filter(record => record.id !== operation.id),
-          { id: operation.id, ...saved }
-        ];
-        draft.operations = draft.operations.filter(candidate => candidate !== operation);
-        session.persistedPartially = true;
-      } catch (error) {
-        session.documentWorkPending = true;
-        throw new Error(`Les personnes mentionnées dans le document ${documentId} n’ont pas toutes été enregistrées. Les opérations déjà confirmées sont conservées; les autres restent dans le brouillon. ${describeCollectionFailure(error, "Réessayez l’enregistrement.")}`);
+        await genealogyBusinessCommand("person.file-seal", { documentId, version });
       }
+      pending.preparation.state = "sealed";
+    } catch (error) {
+      session.documentWorkPending = true;
+      throw new Error(`Le fichier du document ${documentId} n’a pas pu être préparé. Aucune publication documentaire n’a été effectuée ; des fragments préparés peuvent être conservés pour reprise. ${describeCollectionFailure(error, "Réessayez l’enregistrement.")}`);
     }
-    session.mentionDrafts.delete(documentId);
   }
 }
 
@@ -22993,96 +23449,72 @@ async function persistPersonPageEditSession(id, data, birthDateInfo, deathDateIn
       throw new Error("L’identité a été modifiée pendant la confirmation de la commande. Vérifiez le brouillon puis cliquez à nouveau sur Enregistrer.");
     }
   }
-  if (identitySignature !== session.identityBaselineSignature) {
-    await persistPersonPageIdentity(id, data, session.basePerson);
-    applySavedIdentityToLocalPerson(id, data, birthDateInfo, deathDateInfo, nameVariantsPlan);
-    session.identityBaselineSignature = identitySignature;
-    personPageInlineInitialDraft = identitySignature;
-    session.persistedPartially = true;
-  }
-
+  await preparePersonPageDraftFiles(session);
   const intent = personPageSessionIntent();
-  if (Object.keys(intent.changes).length || intent.familyChanges.length) {
+  const identity = personPageIdentityIntent(data, birthDateInfo, deathDateInfo, nameVariantsPlan);
+  const assertionOperations = personPageAssertionOperations(session);
+  const factOperations = personPageFactOperations(session);
+  const mentionOperations = personPageMentionOperations(session);
+  const documentOperations = personPageDocumentOperations(session);
+  const collectionOperations = personPageCollectionOperations(session);
+  const proofOperations = [...personPageProofOperations(session), ...personPageOutsideProofOperations(session)];
+  const proposalOperations = personPageProposalOperations(session);
+  const proofOperationIds = new Set(proofOperations.map(operation => operation.id));
+  const unplannedAssociationDrafts = [...session.pendingAssociationIds].filter(draftId => {
+    const draft = journeyDraftAssociations.get(draftId);
+    if (!draft) return true;
+    const removalsCovered = (draft.removedExisting || []).every(item =>
+      item.proofId && proofOperationIds.has(item.proofId));
+    const associationsCovered = (draft.associations || [])
+      .filter(item => item.pendingRevision || !item.existing)
+      .every(item => (item.proofId || item.associationId) && proofOperationIds.has(item.proofId || item.associationId));
+    return !removalsCovered || !associationsCovered;
+  });
+  if (unplannedAssociationDrafts.length) {
+    throw new Error("Un justificatif préparé ne peut pas être inclus dans la transaction Personne. Le brouillon est conservé sans écriture.");
+  }
+  if (session.assertionDrafts.size !== assertionOperations.length) {
+    throw new Error("Une opération d’information n’est pas incluse dans la transaction Personne. Le brouillon est conservé sans écriture.");
+  }
+  if ((session.factDrafts?.size || 0) !== factOperations.length) {
+    throw new Error("Un fait préparé n’est pas inclus dans la transaction Personne. Le brouillon est conservé sans écriture.");
+  }
+  const pendingMentionCount = [...(session.mentionDrafts?.values() || [])]
+    .reduce((count, draft) => count + (draft.operations || []).length, 0);
+  if (pendingMentionCount !== mentionOperations.length) {
+    throw new Error("Une mention préparée n’est pas incluse dans la transaction Personne. Le brouillon est conservé sans écriture.");
+  }
+  if ((session.pendingDocuments?.size || 0) !== documentOperations.length) {
+    throw new Error("Un document préparé n’est pas inclus dans la transaction Personne. Le brouillon est conservé sans écriture.");
+  }
+  if (Object.keys(intent.changes).length || intent.familyChanges.length || Object.keys(identity.changes).length
+    || identity.deleteFields.length || assertionOperations.length || factOperations.length || mentionOperations.length
+    || documentOperations.length || collectionOperations.length || proofOperations.length || proposalOperations.length) {
+    const commandIdentity = {
+      expected: identity.expected, changes: identity.changes, deleteFields: identity.deleteFields,
+      birthDateInfo, deathDateInfo, nameVariantsPlan
+    };
+    const commandIntent = { ...intent, assertionOperations, factOperations, mentionOperations, documentOperations, collectionOperations, proofOperations , proposalOperations };
     session.pendingCommand = {
-      command: { ...intent, personId: id, eventId: doc(refs.genealogyEvents).id,
+      result: null,
+      command: { ...commandIntent, identity, personId: id, eventId: doc(refs.genealogyEvents).id,
         reason: "Enregistrement de la session d’édition de la fiche Personne" },
-      signature: stablePersonSessionValue(intent)
+      identity: { ...commandIdentity, data },
+      signature: personPageCommandDraftSignature(session, intent, identitySignature)
     };
     await confirmPersonPageSessionCommand(session, session.pendingCommand);
+  } else if (identitySignature !== session.identityBaselineSignature) {
+    throw new Error("Une modification d’identité n’est pas incluse dans le plan Personne. Le brouillon est conservé sans écriture.");
   }
 
-  await persistPersonPageDraftDocuments(session);
-  await persistPersonPageMentionDrafts(session);
-
-  for (const [factId, operation] of [...session.factDrafts]) {
-    if (operation.action === "revise") {
-      await genealogyFactStore.revise({
-        id: factId,
-        expectedRevisionId: operation.expectedRevisionId,
-        revisionId: operation.revisionId,
-        eventId: operation.eventId,
-        data: operation.data,
-        actorUid: auth.currentUser?.uid || null,
-        reason: operation.reason
-      });
-    } else if (operation.action === "retract") {
-      await genealogyFactStore.retract({
-        id: factId,
-        expectedRevisionId: operation.expectedRevisionId,
-        revisionId: operation.revisionId,
-        eventId: operation.eventId,
-        reason: operation.reason
-      });
-    }
-    session.factDrafts.delete(factId);
-    genealogyRecords.genealogyFacts = (genealogyRecords.genealogyFacts || []).map(head =>
-      head.id === factId ? {
-        ...head,
-        revisionId: operation.revisionId, version: (head.version || 1) + 1,
-        ...(operation.action === "retract" ? { state: "retracted" } : {})
-      } : head);
-    if (["revise", "retract"].includes(operation.action)) {
-      const previousRevision = (genealogyRecords.genealogyFactRevisions || [])
-        .find(revision => revision.id === operation.expectedRevisionId);
-      genealogyRecords.genealogyFactRevisions = [
-        ...(genealogyRecords.genealogyFactRevisions || []).filter(revision => revision.id !== operation.revisionId),
-        {
-          id: operation.revisionId, objectId: factId,
-          revisionNumber: (genealogyRecords.genealogyFacts.find(head => head.id === factId)?.version || 2),
-          previousRevisionId: operation.expectedRevisionId,
-          data: operation.action === "retract" ? previousRevision?.data : operation.data
-        }
-      ];
-    }
+  if (proposalOperations.length) {
+    session.identityBaselineSignature = currentPersonPageDraftSignature();
+    personPageInlineInitialDraft = session.identityBaselineSignature;
+    session.collectionBaseline = new Map([...activeDocumentCollectionStates].map(([id, state]) => [id, clonePersonSessionValue(state)]));
   }
-
-  for (const [assertionId, operation] of [...session.assertionDrafts]) {
-    try {
-      await persistAssertionRetraction(operation);
-      session.assertionDrafts.delete(assertionId);
-      session.persistedPartially = true;
-    } catch (error) {
-      session.documentWorkPending = true;
-      throw new Error(`L’opération sur l’information ${assertionId} n’a pas été confirmée. Les opérations déjà enregistrées sont conservées; cet élément reste à traiter. ${describeCollectionFailure(error, "Réessayez l’enregistrement.")}`);
-    }
-  }
-
-  const pendingAssociationIds = [...session.pendingAssociationIds];
-  const proofSummary = pendingAssociationIds.length
-    ? await journeyFlushDraftAssociations(pendingAssociationIds)
-    : null;
-  const collectionDocumentIds = personPageEditCollectionDocumentIds();
-  const collectedSummary = collectionDocumentIds.length
-    ? await persistCollectedInformations(collectionDocumentIds)
-    : null;
-  reportCollectedOutcome(collectedSummary, proofSummary);
-  const partial = Boolean(proofSummary?.failed || proofSummary?.blocked
-    || collectedSummary?.failed || collectedSummary?.deferred || collectedSummary?.blocked
-    || collectedSummary?.proofFailures);
-  if (partial) {
-    session.documentWorkPending = true;
-    session.persistedPartially = true;
-    throw new Error("Les modifications de la fiche ont été enregistrées, mais une partie des justificatifs ou informations documentaires reste à traiter. Réessayez l’enregistrement; les opérations déjà réussies ne seront pas annulées.");
+  if (session.assertionDrafts.size || session.factDrafts?.size || session.mentionDrafts?.size
+    || session.pendingDocuments?.size || session.pendingAssociationIds.size) {
+    throw new Error("Le plan confirmé laisse une opération non rapprochée. Rechargez la fiche avant toute nouvelle saisie.");
   }
 
   session.collectionBaseline = new Map([...activeDocumentCollectionStates].map(([documentId, state]) => [documentId, clonePersonSessionValue(state)]));
@@ -26178,6 +26610,12 @@ $("genealogyResults").addEventListener("keydown", event => {
   pendingPrimaryTilePointer = null;
   primaryTileFocusReturn.delete($("genealogyItemDialog"));
   event.preventDefault();
+  if (tile.dataset.genealogyTileKind === "legacy-proof") {
+    const row = genealogyLegacyAttestations(people, families).find(value => value.key === tile.dataset.genealogyTileId);
+    if (row) openLegacyAttestationRow(row);
+    else toast("Ce justificatif historique n’est plus disponible.", "error");
+    return;
+  }
   openGenealogyItem(tile.dataset.genealogyTileKind, tile.dataset.genealogyTileId);
 });
 document.addEventListener("click", event => {
@@ -26334,6 +26772,8 @@ $("documentaryRetractionDialog").addEventListener("close", () => {
   if (pendingDocumentaryRetraction) {
     pendingDocumentaryRetraction = null;
   }
+  $("documentaryRetractionTitle").textContent = "Retirer l’information ?";
+  $("documentaryRetractionConfirmBtn").textContent = "Retirer l’information";
 });
 $("documentaryRetractionConfirmBtn").onclick = async () => {
   if (!pendingDocumentaryRetraction || !isAdminUser()) {
@@ -26342,6 +26782,15 @@ $("documentaryRetractionConfirmBtn").onclick = async () => {
   }
   const pending = pendingDocumentaryRetraction;
   const { operation, button } = pending;
+  if (pending.stagedGlobal) {
+    personPageEditSession.assertionDrafts.set(operation.id, operation);
+    pendingDocumentaryRetraction = null;
+    $("documentaryRetractionDialog").close();
+    refreshPersonPageCollectionDraftDisplay();
+    renderPersonDocuments(personPageEditSession.personId);
+    toast("Suppression globale préparée. Enregistrez la fiche pour l’appliquer.", "info");
+    return;
+  }
   const confirmButton = $("documentaryRetractionConfirmBtn");
   confirmButton.disabled = true;
   if (button?.isConnected) button.disabled = true;

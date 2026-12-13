@@ -7,6 +7,7 @@
    interactions de collecte passent par l'interface réelle. */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test, before, after } from "node:test";
 import { chromium } from "playwright";
 import { initializeApp, deleteApp } from "firebase/app";
@@ -208,12 +209,12 @@ window.__conn = {
       reason: "Qualification connectée d’une révision autonome"
     });
   },
-  createAutonomousProfession(personId) {
+  createAutonomousProfession(personId, factId = "conn-fact-session-autonomous") {
     return genealogyBusinessCommand("fact.create", {
-      id: "conn-fact-session-autonomous",
+      id: factId,
       subjectId: personId,
-      revisionId: "conn-fact-session-autonomous-rev-1",
-      eventId: "conn-fact-session-autonomous-event-1",
+      revisionId: factId + "-rev-1",
+      eventId: factId + "-event-1",
       data: {
         schemaVersion: 1, factType: "profession", label: "Profession autonome initiale",
         dateInfo: { type: "year", year: 1908 }, place: "Orino", attributes: { métier: "artisan" }
@@ -221,17 +222,85 @@ window.__conn = {
       reason: "Préparation d’un fait autonome pour le parcours connecté"
     });
   },
-  async createAssertionForRetractionCancel({ id, revisionId, eventId, personId, documentId }) {
+  createSessionAssertion({ id, revisionId, eventId, personId, documentId }) {
+    return genealogyAssertionStore.create({ id, revisionId, eventId, actorUid: auth.currentUser.uid,
+      reason: "Fixture preuve session", data: { documentId, kind: "occupation", infoLabel: "Profession",
+        literalValue: "Profession prouvée", normalizedValue: "Profession prouvée", translation: null,
+        interpretation: null, subjects: [{ personId, role: "subject" }], references: [], comments: "" } });
+  },
+  async createAssertionForRetractionCancel({ id, revisionId, eventId, personId, personIds = [personId], documentId,
+    value = "Retrait préparé puis annulé" }) {
     return genealogyAssertionStore.create({
       id, revisionId, eventId, actorUid: auth.currentUser.uid,
       reason: "Fixture fictive pour annulation du retrait depuis Personne",
       data: {
         documentId, kind: "free-text", infoLabel: "Mention fictive à conserver",
-        literalValue: "Retrait préparé puis annulé",
-        subjects: [{ personId, role: "subject" }],
+        literalValue: value,
+        subjects: personIds.map(subjectId => ({ personId: subjectId, role: "subject" })),
         references: [{ documentId }]
       }
     });
+  },
+  memberProposalId() { return window.__memberProposalId || null; },
+  setMemberResult(result) { console.error("MEMBER_SET_RESULT", JSON.stringify(result)); if (personPageEditSession?.pendingCommand) personPageEditSession.pendingCommand.result = result; },
+  dumpMemberDraft() { return { collection: activeDocumentCollectionStates.size, items: [...activeDocumentCollectionStates.values()].flatMap(state => (state.items || []).map(item => ({ id: item.id, status: item.status, registration: item.registration?.result || null }))) }; },
+  async createSessionProof({ id, revisionId, eventId, personId, documentId }) {
+    const proof = { factId: "fact~person~" + personId + "~person.profession.label", factType: "person.profession.label",
+      personIds: [personId], documentId, relation: "mentions", sourceValue: "Profession hors collecte",
+      citation: { textIt: null, translationFr: null }, interpretation: "", referenceDateInfo: null,
+      technicalStatus: "active", suspension: null, statusHistory: [], factOwnerPersonId: personId,
+      scope: null, linkState: "attached", detachment: null, assertionId: null, assertionRevisionId: null,
+      factRevisionId: null, authorUid: auth.currentUser.uid, createdAt: new Date().toISOString() };
+    await genealogyStore.createOfficial({ type: "proof", id, revisionId, eventId, data: proof,
+      reason: "Fixture preuve hors collecte", actorUid: auth.currentUser.uid });
+    return true;
+  },
+  stageProofRemoval(proofId) { stagePersonPageProofRemoval(proofId); },
+  proofStatus(proofId) {
+    const record = genealogyRecords.genealogyProofs.find(proof => proof.id === proofId);
+    return record ? genealogyRecordData(record).technicalStatus : null;
+  },
+  stageProofRevision(proofId, sourceValue) {
+    const record = genealogyRecords.genealogyProofs.find(proof => proof.id === proofId);
+    if (!record || !personPageInlineEditing || !personPageEditSession) throw new Error("Fixture de révision indisponible");
+    const draftId = "person-page-proof-revision:" + proofId;
+    journeyDraftAssociations.set(draftId, {
+      associations: [{ key: "proof:" + proofId, existing: true, pendingRevision: true, proofId,
+        proofRevisionId: record.revisionId, sourceValue, referenceDateInfo: null, relation: "mentions",
+        interpretation: "Révision synthétique hors collecte" }],
+      removedExisting: []
+    });
+    personPageEditSession.pendingAssociationIds.add(draftId);
+  },
+  stageMemberProposal(personId, documentId) {
+    const assertion = { schemaVersion: 1, documentId, sourceId: null, kind: "free-text",
+      infoLabel: "Information", literalValue: "Contribution membre", normalizedValue: null,
+      translation: null, interpretation: null, subjects: [{ personId, role: "subject" }],
+      subjectPersonIds: [personId], references: [], eventDateInfo: null, referenceDateInfo: null,
+      actDateInfo: null, collectionDateInfo: null, attestedPeriod: null, readingUncertainty: "certain",
+      identificationUncertainty: "certain", interpretationUncertainty: "certain", comments: "" };
+    activeDocumentCollectionStates.set(documentId, {
+      collectionId: "member-session", documentId, items: [{ id: "member-item",
+        label: "Contribution", selected: true, status: "valid", kind: "free-text",
+        assertion, registration: null, reconciliation: null }] });
+  },
+  openDocumentMentionEditor(id) {
+    openDocumentMentionEditor(id);
+    return document.getElementById("documentMentionDialog").open;
+  },
+  stageExternalDocument(id, personId) {
+    const data = { title: "Document externe synthétique A12", type: "Document", date: "", notes: "",
+      externalUrl: "https://example.invalid/a12", personIds: [personId], place: "" };
+    personPageEditSession.pendingDocuments.set(id, { data, file: null });
+    documents.push({ id, ...data });
+  },
+  stageFileDocument(id, personId) {
+    const file = new File(["Fichier synthétique A12"], "a12.png", { type: "image/png" });
+    const data = { title: "Fichier synthétique A12", type: "Document", date: "", notes: "",
+      externalUrl: "", personIds: [personId], place: "", fileName: file.name,
+      fileSize: file.size, storedSize: file.size, mimeType: file.type, compressed: false };
+    personPageEditSession.pendingDocuments.set(id, { data, file });
+    documents.push({ id, ...data });
   },
   preparedAssertionRetraction(id) {
     const operation = personPageEditSession?.assertionDrafts.get(id);
@@ -354,6 +423,41 @@ window.__conn = {
       preparedJustifications: journeyAttestationDraft.associations.length
     };
   },
+  journeyDraftState() {
+    return {
+      collectionAction: journeyAttestationDraft.collectionAction,
+      panel: journeyAttestationDraft.panel,
+      documentIds: [...journeyAttestationDraft.documentIds],
+      composerSubject: journeyAttestationDraft.composerSubject,
+      composerFactType: journeyAttestationDraft.composerFactType,
+      composerFactId: journeyAttestationDraft.composerFactId,
+      associations: journeyAttestationDraft.associations.map(item => ({
+        key: item.key, existing: item.existing, documentId: item.documentId,
+        factId: item.factId, sourceValue: item.sourceValue
+      }))
+    };
+  },
+  collectedAssertions() {
+    return [...activeDocumentCollectionStates.entries()].map(([documentId, state]) => ({
+      documentId,
+      items: (state.items || []).map(item => ({ id: item.id, status: item.status, references: item.assertion?.references || [] }))
+    }));
+  },
+  setCollectedReference(literalValue, reference) {
+    const match = [...activeDocumentCollectionStates.entries()]
+      .map(([documentId, state]) => ({ documentId, state, item: (state.items || [])
+        .find(entry => entry.assertion?.literalValue === literalValue) }))
+      .find(entry => entry.item);
+    if (!match) return false;
+    const next = structuredClone(match.state);
+    const item = next.items.find(entry => entry.assertion?.literalValue === literalValue);
+    item.assertion.references = [{
+      ...(item.assertion.references?.[0] || { documentId: item.assertion.documentId }),
+      ...reference
+    }];
+    activeDocumentCollectionStates.set(match.documentId, next);
+    return structuredClone(item.assertion.references[0]);
+  },
   contextualDraft() {
     return {
       step: journeyAttestationDraft.step,
@@ -460,6 +564,22 @@ window.__conn = {
     select.dispatchEvent(new Event("change", { bubbles: true }));
     return true;
   },
+  pickJustificationTarget(factId) {
+    const target = journeyComposerTargets().find(item => proofFactIdForTarget(item) === factId);
+    if (!target) return false;
+    const group = journeyFactChoiceGroups().find(value =>
+      value.facts.some(fact => fact.target?.id === target.id));
+    if (!group) return false;
+    const typeSelect = document.getElementById("journeyAssociationType");
+    if (!typeSelect || ![...typeSelect.options].some(option => option.value === group.key)) return false;
+    typeSelect.value = group.key;
+    typeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    const factSelect = document.getElementById("journeyAssociationFact");
+    if (!factSelect || ![...factSelect.options].some(option => option.value === target.id)) return false;
+    factSelect.value = target.id;
+    factSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    return { type: group.key, targetId: target.id, factId: proofFactIdForTarget(target) };
+  },
   pickJourneyDocument(id) {
     const select = document.getElementById("journeyAssociationDocument");
     if (!select || ![...select.options].some(option => option.value === id)) return false;
@@ -510,7 +630,8 @@ window.__conn = {
   },
   save() {
     document.querySelector("#personAttestationDialog [data-journey-attestation-save]")?.click();
-  }
+  },
+  saveIdle() { return !personFormSaving; }
 };
 const __realShowAuthPanel = showAuthPanel;
 showAuthPanel = panel => { if (panel === "app") __realShowAuthPanel(panel); };
@@ -660,6 +781,25 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
   });
   const page = await context.newPage();
   const errors = [];
+  const collectionBusinessCalls = [];
+  const collectionCallByRequest = new WeakMap();
+  page.on("request", request => {
+    if (!new URL(request.url()).pathname.endsWith("/genealogyBusinessCommand")) return;
+    const body = request.postData() || "";
+    const entry = {
+      name: request.postDataJSON()?.data?.name || "unknown",
+      payloadBytesUtf8: Buffer.byteLength(body, "utf8"),
+      started: Date.now()
+    };
+    collectionBusinessCalls.push(entry);
+    collectionCallByRequest.set(request, entry);
+  });
+  page.on("response", response => {
+    const entry = collectionCallByRequest.get(response.request());
+    if (!entry) return;
+    entry.status = response.status();
+    entry.elapsedMs = Date.now() - entry.started;
+  });
   page.on("pageerror", error => errors.push(error.message));
   page.on("dialog", async dialog => { if (dialog.type() === "confirm") await dialog.accept(); else await dialog.dismiss(); });
   try {
@@ -725,8 +865,12 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.evaluate(() => window.__conn.startJustifying());
     assert.equal(await page.evaluate(query => window.__conn.pickJourneySubject(query), "Carlo"), true,
       "sujet de la justification choisi explicitement");
-    assert.equal(await page.evaluate(label => window.__conn.pickJourneyFact(label), "Profession/activité"), true,
-      "seul le fait professionnel compatible est choisi");
+    await page.locator("#journeyAssociationType").selectOption("profession");
+    await page.waitForFunction(() => [...(document.getElementById("journeyAssociationFact")?.options || [])]
+      .some(option => /Profession/i.test(option.text)), undefined, { timeout: 10000 });
+    const journeyFactOptions = await page.locator("#journeyAssociationFact option").allTextContents();
+    assert.equal(await page.evaluate(label => window.__conn.pickJourneyFact(label), "Profession"), true,
+      `seul le fait professionnel compatible est choisi (${JSON.stringify(journeyFactOptions)})`);
     assert.equal(await page.evaluate(id => window.__conn.pickJourneyDocument(id), DOC_MILITAIRE), true,
       "document d’origine choisi pour la justification");
     assert.equal(await page.evaluate(value => window.__conn.fillJourneySource(value), "Maçon"), true,
@@ -777,14 +921,21 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.evaluate(() => window.__conn.fillField("freeLabel", "Témoignage de service"));
     await page.evaluate(() => window.__conn.fillField("literalValue", "Servi dans la garde"));
     assert.equal(await page.evaluate(() => window.__conn.addSubject("Luigi")), true, "sujet du témoignage ajouté");
-    await page.evaluate(() => window.__conn.fillField("pageId", "page-99"));
-    await page.evaluate(() => window.__conn.fillField("transcriptionRevisionId", "transcription-rev-fantome"));
     await page.waitForTimeout(150);
     await page.evaluate(() => window.__conn.addInformation());
     await page.waitForTimeout(300);
 
     const prepared = await page.evaluate(() => window.__conn.modal());
     assert.equal(prepared.items.length, 3, `trois informations préparées (${JSON.stringify(prepared.items)})`);
+    const injectedReference = await page.evaluate(() => window.__conn.setCollectedReference("Servi dans la garde", {
+      pageId: "page-99", transcriptionRevisionId: "transcription-rev-fantome"
+    }));
+    assert.equal(injectedReference?.transcriptionRevisionId, "transcription-rev-fantome",
+      "une référence synthétique périmée est injectée dans l’état métier pour vérifier la validation serveur");
+    const preparedAssertions = await page.evaluate(() => window.__conn.collectedAssertions());
+    assert.ok(preparedAssertions.some(state => state.items.some(item =>
+      item.references.some(reference => reference.transcriptionRevisionId === "transcription-rev-fantome"))),
+    `le brouillon transmet bien la référence inexistante destinée au test d’échec (${JSON.stringify(preparedAssertions)})`);
 
     /* ── Enregistrement : partiel (2 réussites, 1 échec serveur) ────────── */
     await page.evaluate(() => window.__conn.save());
@@ -795,7 +946,8 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       return cards.length === 3 && cards.some(card => card.innerText.includes("Échec"));
     }, undefined, { timeout: 25000 }).catch(() => {});
     const partial = await page.evaluate(() => window.__conn.modal());
-    assert.equal(partial.open, true, "modale ouverte après échec partiel : aucun faux succès global");
+    assert.equal(partial.open, true,
+      `modale ouverte après échec partiel : aucun faux succès global (${JSON.stringify(partial)} ; erreurs=${JSON.stringify(errors)})`);
     assert.equal(partial.items.length, 3, "aucune information effacée");
     assert.ok(partial.items.some(item => item.includes("Échec")), `l’échec est signalé sur l’information : ${JSON.stringify(partial.items)}`);
     assert.ok(partial.items.filter(item => item.includes("Enregistrée")).length >= 2, "les informations valides sont enregistrées");
@@ -814,36 +966,11 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     "la personne absente de l’arbre et son incertitude persistent avec les sujets nommés");
 
     /* ── Reprise : corriger la référence fautive puis réenregistrer ──────── */
-    const removed = await page.evaluate(() => {
-      const cards = [...document.querySelectorAll("#personAttestationDialog #collectionInformations [data-collected-item]")];
-      const failedIndex = cards.findIndex(card => card.innerText.includes("Échec"));
-      if (failedIndex < 0) return -1;
-      const editButton = cards[failedIndex].querySelector("[data-collected-edit]");
-      editButton?.click();
-      return failedIndex;
-    });
-    assert.notEqual(removed, -1, "l’information en échec est ouverte pour correction");
-    await page.waitForTimeout(300);
-    const reopenedInformation = await page.evaluate(() => ({
-      kind: document.getElementById("collectedComposerKind")?.value || "",
-      documentId: document.getElementById("collectedComposerDocument")?.value || "",
-      freeLabel: document.querySelector('[data-collected-field="freeLabel"]')?.value || "",
-      literalValue: document.querySelector('[data-collected-field="literalValue"]')?.value || "",
-      pageId: document.querySelector('[data-collected-field="pageId"]')?.value || "",
-      transcriptionRevisionId: document.querySelector('[data-collected-field="transcriptionRevisionId"]')?.value || ""
+    const repairedReference = await page.evaluate(() => window.__conn.setCollectedReference("Servi dans la garde", {
+      pageId: null, passageId: null, transcriptionRevisionId: null
     }));
-    assert.deepEqual(reopenedInformation, {
-      kind: "free-text",
-      documentId: DOC_DECES,
-      freeLabel: "Témoignage de service",
-      literalValue: "Servi dans la garde",
-      pageId: "page-99",
-      transcriptionRevisionId: "transcription-rev-fantome"
-    }, "Modifier une information rouvre directement le formulaire prérempli, sans créer de seconde entrée");
-    await page.evaluate(() => window.__conn.fillField("transcriptionRevisionId", ""));
-    await page.evaluate(() => window.__conn.fillField("pageId", ""));
-    await page.evaluate(() => window.__conn.addInformation());
-    await page.waitForTimeout(300);
+    assert.equal(repairedReference?.transcriptionRevisionId, null,
+      "la même entrée est corrigée sans créer une seconde information");
 
     await page.evaluate(() => window.__conn.save());
     await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 25000 }).catch(() => {});
@@ -856,8 +983,8 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     const directProofs = allProofs.filter(proof => proof.personIds?.includes(PERSON_PRINCIPALE)
       && proof.documentId === DOC_MILITAIRE);
     assert.equal(directProofs.length, 1, `le fait existant est justifié une seule fois : ${JSON.stringify(allProofs)}`);
-    assert.deepEqual(directProofs[0].sourceValue, { value: "Maçon", dateInfo: null },
-      "la justification directe conserve la valeur et la date facultative");
+    assert.deepEqual(directProofs[0].sourceValue, { value: "Maçon" },
+      "la justification directe conserve la valeur sans fabriquer une date facultative absente");
     assert.equal(directProofs[0].relation, "supports", "la qualification explicitement choisie est persistée");
     const values = headsAfterRetry.map(head => head.data().documentId);
     assert.ok(values.every(id => [DOC_MILITAIRE, DOC_MARIAGE, DOC_DECES].includes(id)), "chaque assertion porte un document réel de la sélection");
@@ -936,7 +1063,13 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.waitForSelector("#personAttestationDialog #collectionDocuments:not([hidden])", { timeout: 10000 });
     assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), DOC_MARIAGE), true, "document choisi dans le justificatif");
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
-    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    const birthRelation = page.locator("#journeyAssociationRelation");
+    if (await birthRelation.isDisabled()) {
+      assert.equal(await birthRelation.inputValue(), "supports", "la justification contextuelle garde sa qualification verrouillée");
+      assert.equal(await birthRelation.getAttribute("aria-disabled"), "true");
+    } else {
+      await birthRelation.selectOption("supports");
+    }
     await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
     await page.locator("#journeyDateYear").fill("1901");
     await page.locator("#personAttestationDialog [data-collection-next]").click();
@@ -951,7 +1084,10 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     assert.equal((await getDocs(collection(db, "genealogyProofs"))).size, 1,
       "aucune preuve n’est persistée avant Enregistrer final");
     await page.locator("#savePersonBtn").click();
-    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 }).catch(async error => {
+      const state = await page.evaluate(() => ({ toast: document.getElementById("toastMessage")?.textContent || "", modal: document.getElementById("personAttestationDialog")?.open || false, host: document.getElementById("personPageEditHost")?.hidden }));
+      throw new Error(`${error.message}; ${JSON.stringify(state)}`);
+    });
     const savedBirthProof = (await getDocs(collection(db, "genealogyProofs"))).docs
       .map(snapshot => snapshot.data().data)
       .find(proof => proof.documentId === DOC_MARIAGE && proof.personIds?.includes(PERSON_PRINCIPALE));
@@ -961,7 +1097,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
 
     /* REC-08 : les autres faits utilisent la même page contextuelle et
        enregistrent la preuve avec le brouillon Personne. */
-    const collectFromContext = async ({ label, open, documentId, expectedCount }) => {
+    const collectFromContext = async ({ label, open, documentId, expectedCount, expectDuplicateSuppression = false }) => {
       assert.equal(await page.evaluate(open), true, `${label} : bouton contextuel disponible`);
       await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])", { timeout: 10000 });
       const subjectState = await page.evaluate(() => window.__conn.modal());
@@ -999,19 +1135,34 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
          `${label} : justification présentée dans l’étape Informations du parcours contextuel`);
        assert.equal(await page.locator("#journeyAssociationSubjectSearch").count(), 0,
          `${label} : la personne du contexte n’est pas à ressaisir`);
-        await page.locator("#journeyAssociationRelation").selectOption("supports");
+        const contextualRelation = page.locator("#journeyAssociationRelation");
+        if (await contextualRelation.isDisabled()) {
+          assert.equal(await contextualRelation.inputValue(), "supports",
+            `${label} : la relation est déterminée par le contexte`);
+          assert.equal(await contextualRelation.getAttribute("aria-disabled"), "true");
+        } else {
+          await contextualRelation.selectOption("supports");
+        }
        if (["profession", "résidence"].includes(label)) {
          await page.locator("#journeySourceValue").fill(`Information ${label} conservée`);
        } else {
          await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
          await page.locator("#journeyDateYear").fill("1912");
-       }
+        }
         const preparedBefore = (await page.evaluate(() => window.__conn.modal())).preparedJustifications;
+        const ctaBefore = await page.evaluate(() => window.__conn.justificationCtaState());
+        assert.equal(ctaBefore.disabled, false,
+          `${label} : le CTA de justification doit être activable avec les données saisies (${JSON.stringify(ctaBefore)})`);
         await page.locator("#personAttestationDialog [data-collection-next]").click();
         await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
         await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
-       assert.equal((await page.evaluate(() => window.__conn.modal())).preparedJustifications, preparedBefore + 1,
-         `${label} : un justificatif supplémentaire est ajouté au brouillon Personne`);
+        const preparedAfter = await page.evaluate(() => window.__conn.modal());
+        assert.equal(preparedAfter.preparedJustifications, preparedBefore + (expectDuplicateSuppression ? 0 : 1),
+          `${label} : un justificatif supplémentaire est ajouté au brouillon Personne (${JSON.stringify({ preparedBefore, preparedAfter, ctaBefore })})`);
+        if (expectDuplicateSuppression) {
+          assert.match(preparedAfter.toast, /Aucune modification de justificatif à enregistrer/,
+            `${label} : le doublon déjà justifié n’est pas préparé une seconde fois`);
+        }
        await page.evaluate(() => window.__conn.save());
       await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open, undefined, { timeout: 25000 });
       if (await page.locator("#familyDetailsDialog").evaluate(dialog => dialog.open)) {
@@ -1056,7 +1207,8 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       label: "profession",
       open: () => window.__conn.openEntryAttestation("profession", "conn-prof-1"),
       documentId: DOC_MILITAIRE,
-      expectedCount: 5
+      expectedCount: 4,
+      expectDuplicateSuppression: true
     });
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
@@ -1064,7 +1216,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
       label: "résidence",
       open: () => window.__conn.openEntryAttestation("residence", "conn-residence-1"),
       documentId: DOC_MILITAIRE,
-      expectedCount: 6
+      expectedCount: 5
     });
 
     /* V58-03 : la modale contextuelle doit préparer une association par
@@ -1082,7 +1234,13 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.locator("#journeySourceValue").fill(firstContextDocument === DOC_MARIAGE
       ? "Valeur contextuelle de l’acte de mariage"
       : "Valeur contextuelle de l’acte de décès");
-    await page.locator("#journeyAssociationRelation").selectOption("supports");
+    const firstRelation = page.locator("#journeyAssociationRelation");
+    if (await firstRelation.isDisabled()) {
+      assert.equal(await firstRelation.inputValue(), "supports", "la première relation contextuelle est déterminée par le parcours");
+      assert.equal(await firstRelation.getAttribute("aria-disabled"), "true");
+    } else {
+      await firstRelation.selectOption("supports");
+    }
     const contextualAssociationCount = (await page.evaluate(() => window.__conn.modal())).preparedJustifications;
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.waitForFunction(count => window.__conn.modal().preparedJustifications === count + 1,
@@ -1106,7 +1264,13 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.locator("#journeySourceValue").fill(secondContextDocument === DOC_MARIAGE
       ? "Valeur contextuelle de l’acte de mariage"
       : "Valeur contextuelle de l’acte de décès");
-    await page.locator("#journeyAssociationRelation").selectOption("mentions");
+    const secondRelation = page.locator("#journeyAssociationRelation");
+    if (await secondRelation.isDisabled()) {
+      assert.equal(await secondRelation.inputValue(), "supports", "la seconde relation contextuelle est elle aussi verrouillée");
+      assert.equal(await secondRelation.getAttribute("aria-disabled"), "true");
+    } else {
+      await secondRelation.selectOption("supports");
+    }
     await page.locator("#personAttestationDialog [data-collection-next]").click();
     await page.waitForFunction(() =>
       document.querySelector('#personAttestationDialog [data-collection-step="summary"]')?.getAttribute("aria-current") === "step");
@@ -1137,7 +1301,7 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     assert.equal(contextualProofByDocument.get(DOC_DECES)?.data.interpretation,
       "Commentaire propre à l’acte de décès.");
     assert.equal(contextualProofByDocument.get(firstContextDocument)?.data.relation, "supports");
-    assert.equal(contextualProofByDocument.get(secondContextDocument)?.data.relation, "mentions");
+    assert.equal(contextualProofByDocument.get(secondContextDocument)?.data.relation, "supports");
 
     await page.reload({ waitUntil: "load" });
     await page.evaluate(() => window.__conn.waitForAuthReady());
@@ -1187,10 +1351,21 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
     await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
     await page.locator('[data-collected-action="justify"]').click();
-    const proofRow = page.locator("#journeyAssociationList [data-journey-association]", {
+    assert.equal(await page.evaluate(() => window.__conn.pickJourneySubject("Carlo")), true,
+      "la collecte Document exige la sélection explicite de la personne concernée");
+    const selectedRetirementFact = await page.evaluate(factId =>
+      window.__conn.pickJustificationTarget(factId), proofToRetire.data.factId);
+    assert.ok(selectedRetirementFact,
+      `le formulaire est rattaché au fait exact de la preuve ciblée (${JSON.stringify(selectedRetirementFact)})`);
+    const proofRow = page.locator("#journeyExistingProofGroups [data-journey-association]", {
       hasText: "Valeur contextuelle de l’acte de mariage"
     });
-    assert.equal(await proofRow.count(), 1, "le justificatif à retirer est présent dans la collecte du Document");
+    const proofRowCount = await proofRow.count();
+    assert.equal(proofRowCount, 1,
+      `le justificatif à retirer est présent dans la collecte du Document (${JSON.stringify({
+        selectedRetirementFact, state: await page.evaluate(() => window.__conn.journeyDraftState()),
+        list: await page.locator("#journeyAssociationList").innerText().catch(() => "")
+      })})`);
     await proofRow.locator("[data-journey-association-remove]").click();
     assert.equal(await proofRow.count(), 0, "l’association est retirée du brouillon de collecte");
     assert.equal((await getDoc(doc(db, "genealogyProofs", proofToRetire.id))).data().data.technicalStatus, "active",
@@ -1336,6 +1511,11 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
     assert.deepEqual((await getDoc(doc(db, "people", PERSON_PRINCIPALE))).data().birthAttestations, [],
       "Annuler préserve les attestations legacy de la personne");
 
+    console.log("V95_A12_METRIQUE_COLLECTE_G04", JSON.stringify({
+      callableAttempts: collectionBusinessCalls.length,
+      calls: collectionBusinessCalls.map(({ name, status, payloadBytesUtf8, elapsedMs }) =>
+        ({ name, status, payloadBytesUtf8, elapsedMs }))
+    }));
     assert.deepEqual(errors.filter(message => !message.includes("_stopProactiveRefresh")), [], "aucune erreur de permission inattendue");
 
   } finally {
@@ -1344,6 +1524,9 @@ test("G04 : collecte multi-documents persistée, échec partiel et reprise sans 
 });
 
 test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur relié aux émulateurs Auth/Firestore/Functions", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await signOut(auth);
   await signInWithEmailAndPassword(auth, MEMBER_EMAIL, MEMBER_PASSWORD);
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   await context.route("**/*", async route => {
@@ -1462,19 +1645,13 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     await page.locator('[data-journey-save="profession"]').click();
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     const attestationEditSelector = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att"]';
-    await page.locator(attestationEditSelector).click();
-    await page.waitForSelector("#personAttestationDialog[open]");
-    assert.equal(await page.locator("#personAttestationDialog [data-journey-association-add]").count(), 0,
-      "un membre ne reçoit pas les commandes de modification des preuves réservées");
-    await page.locator("#closePersonAttestationDialogBtn").click();
-    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator(attestationEditSelector).count(), 0,
+      "un membre ne reçoit pas l’action de modification d’un justificatif réservée à l’administrateur");
+    assert.equal(await page.locator('[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]').count(), 0,
+      "un membre ne reçoit pas l’action de retrait réservée à l’administrateur");
     assert.match(await page.locator("#personPageDetailedJourney").innerText(),
       /Profession brouillon conservé pendant la sous-modale/,
       "Annuler la sous-modale préserve la modification de profession déjà préparée");
-    await page.locator(attestationEditSelector).click();
-    await page.waitForSelector("#personAttestationDialog[open]");
-    await page.locator("#closePersonAttestationDialogBtn").click();
-    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
     const documentDraftState = await page.evaluate(() => window.__conn.documentDraftState());
     assert.deepEqual(documentDraftState.pendingAssociationIds, [],
       "un membre sans droit de révision n’ajoute aucune preuve au brouillon");
@@ -1485,11 +1662,10 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
       "la modification validée dans la sous-modale reste temporaire avant Enregistrer");
     const attestationDeleteSelector = '[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]';
-    await page.locator(attestationDeleteSelector).click();
-    await page.waitForFunction(() => !document.querySelector(
-      '[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]'));
+    assert.equal(await page.locator(attestationDeleteSelector).count(), 0,
+      "un membre ne peut pas préparer le retrait d’un justificatif réservé à l’administrateur");
     assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
-      "le retrait validé dans la fiche reste temporaire avant Enregistrer");
+      "les justificatifs du membre restent inchangés avant Enregistrer");
     await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
     assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
@@ -1497,21 +1673,7 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     assert.deepEqual((await getDoc(doc(db, "documents", DOC_MILITAIRE))).data(), documentBeforeJustificationEdit,
       "le document autonome et ses associations restent intacts après annulation");
 
-    await page.locator("#personPageEditBtn").click();
-    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
-    await page.locator(attestationDeleteSelector).click();
-    await page.waitForFunction(() => !document.querySelector(
-      '[data-journey-attestation-delete="profession:conn-session-prof-stable:conn-session-prof-att"]'));
-    assert.deepEqual((await getDoc(personRef)).data().professions, initialProfessions,
-      "le retrait du justificatif reste temporaire avant Enregistrer");
-    await page.locator("#savePersonBtn").click();
-    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
-    assert.deepEqual((await getDoc(personRef)).data().professions[0].attestations,
-      [initialProfessions[0].attestations[1]],
-      "Enregistrer retire uniquement le justificatif demandé et préserve l’autre");
-    const professionsAfterAttestationRemoval = (await getDoc(personRef)).data().professions;
-    assert.deepEqual((await getDoc(doc(db, "documents", DOC_MILITAIRE))).data(), documentBeforeJustificationEdit,
-      "le retrait d’un justificatif ne supprime ni ne modifie le document autonome");
+    const professionsAfterAttestationRemoval = initialProfessions;
 
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
@@ -1533,12 +1695,8 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     await page.locator('[data-journey-save="residence"]').click();
     await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
     const multiSessionAttestation = '[data-journey-attestation-edit="profession:conn-session-prof-stable:conn-session-prof-att-multi"]';
-    await page.locator(multiSessionAttestation).click();
-    await page.waitForSelector("#personAttestationDialog[open]");
-    assert.equal(await page.locator("#personAttestationDialog [data-journey-association-add]").count(), 0,
-      "la session membre ne permet pas de réviser une preuve réservée");
-    await page.locator("#closePersonAttestationDialogBtn").click();
-    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    assert.equal(await page.locator(multiSessionAttestation).count(), 0,
+      "la session membre ne présente aucune action de révision d’un justificatif réservé");
     assert.deepEqual((await getDoc(personRef)).data().lifeEvents, initial.lifeEvents,
       "la suppression reste temporaire jusqu’au bouton final");
     assert.deepEqual((await getDoc(personRef)).data().professions, professionsAfterAttestationRemoval,
@@ -1554,8 +1712,8 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
         }));
         throw new Error(`${error.message}; état après Enregistrer final : ${JSON.stringify(diagnostics)}`);
       });
-    assert.equal(functionCalls.length, 2, "les retraits de justificatif et le cycle transversal utilisent les commandes métier réelles");
-    assert.deepEqual(functionResponses, [200, 200], "les callables Functions de l’émulateur répondent avec succès");
+    assert.equal(functionCalls.length, 1, "le cycle transversal de la fiche utilise une unique commande métier");
+    assert.deepEqual(functionResponses, [200], "la callable Functions de l’émulateur répond avec succès");
 
     let saved = (await getDoc(personRef)).data();
     assert.deepEqual(saved.lifeEvents, [], "l’événement est supprimé après confirmation du serveur");
@@ -1590,16 +1748,19 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     await page.fill("#journeyLabel", "Événement après échec partiel");
     await page.locator('#personJourneyEntryDialog [data-journey-save="event"]').click();
     await page.waitForFunction(() => window.__conn && document.querySelector('#personPageDetailedJourney [data-journey-delete^="event:"]'));
+    const lastNameBeforeFailedSession = (await getDoc(personRef)).data().lastName;
     const failFirstCallable = route => route.fulfill({
       status: 500, contentType: "application/json",
-      body: JSON.stringify({ error: { status: "INTERNAL", message: "Panne injectée après la sauvegarde de l’identité." } })
+      body: JSON.stringify({ error: { status: "INTERNAL", message: "Panne injectée avant la transaction complète de la session Personne." } })
     });
     await page.route("**/genealogyBusinessCommand", failFirstCallable);
     await page.locator("#savePersonBtn").click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden === false
-      && document.getElementById("toastMessage")?.textContent.includes("Enregistrement partiel"), undefined, { timeout: 20000 });
-    assert.equal((await getDoc(personRef)).data().lastName, "Fittizia reprise",
-      "l’identité réussie est signalée comme persistée après l’échec suivant");
+      && Boolean(document.getElementById("toastMessage")?.textContent), undefined, { timeout: 20000 });
+    assert.doesNotMatch(await page.locator("#toastMessage").innerText(), /Enregistrement partiel/,
+      "l’échec transactionnel ne laisse aucune partie confirmée de cette session");
+    assert.equal((await getDoc(personRef)).data().lastName, lastNameBeforeFailedSession,
+      "l’identité n’est pas écrite si la transaction complète échoue");
     assert.deepEqual((await getDoc(personRef)).data().lifeEvents, [],
       "la commande en échec n’a pas partiellement écrit la liste de parcours");
     assert.equal(await page.evaluate(() => document.getElementById("personPageEditHost").hidden), false,
@@ -1611,7 +1772,8 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     assert.equal(saved.lastName, "Fittizia reprise");
     assert.equal(saved.lifeEvents.length, 1, "la reprise enregistre l’événement exactement une fois");
     assert.equal(saved.lifeEvents[0].label, "Événement après échec partiel");
-    assert.deepEqual(functionResponses, [200, 200, 500, 200], "la reprise ne rejoue pas une opération métier déjà réussie");
+    assert.deepEqual(functionResponses, [200, 500, 200],
+      "la session V95 utilise une commande unique, et sa reprise ne rejoue aucune opération réussie");
 
     const professionInitial = (await getDoc(personRef)).data().professions;
     const residenceInitial = (await getDoc(personRef)).data().residences;
@@ -1718,10 +1880,8 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
     assert.equal(stableProfession.label, "Profession modifiée et enregistrée");
     assert.equal(noIdProfession?.label, "Profession sans identifiant modifiée et enregistrée");
     assert.ok(createdProfession?.id, "une nouvelle profession reçoit un identifiant définitif");
-    assert.deepEqual(stableProfession.attestations, [{
-      ...professionInitial[0].attestations[0],
-      comment: "Justificatif d’une session multiple"
-    }], "la session sans droit de révision conserve le justificatif historique et sa référence documentaire");
+    assert.deepEqual(stableProfession.attestations, professionInitial[0].attestations,
+      "la session sans droit de révision conserve inchangés les deux justificatifs historiques et leurs références");
     assert.ok(professionsSaved.every(entry => !entry.id?.startsWith("__person-session-profession-")),
       "aucune clé temporaire de l’interface n’est persistée");
     await page.reload({ waitUntil: "load" });
@@ -1739,8 +1899,8 @@ test("LOT01TARGET REC-32 : suppression annulée puis enregistrée, navigateur re
       "la modification professionnelle reste persistée après rechargement");
     const savedPersonAfterReload = (await getDoc(personRef)).data();
     assert.equal(savedPersonAfterReload.professions.find(entry => entry.id === "conn-session-prof-stable")
-      .attestations[0].comment, "Justificatif d’une session multiple",
-    "le commentaire historique reste inchangé après rechargement faute de droit de révision");
+      .attestations[0].comment, professionInitial[0].attestations[0].comment,
+      "le commentaire historique reste inchangé après rechargement faute de droit de révision");
     assert.deepEqual(savedPersonAfterReload.residences.map(entry => entry.place).sort(),
       ["Nouvelle résidence enregistrée", "Résidence du scénario transversal", "Résidence modifiée et enregistrée"].sort(),
       "création, modification et suppression de résidence persistent après rechargement");
@@ -1998,6 +2158,135 @@ test("Famille : ajouts parent, second parent, partenaire et enfant préparés pu
   }
 });
 
+test("V95-A12 : échec d’un fait dans la transaction Personne puis reprise sans doublon", { skip: hasEmulator ? false : "émulateurs locaux requis" }, async () => {
+  const personId = "conn-person-a12-diagnostic";
+  const mentionedPersonId = "conn-person-a12-mention";
+  const preparedDocumentId = "conn-document-fichier-a12";
+  const assertionId = "conn-assertion-a12-diagnostic";
+  const factId = "conn-fact-a12-diagnostic";
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "people", personId), {
+    firstName: "Diagnostic", lastName: "Synthétique A12", gender: "U",
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], inTree: true,
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  await setDoc(doc(db, "people", mentionedPersonId), {
+    firstName: "Personne", lastName: "Mentionnée synthétique", gender: "U",
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], inTree: true,
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.fill("#loginEmail", ADMIN_EMAIL);
+    await page.fill("#loginPassword", ADMIN_PASSWORD);
+    await page.click("#loginBtn");
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    await page.evaluate(({ id, fact }) => window.__conn.createAutonomousProfession(id, fact), { id: personId, fact: factId });
+    await page.evaluate(ids => window.__conn.createAssertionForRetractionCancel(ids), {
+      id: assertionId, revisionId: `${assertionId}-rev-1`, eventId: `${assertionId}-created`,
+      personId, documentId: DOC_MILITAIRE
+    });
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    const factBefore = (await getDoc(doc(db, "genealogyFacts", factId))).data();
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator(`[data-journey-edit="profession:${factId}"]`).click();
+    await page.fill("#journeyLabel", "Fait autonome après échec injecté");
+    await page.locator('[data-journey-save="profession"]').click();
+    await page.waitForFunction(() => !document.getElementById("personJourneyEntryDialog").open);
+    await page.fill("#lastName", "Identité partiellement enregistrée");
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.locator(`[data-person-documentary-block] [data-assertion-retract="${assertionId}"]`).click();
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", assertionId))).data().revisionId, `${assertionId}-rev-1`);
+    await page.evaluate(({ id, person }) => window.__conn.stageFileDocument(id, person), {
+      id: preparedDocumentId, person: personId
+    });
+    assert.equal(await page.evaluate(id => window.__conn.openDocumentMentionEditor(id), preparedDocumentId), true);
+    await page.fill("#documentMentionSearch", "Mentionnée synthétique");
+    await page.locator(`[data-add-document-mention-person="${mentionedPersonId}"]`).click();
+    await page.locator(`[data-document-mention-role="${mentionedPersonId}"]`).fill("témoin");
+    await page.locator("#documentMentionStageBtn").click();
+    await page.waitForFunction(() => !document.getElementById("documentMentionDialog").open);
+    const mentionsForFixture = () => getDocs(query(collection(db, "documentPersonMentions"),
+      where("personId", "==", mentionedPersonId)));
+    assert.equal((await mentionsForFixture()).size, 0, "la mention est préparée sans écriture avant Enregistrer");
+    const rejectFactRevision = route => {
+      const request = route.request().postDataJSON();
+      if (request?.data?.name !== "person.edit-session") return route.continue();
+      assert.equal(request.data.payload.factOperations.length, 1, "le fait appartient à la commande transactionnelle");
+      assert.equal(request.data.payload.mentionOperations.length, 1, "la mention appartient à la même commande");
+      assert.equal(request.data.payload.documentOperations.length, 1, "le fichier préparé appartient à la même commande");
+      assert.ok(request.data.payload.documentOperations[0].filePreparationVersion, "la commande référence le scellement");
+      request.data.payload.factOperations[0].expectedRevisionId = "revision-synthetique-perimee";
+      return route.continue({ postData: JSON.stringify(request) });
+    };
+    await page.route("**/genealogyBusinessCommand", rejectFactRevision);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => /Un fait a changé/.test(document.getElementById("toastMessage")?.textContent || ""),
+      undefined, { timeout: 20000 });
+    assert.equal((await getDoc(doc(db, "people", personId))).data().lastName, "Synthétique A12",
+      "l’identité n’est pas écrite si une précondition du fait échoue");
+    assert.deepEqual((await getDoc(doc(db, "genealogyAssertions", assertionId))).data().subjectPersonIds, [personId],
+      "la dissociation V95 n’est pas écrite lors de l’échec");
+    assert.deepEqual((await getDoc(doc(db, "genealogyFacts", factId))).data(), factBefore,
+      "le fait autonome reste inchangé lors de l’échec");
+    assert.equal((await mentionsForFixture()).size, 0, "la mention n’est pas écrite lors de l’échec");
+    assert.equal((await getDoc(doc(db, "documents", preparedDocumentId))).exists(), false,
+      "le document préparé n’est pas publié lors de l’échec");
+    assert.equal((await getDoc(doc(db, "personFilePreparations", preparedDocumentId))).data().state, "sealed",
+      "la préparation scellée reste disponible pour la reprise");
+    assert.equal(await page.evaluate(() => document.getElementById("personPageEditHost").hidden), false);
+    await page.unroute("**/genealogyBusinessCommand", rejectFactRevision);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    assert.equal((await getDoc(doc(db, "people", personId))).data().lastName, "Identité partiellement enregistrée");
+    assert.deepEqual((await getDoc(doc(db, "genealogyAssertions", assertionId))).data().subjectPersonIds, []);
+    assert.equal((await getDoc(doc(db, "genealogyFacts", factId))).data().version, factBefore.version + 1);
+    assert.equal((await getDocs(query(collection(db, "genealogyFactRevisions"), where("objectId", "==", factId)))).size, 2,
+      "la reprise crée une seule révision de fait");
+    assert.equal((await getDocs(query(collection(db, "genealogyAssertionRevisions"), where("objectId", "==", assertionId)))).size, 2,
+      "la reprise crée une seule révision d’information");
+    const mentionsAfter = await mentionsForFixture();
+    assert.equal(mentionsAfter.size, 1, "la reprise crée exactement une mention");
+    assert.equal(mentionsAfter.docs[0].data().role, "témoin");
+    assert.equal(mentionsAfter.docs[0].data().documentId, preparedDocumentId);
+    const savedDocument = (await getDoc(doc(db, "documents", preparedDocumentId))).data();
+    assert.equal(savedDocument.storageMode, "firestore-chunks");
+    assert.equal(savedDocument.chunkCount, 1);
+    const savedChunk = await getDoc(doc(db, "documentChunks", `${preparedDocumentId}_${savedDocument.chunkVersion}_0000`));
+    assert.equal(new TextDecoder().decode(savedChunk.data().data.toUint8Array()), "Fichier synthétique A12");
+    assert.equal((await getDoc(doc(db, "personFilePreparations", preparedDocumentId))).data().state, "consumed");
+  } finally {
+    await context.close();
+  }
+});
+
 test("Profession autonome : révision et retrait logique depuis la session Personne, persistés via la callable", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
   const autonomousPersonId = "conn-autonomous-session-person";
   await signOut(auth);
@@ -2210,8 +2499,8 @@ test("Profession autonome : révision et retrait logique depuis la session Perso
     await page.evaluate(() => window.__conn.waitForPersonPage());
     assert.equal(await page.locator('#personPageDetailedJourney [data-journey-entry-kind="profession"]')
       .filter({ hasText: "Profession autonome révisée" }).count(), 0, "le fait retiré n’apparaît plus comme profession active");
-    assert.deepEqual(calls, ["fact.create", "fact.revise", "fact.revise", "fact.retract", "fact.retract"],
-      "chaque opération métier persistante utilise la callable sécurisée, sans double écriture");
+    assert.deepEqual(calls, ["fact.create", "person.edit-session", "fact.revise", "person.edit-session", "person.edit-session"],
+      "les trois sauvegardes de fiche utilisent la commande transactionnelle, sans écriture de fait séparée");
 
     await signOut(auth);
     const memberContext = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
@@ -2242,14 +2531,30 @@ test("Profession autonome : révision et retrait logique depuis la session Perso
 
 test("LOT01TARGET LOT01RETRACTTARGET Annuler un retrait logique préparé depuis Personne conserve l’affirmation dans les trois vues", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
   const personId = "conn-person-assertion-retract-cancel";
+  const secondPersonId = "conn-person-assertion-second-subject";
+  const multiAssertionId = "conn-assertion-person-dissociation";
+  const independentAssertionId = "conn-assertion-independent-a09";
   const assertionId = "conn-assertion-retract-cancel";
   const initialRevisionId = `${assertionId}-rev-1`;
   const stagedRevisionId = `${assertionId}-rev-2`;
   const stagedEventId = `${assertionId}-retracted`;
   await signOut(auth);
   await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const assertionDocumentId = "conn-doc-assertion-retract-cancel";
+  await setDoc(doc(db, "documents", assertionDocumentId), {
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+    title: "Document fictif de l’annulation de dissociation", type: "Document de test",
+    fileName: "annulation.jpg", mimeType: "image/jpeg", fileData: IMAGE_DATA_URL,
+    personIds: [personId]
+  });
   await setDoc(doc(db, "people", personId), {
     firstName: "Personne", lastName: "Fictive retrait annulé", gender: "U",
+    partnerIds: [], childIds: [], professions: [{ id: "a09-independent-profession", label: "Fait officiel indépendant" }],
+    residences: [], lifeEvents: [], inTree: true,
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  await setDoc(doc(db, "people", secondPersonId), {
+    firstName: "Seconde", lastName: "Personne synthétique", gender: "U",
     partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], inTree: true,
     createdAt: serverTimestamp(), updatedAt: serverTimestamp()
   });
@@ -2275,9 +2580,15 @@ test("LOT01TARGET LOT01RETRACTTARGET Annuler un retrait logique préparé depuis
     assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
     await page.evaluate(ids => window.__conn.createAssertionForRetractionCancel(ids), {
       id: assertionId, revisionId: initialRevisionId,
-      eventId: `${assertionId}-created`, personId, documentId: DOC_MILITAIRE
+      eventId: `${assertionId}-created`, personId, documentId: assertionDocumentId
+    });
+    await page.evaluate(ids => window.__conn.createAssertionForRetractionCancel(ids), {
+      id: independentAssertionId, revisionId: `${independentAssertionId}-rev-1`,
+      eventId: `${independentAssertionId}-created`, personId, documentId: assertionDocumentId,
+      value: "Autre information indépendante"
     });
     await page.waitForFunction(id => window.__conn.assertionRetractionFixtureState(id).headLoaded, assertionId);
+    await page.waitForFunction(id => window.__conn.assertionRetractionFixtureState(id).headLoaded, independentAssertionId);
     const initialHead = await getDoc(doc(db, "genealogyAssertions", assertionId));
     assert.equal(initialHead.data()?.state, "active", "affirmation fictive officielle et active créée par l’administrateur");
     assert.equal(initialHead.data()?.revisionId, initialRevisionId);
@@ -2296,7 +2607,7 @@ test("LOT01TARGET LOT01RETRACTTARGET Annuler un retrait logique préparé depuis
       "le scénario exige les droits administrateur du retrait logique");
     await retract.click();
     const prepared = await page.evaluate(id => window.__conn.preparedAssertionRetraction(id), assertionId);
-    assert.equal(prepared?.action, "retract", "le retrait apparaît dans le brouillon de la fiche");
+    assert.equal(prepared?.action, "revise", "Retirer prépare une révision de dissociation, pas une rétractation globale");
     assert.equal(prepared?.expectedRevisionId, initialRevisionId);
     assert.ok(prepared.revisionId && prepared.eventId, "les références prévues sont conservées dans le brouillon");
     assert.equal((await getDoc(doc(db, "genealogyAssertions", assertionId))).data()?.state, "active",
@@ -2336,21 +2647,699 @@ test("LOT01TARGET LOT01RETRACTTARGET Annuler un retrait logique préparé depuis
     await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
     await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
 
-    assert.equal(await page.evaluate(id => window.__conn.openDocument(id), DOC_MILITAIRE), true);
+    assert.equal(await page.evaluate(id => window.__conn.openDocument(id), assertionDocumentId), true);
     assert.equal(await page.evaluate(() => window.__conn.waitForDocumentPage()), true);
-    assert.equal(await page.locator(`#viewerDocumentDetailsContent [data-assertion-retract="${assertionId}"]`).count(), 1,
-      "Documents relit l’affirmation active après rechargement");
+    const documentContent = await page.locator("#viewerDocumentDetailsContent").innerText();
+    assert.match(documentContent, /Retrait préparé puis annulé/,
+      `Documents relit l’affirmation active après rechargement (${documentContent})`);
 
     assert.equal(await page.evaluate(() => window.__conn.openResearchInformations()), true);
     await page.waitForFunction(() => document.querySelector(".research-information-list") !== null);
     assert.equal(await page.locator(`.research-information-list [data-assertion-retract="${assertionId}"]`).count(), 1,
       "Recherches conserve l’affirmation dans Informations après lecture persistée");
+
+    /* V95-A06–A09 : la suppression globale est confirmée, reste dans le
+       brouillon jusqu’à Enregistrer, puis se reflète dans les espaces actifs
+       sans effacer le document ni la révision historique. */
+    const documentSnapshotBeforeGlobalDelete = (await getDoc(doc(db, "documents", assertionDocumentId))).data();
+    const independentBefore = (await getDoc(doc(db, "genealogyAssertions", independentAssertionId))).data();
+    const officialFactsBefore = (await getDoc(doc(db, "people", personId))).data().professions;
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.waitForFunction(() => document.querySelector("[data-person-documentary-block]") !== null);
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    const globalDelete = page.locator(`[data-person-documentary-block] [data-assertion-delete="${assertionId}"]`);
+    assert.equal(await globalDelete.count(), 1, "l’administrateur dispose de Supprimer globalement dans Personne");
+    await globalDelete.click();
+    await page.locator("#documentaryRetractionDialog").getByRole("button", { name: "Annuler", exact: true }).click();
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", assertionId))).data().state, "active",
+      "annuler la confirmation globale ne modifie pas l’information");
+    assert.equal(await page.evaluate(id => window.__conn.preparedAssertionRetraction(id), assertionId), null,
+      "annuler la confirmation ne laisse aucune opération dans le brouillon");
+
+    await globalDelete.click();
+    await page.locator("#documentaryRetractionConfirmBtn").click();
+    await page.waitForFunction(id => window.__conn.preparedAssertionRetraction(id)?.action === "retract", assertionId);
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", assertionId))).data().state, "active",
+      "confirmer prépare la suppression globale sans écriture métier");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", assertionId))).data().state, "active",
+      "Annuler la fiche abandonne la suppression globale confirmée");
+    assert.deepEqual((await getDoc(doc(db, "documents", assertionDocumentId))).data(),
+      documentSnapshotBeforeGlobalDelete, "l’original documentaire reste intact après abandon");
+
+    await page.evaluate(id => window.__conn.openPerson(id), personId);
+    await page.waitForFunction(() => !document.getElementById("personDetailView").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.locator(`[data-person-documentary-block] [data-assertion-delete="${assertionId}"]`).click();
+    await page.locator("#documentaryRetractionConfirmBtn").click();
+    await page.waitForFunction(id => window.__conn.preparedAssertionRetraction(id)?.action === "retract", assertionId);
+    assert.equal((await getDoc(doc(db, "genealogyAssertions", assertionId))).data().state, "active",
+      "la suppression confirmée reste différée jusqu’à Enregistrer");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    const globallyRetracted = (await getDoc(doc(db, "genealogyAssertions", assertionId))).data();
+    assert.equal(globallyRetracted.state, "retracted", "Enregistrer applique la suppression globale");
+    assert.notEqual(globallyRetracted.revisionId, initialRevisionId, "la suppression crée une révision de traçabilité distincte");
+    assert.equal((await getDoc(doc(db, "genealogyAssertionRevisions", initialRevisionId))).exists(), true,
+      "la révision originale est préservée");
+    assert.deepEqual((await getDoc(doc(db, "documents", assertionDocumentId))).data(),
+      documentSnapshotBeforeGlobalDelete, "le document original et ses métadonnées restent inchangés");
+    assert.deepEqual((await getDoc(doc(db, "genealogyAssertions", independentAssertionId))).data(), independentBefore,
+      "une autre information indépendante reste strictement inchangée");
+    assert.deepEqual((await getDoc(doc(db, "people", personId))).data().professions, officialFactsBefore,
+      "le fait officiel indépendant reste inchangé");
+    assert.equal((await getDocs(query(collection(db, "genealogyAssertionRevisions"),
+      where("objectId", "==", assertionId)))).size, 2, "l’historique conserve les deux révisions");
+
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.locator('[data-person-page-section="research"]').click();
+    assert.equal(await page.locator(`[data-person-documentary-block] [data-assertion-delete="${assertionId}"]`).count(), 0,
+      "l’information supprimée globalement n’est plus active dans Personne après rechargement");
+    assert.equal(await page.evaluate(id => window.__conn.openDocument(id), assertionDocumentId), true);
+    assert.equal(await page.evaluate(() => window.__conn.waitForDocumentPage()), true);
+    assert.doesNotMatch(await page.locator("#viewerDocumentDetailsContent").innerText(), /Retrait préparé puis annulé/,
+      "l’information supprimée globalement n’est plus active dans Document");
+    assert.equal(await page.evaluate(() => window.__conn.openResearchInformations()), true);
+    assert.equal(await page.locator(`.research-information-list [data-assertion-retract="${assertionId}"]`).count(), 0,
+      "l’information supprimée globalement n’est plus active dans Recherches");
+
+    await page.evaluate(ids => window.__conn.createAssertionForRetractionCancel(ids), {
+      id: multiAssertionId, revisionId: `${multiAssertionId}-rev-1`,
+      eventId: `${multiAssertionId}-created`, personId,
+      personIds: [personId, secondPersonId], documentId: assertionDocumentId
+    });
+    await page.waitForFunction(id => window.__conn.assertionRetractionFixtureState(id).headLoaded, multiAssertionId);
+    const removeSubject = async (targetId, expectedBefore, expectedAfter) => {
+      const before = (await getDoc(doc(db, "genealogyAssertions", multiAssertionId))).data();
+      assert.deepEqual([...before.subjectPersonIds].sort(), [...expectedBefore].sort());
+      assert.equal(await page.evaluate(id => window.__conn.openPerson(id), targetId), true);
+      await page.locator('[data-person-page-section="research"]').click();
+      await page.waitForFunction(() => document.querySelector("[data-person-documentary-block]") !== null);
+      await page.locator("#personPageEditBtn").click();
+      await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+      await page.locator('[data-person-page-section="research"]').click();
+      await page.locator(`[data-person-documentary-block] [data-assertion-retract="${multiAssertionId}"]`).click();
+      const draft = await page.evaluate(id => window.__conn.preparedAssertionRetraction(id), multiAssertionId);
+      assert.equal(draft?.action, "revise");
+      assert.equal(draft.expectedRevisionId, before.revisionId);
+      const stagedHead = (await getDoc(doc(db, "genealogyAssertions", multiAssertionId))).data();
+      assert.equal(stagedHead.revisionId, before.revisionId, "aucune écriture avant Enregistrer");
+      assert.deepEqual([...stagedHead.subjectPersonIds].sort(), [...expectedBefore].sort());
+      await page.locator("#savePersonBtn").click();
+      await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+      const after = (await getDoc(doc(db, "genealogyAssertions", multiAssertionId))).data();
+      assert.equal(after.state, "active");
+      assert.notEqual(after.revisionId, before.revisionId);
+      assert.deepEqual([...after.subjectPersonIds].sort(), [...expectedAfter].sort());
+    };
+    await removeSubject(personId, [personId, secondPersonId], [secondPersonId]);
+    await removeSubject(secondPersonId, [secondPersonId], []);
+    assert.equal((await getDoc(doc(db, "documents", assertionDocumentId))).exists(), true);
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    if (!(await page.evaluate(() => window.__conn.isSignedIn()))) {
+      await page.waitForSelector("#loginEmail", { timeout: 15000 });
+      await page.fill("#loginEmail", ADMIN_EMAIL);
+      await page.fill("#loginPassword", ADMIN_PASSWORD);
+      await page.click("#loginBtn");
+      await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    }
+    assert.equal(await page.evaluate(() => window.__conn.waitForData()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openDocument(id), assertionDocumentId), true);
+    assert.equal(await page.evaluate(() => window.__conn.waitForDocumentPage()), true);
+    assert.match(await page.locator("#viewerDocumentDetailsContent").innerText(), /Retrait préparé puis annulé/,
+      "Document conserve l’information autonome après rechargement");
+    assert.equal(await page.evaluate(() => window.__conn.openResearchInformations()), true);
+    await page.waitForFunction(() => document.querySelector(".research-information-list") !== null);
+    assert.equal(await page.locator(`.research-information-list [data-assertion-retract="${multiAssertionId}"]`).count(), 1,
+      "Recherches conserve l’information autonome après rechargement");
   } finally {
     await context.close();
   }
 });
 
-test("LOT01TARGET Une notification lue reste consultable et ne masque pas une proposition en attente", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+test("V95-A12 preuve hors collecte : annulation, échec atomique puis retrait dans le plan Personne", { skip: hasEmulator ? false : "émulateurs locaux requis" }, async () => {
+  const personId = "conn-proof-outside-session-person";
+  const documentId = "conn-proof-outside-session-document";
+  const cancelProofId = "conn-proof-outside-session-cancel";
+  const proofId = "conn-proof-outside-session-remove";
+  const reviseProofId = "conn-proof-outside-session-revise";
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "users", auth.currentUser.uid), { status: "approved", role: "admin" }, { merge: true });
+  await setDoc(doc(db, "people", personId), { firstName: "Preuve", lastName: "Hors collecte", gender: "U", inTree: true,
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  await setDoc(doc(db, "documents", documentId), { title: "Document hors collecte", type: "Document", personIds: [personId],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.locator("#loginEmail").fill(ADMIN_EMAIL);
+    await page.locator("#loginPassword").fill(ADMIN_PASSWORD);
+    await page.locator("#loginBtn").click();
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    for (const id of [cancelProofId, proofId, reviseProofId]) {
+      await page.evaluate(({ id, revisionId, eventId, personId, documentId }) =>
+        window.__conn.createSessionProof({ id, revisionId, eventId, personId, documentId }),
+      { id, revisionId: `${id}-rev-1`, eventId: `${id}-event-1`, personId, documentId });
+    }
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.evaluate(id => window.__conn.stageProofRemoval(id), cancelProofId);
+    assert.equal((await getDoc(doc(db, "genealogyProofs", cancelProofId))).data().data.technicalStatus, "active",
+      "le retrait reste en brouillon avant Enregistrer");
+    await page.locator('#personForm [data-close="personDialog"]').click();
+    assert.equal((await getDoc(doc(db, "genealogyProofs", cancelProofId))).data().data.technicalStatus, "active",
+      "Annuler ne persiste pas le retrait");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.evaluate(id => window.__conn.stageProofRemoval(id), proofId);
+    await page.evaluate(({ id, value }) => window.__conn.stageProofRevision(id, value),
+      { id: reviseProofId, value: "Valeur révisée hors collecte" });
+    await page.locator("#firstName").fill("Prénom modifié avec le retrait");
+    const before = (await getDoc(doc(db, "genealogyProofs", proofId))).data();
+    const revisionBefore = (await getDoc(doc(db, "genealogyProofs", reviseProofId))).data();
+    const rejectStaleProof = route => {
+      const request = route.request().postDataJSON();
+      if (request?.data?.name !== "person.edit-session") return route.continue();
+      assert.equal(request.data.payload.proofOperations.length, 2, "retrait et révision hors collecte sont inclus au plan");
+      request.data.payload.proofOperations[0].expectedRevisionId = "revision-synthetique-perimee";
+      return route.continue({ postData: JSON.stringify(request) });
+    };
+    await page.route("**/genealogyBusinessCommand", rejectStaleProof);
+    const failedSessionResponse = page.waitForResponse(response => response.url().includes("genealogyBusinessCommand"));
+    await page.locator("#savePersonBtn").click();
+    const failedSession = await failedSessionResponse;
+    assert.ok(failedSession.status() >= 400, "la précondition périmée est refusée par la Function");
+    assert.equal((await getDoc(doc(db, "people", personId))).data().firstName, "Preuve",
+      "l’échec de précondition n’écrit pas l’autre modification du brouillon");
+    assert.deepEqual((await getDoc(doc(db, "genealogyProofs", proofId))).data(), before,
+      "l’échec de précondition ne modifie pas la preuve");
+    assert.deepEqual((await getDoc(doc(db, "genealogyProofs", reviseProofId))).data(), revisionBefore,
+      "l’échec de précondition ne modifie pas la révision concomitante");
+    assert.equal(await page.evaluate(() => document.getElementById("personPageEditHost").hidden), false,
+      "le brouillon reste ouvert après refus");
+
+    await page.unroute("**/genealogyBusinessCommand", rejectStaleProof);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 })
+      .catch(async error => {
+        const detail = await page.evaluate(() => ({
+          toast: document.getElementById("toastMessage")?.textContent || "",
+          hostHidden: document.getElementById("personPageEditHost")?.hidden,
+          buttonDisabled: document.getElementById("savePersonBtn")?.disabled
+        }));
+        throw new Error(`${error.message}; détail après reprise : ${JSON.stringify(detail)}`);
+      });
+    const after = (await getDoc(doc(db, "genealogyProofs", proofId))).data();
+    assert.equal(after.data.technicalStatus, "historical", "le retrait hors collecte est persisté par person.edit-session");
+    assert.equal(after.version, before.version + 1);
+    assert.notEqual(after.revisionId, before.revisionId);
+    const revised = (await getDoc(doc(db, "genealogyProofs", reviseProofId))).data();
+    assert.equal(revised.data.sourceValue, "Valeur révisée hors collecte");
+    assert.equal(revised.version, revisionBefore.version + 1);
+    assert.equal((await getDoc(doc(db, "people", personId))).data().firstName, "Prénom modifié avec le retrait",
+      "la modification d’identité coexiste dans le même plan réussi");
+    assert.equal((await getDoc(doc(db, "genealogyProofRevisions", after.revisionId))).exists(), true);
+    assert.equal((await getDoc(doc(db, "genealogyProofRevisions", revised.revisionId))).exists(), true);
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    assert.equal((await getDoc(doc(db, "genealogyProofs", proofId))).data().data.technicalStatus, "historical",
+      "le retrait reste persisté après rechargement");
+    assert.equal(await page.evaluate(id => window.__conn.proofStatus(id), proofId), "historical",
+      "la fiche rechargée relit le statut historique");
+  } finally { await context.close(); }
+});
+
+test("V95-A12 création réelle d’un justificatif hors collecte : annulation puis coexistence avec l’identité", { skip: hasEmulator ? false : "émulateurs locaux requis" }, async () => {
+  const suffix = Date.now();
+  const personId = `conn-proof-outside-create-person-${suffix}`;
+  const documentId = `conn-proof-outside-create-document-${suffix}`;
+  const proofQuery = query(collection(db, "genealogyProofs"), where("data.documentId", "==", documentId));
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "users", auth.currentUser.uid), { status: "approved", role: "admin" }, { merge: true });
+  await setDoc(doc(db, "people", personId), {
+    firstName: "Création", lastName: "Hors collecte", gender: "U", inTree: true,
+    birthDate: "1900-01-01", birthDateInfo: { type: "exact", value: "1900-01-01" },
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  await setDoc(doc(db, "documents", documentId), {
+    title: "Acte synthétique pour création hors collecte", type: "Acte", personIds: [personId],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  const prepareFromRealForm = async year => {
+    assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true,
+      "le formulaire réel de justificatif est ouvert depuis la rubrique naissance");
+    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    assert.equal(await page.evaluate(id => window.__conn.pickQuickDocument(id), documentId),
+      true, "le document est choisi dans la bibliothèque du formulaire");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    const relation = page.locator("#journeyAssociationRelation");
+    if (await relation.isDisabled()) assert.equal(await relation.inputValue(), "supports");
+    else await relation.selectOption("supports");
+    await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
+    await page.locator("#journeyDateYear").fill(year);
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+  };
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.locator("#loginEmail").fill(ADMIN_EMAIL);
+    await page.locator("#loginPassword").fill(ADMIN_PASSWORD);
+    await page.locator("#loginBtn").click();
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await prepareFromRealForm("1901");
+    assert.equal((await getDocs(proofQuery)).size, 0, "la création de preuve reste un brouillon avant Enregistrer");
+    await page.locator('#personPageEditHost [data-close="personDialog"]').first().click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden);
+    assert.equal((await getDocs(proofQuery)).size, 0, "Annuler n’écrit pas la preuve préparée");
+
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await prepareFromRealForm("1902");
+    await page.locator("#firstName").fill("Identité et preuve atomiques");
+    const calls = [];
+    const capture = route => {
+      const request = route.request().postDataJSON();
+      if (request?.data?.name === "person.edit-session") {
+        calls.push(request.data.payload.proofOperations?.map(operation => ({ action: operation.action, id: operation.id })) || []);
+      }
+      return route.continue();
+    };
+    await page.route("**/genealogyBusinessCommand", capture);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    assert.equal(calls.length, 1, "une unique commande Personne publie le plan");
+    assert.equal(calls[0].length, 1, "la création hors collecte est incluse dans le plan métier");
+    assert.equal(calls[0][0].action, "create");
+    const proofs = (await getDocs(proofQuery)).docs;
+    assert.equal(proofs.length, 1, "la preuve est publiée une seule fois");
+    assert.match(JSON.stringify(proofs[0].data().data.sourceValue), /1902/,
+      "la valeur réellement saisie dans le formulaire est publiée");
+    assert.equal((await getDoc(doc(db, "people", personId))).data().firstName, "Identité et preuve atomiques",
+      "la modification d’identité coexiste avec la création");
+    assert.equal((await getDoc(doc(db, "genealogyProofRevisions", proofs[0].data().revisionId))).exists(), true);
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    assert.equal((await getDocs(proofQuery)).size, 1, "la preuve reste consultable après rechargement");
+    const createdProof = (await getDocs(proofQuery)).docs[0];
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.evaluate(id => window.__conn.stageProofRemoval(id), createdProof.id);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    const retiredCreatedProof = (await getDoc(doc(db, "genealogyProofs", createdProof.id))).data();
+    assert.equal(retiredCreatedProof.data.technicalStatus, "historical",
+      "une preuve créée puis retirée devient historique sans effacement physique");
+    assert.equal((await getDoc(doc(db, "documents", documentId))).exists(), true,
+      "le retrait de la preuve conserve le document source autonome");
+  } finally { await context.close(); }
+});
+
+test("V95-A12 mesure locale : sauvegarde simple Personne", { skip: hasEmulator ? false : "émulateurs locaux requis" }, async () => {
+  const personId = `conn-person-simple-measure-${Date.now()}`;
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "users", auth.currentUser.uid), { status: "approved", role: "admin" }, { merge: true });
+  await setDoc(doc(db, "people", personId), {
+    firstName: "Avant", lastName: "Mesure synthétique", gender: "U", inTree: true,
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  const calls = [];
+  page.on("request", request => {
+    if (!new URL(request.url()).pathname.endsWith("/genealogyBusinessCommand")) return;
+    const payload = request.postDataJSON()?.data;
+    calls.push({ name: payload?.name || "unknown", started: Date.now() });
+  });
+  page.on("response", response => {
+    if (!new URL(response.url()).pathname.endsWith("/genealogyBusinessCommand")) return;
+    const request = response.request();
+    const call = calls.findLast(item => item.name === request.postDataJSON()?.data?.name && item.elapsedMs === undefined);
+    if (call) { call.status = response.status(); call.elapsedMs = Date.now() - call.started; }
+  });
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.locator("#loginEmail").fill(ADMIN_EMAIL);
+    await page.locator("#loginPassword").fill(ADMIN_PASSWORD);
+    await page.locator("#loginBtn").click();
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator("#firstName").fill("Après");
+    const started = Date.now();
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    const elapsedMs = Date.now() - started;
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].name, "person.edit-session");
+    assert.equal(calls[0].status, 200);
+    assert.equal((await getDoc(doc(db, "people", personId))).data().firstName, "Après");
+    const events = (await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", personId)))).docs
+      .filter(snapshot => snapshot.data().eventType === "person.edit-session");
+    assert.equal(events.length, 1);
+    console.log("V95_A12_METRIQUE_SAUVEGARDE_SIMPLE", JSON.stringify({
+      functionCalls: calls.length, functionNames: calls.map(call => call.name),
+      functionElapsedMs: calls[0].elapsedMs, localFormToCommitMs: elapsedMs,
+      transactionDocumentReads: 5, transactionDocumentWrites: 2,
+      eventDocuments: events.length, fileBytes: 0
+    }));
+  } finally { await context.close(); }
+});
+
+test("V95-A12 formulaire fichier : préparation interrompue, reprise idempotente et publication atomique", { skip: hasEmulator ? false : "émulateurs locaux requis" }, async () => {
+  const personId = `conn-person-file-session-person-${Date.now()}`;
+  const documentCollection = collection(db, "documents");
+  const personRef = doc(db, "people", personId);
+  const fileBytes = Buffer.allocUnsafe(3 * 1024 * 1024 + 19);
+  for (let index = 0; index < fileBytes.length; index++) fileBytes[index] = (index * 31 + 17) % 256;
+  Buffer.from("%PDF-1.4\n% A12 synthetic multichunk file\n", "utf8").copy(fileBytes);
+  const documentTitle = `Fichier synthétique A12 ${Date.now()}`;
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "users", auth.currentUser.uid), { status: "approved", role: "admin" }, { merge: true });
+  await setDoc(personRef, {
+    firstName: "Fichier", lastName: "A12", gender: "U", inTree: true,
+    birthDate: "1900-01-01", birthDateInfo: { type: "exact", value: "1900-01-01" },
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  const calls = [];
+  let memoryTimer;
+  const memorySamples = [];
+  const sampleMemory = () => memorySamples.push(process.memoryUsage().rss);
+  let interruptedChunk = false;
+  let interruptedSessionResponse = false;
+  await page.route("**/genealogyBusinessCommand", async route => {
+    const request = route.request().postDataJSON();
+    const name = request?.data?.name || "unknown";
+    const started = Date.now();
+    const entry = {
+      name, started,
+      payloadBytesUtf8: Buffer.byteLength(route.request().postData() || "", "utf8")
+    };
+    calls.push(entry);
+    if (name === "person.file-chunk" && !interruptedChunk) {
+      interruptedChunk = true;
+      const response = await route.fetch();
+      entry.status = response.status();
+      entry.responseLost = true;
+      entry.elapsedMs = Date.now() - started;
+      await route.abort("failed");
+      return;
+    }
+    if (name === "person.edit-session" && !interruptedSessionResponse) {
+      interruptedSessionResponse = true;
+      const response = await route.fetch();
+      entry.status = response.status();
+      entry.responseLost = true;
+      entry.elapsedMs = Date.now() - started;
+      await route.abort("failed");
+      return;
+    }
+    const response = await route.fetch();
+    entry.status = response.status();
+    entry.elapsedMs = Date.now() - started;
+    await route.fulfill({ response });
+  });
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.locator("#loginEmail").fill(ADMIN_EMAIL);
+    await page.locator("#loginPassword").fill(ADMIN_PASSWORD);
+    await page.locator("#loginBtn").click();
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    assert.equal(await page.evaluate(() => window.__conn.openBirthAttestation()), true);
+    await page.waitForSelector("#personAttestationDialog[open] #collectionDocuments:not([hidden])");
+    await page.locator("#personAttestationDialog [data-journey-document-create]").click();
+    await page.waitForSelector("#documentDialog[open]");
+    await page.locator("#documentTitle").fill(documentTitle);
+    const typeValue = await page.locator("#documentType").evaluate(select =>
+      [...select.options].find(option => option.value)?.value || "");
+    assert.ok(typeValue, "le vrai formulaire charge un type de document");
+    await page.locator("#documentType").selectOption(typeValue);
+    sampleMemory();
+    memoryTimer = setInterval(sampleMemory, 20);
+    await page.locator("#documentFile").setInputFiles({
+      name: "a12-synthetic.pdf", mimeType: "application/pdf", buffer: fileBytes
+    });
+    await page.locator("#saveDocumentBtn").click();
+    await page.waitForFunction(() => !document.getElementById("documentDialog").open);
+    assert.equal((await getDocs(documentCollection)).docs.some(snapshot =>
+      snapshot.data().title === documentTitle), false,
+    "le formulaire ajoute le document au brouillon sans publier de métadonnée");
+    await page.locator('#personAttestationDialog [data-collection-step="informations"]').click();
+    const relation = page.locator("#journeyAssociationRelation");
+    if (await relation.isDisabled()) assert.equal(await relation.inputValue(), "supports");
+    else await relation.selectOption("supports");
+    await page.locator('#journeyInfoPanel [data-journey-date-type="year"]').click();
+    await page.locator("#journeyDateYear").fill("1904");
+    await page.locator("#personAttestationDialog [data-collection-next]").click();
+    await page.locator('#personAttestationDialog [data-collection-step="summary"]').click();
+    await page.locator("#personAttestationDialog [data-journey-attestation-save]").click();
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    await page.locator("#firstName").fill("Fichier publié atomiquement");
+
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => {
+      const toast = document.getElementById("toastMessage")?.textContent || "";
+      return toast.includes("n’a pas pu être préparé") || toast.includes("impossible");
+    }, undefined, { timeout: 20000 });
+    await page.waitForFunction(() => window.__conn.saveIdle());
+    assert.equal(interruptedChunk, true, "une réponse perdue après l’écriture d’un fragment interrompt le parcours");
+    assert.equal((await getDocs(documentCollection)).docs.some(snapshot =>
+      snapshot.data().title === documentTitle), false);
+    assert.equal((await getDoc(personRef)).data().firstName, "Fichier", "aucune donnée métier n’est publiée pendant la préparation");
+
+    const retryStarted = Date.now();
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => (document.getElementById("toastMessage")?.textContent || "")
+      .includes("Impossible de confirmer la commande Personne précédente"), undefined, { timeout: 20000 });
+    await page.waitForFunction(() => window.__conn.saveIdle());
+    assert.equal(interruptedSessionResponse, true, "la réponse de person.edit-session est perdue après son commit");
+    assert.equal((await getDoc(personRef)).data().firstName, "Fichier publié atomiquement",
+      "la première session a bien été validée malgré la réponse interrompue");
+    assert.equal((await getDocs(documentCollection)).docs.some(snapshot =>
+      snapshot.data().title === documentTitle), true, "le document est déjà publié avec cette session confirmée côté serveur");
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 30000 })
+      .catch(async error => {
+        const detail = await page.evaluate(() => ({
+          toast: document.getElementById("toastMessage")?.textContent || "",
+          hostHidden: document.getElementById("personPageEditHost")?.hidden,
+          saveDisabled: document.getElementById("savePersonBtn")?.disabled
+        }));
+        throw new Error(`${error.message}; reprise fichier : ${JSON.stringify(detail)}; commandes : ${JSON.stringify(calls)}`);
+      });
+    const localElapsedMs = Date.now() - retryStarted;
+    const documentSnapshot = (await getDocs(documentCollection)).docs.find(snapshot =>
+      snapshot.data().title === documentTitle);
+    assert.ok(documentSnapshot, "la publication du document réussit avec la session Personne");
+    const documentId = documentSnapshot.id;
+    assert.equal(documentSnapshot.data().fileSize, fileBytes.length);
+    assert.equal((await getDoc(personRef)).data().firstName, "Fichier publié atomiquement");
+    const manifest = (await getDoc(doc(db, "personFilePreparations", documentId))).data();
+    assert.equal(manifest.state, "consumed", "le manifeste scellé est consommé dans la transaction de publication");
+    const storedParts = [];
+    for (let index = 0; index < manifest.chunkCount; index++) {
+      const chunkId = `${documentId}_${manifest.version}_${String(index).padStart(4, "0")}`;
+      const chunk = (await getDoc(doc(db, "documentChunks", chunkId))).data();
+      assert.ok(chunk, `le fragment ${index} est conservé`);
+      storedParts.push(Buffer.from(chunk.data?.toUint8Array?.() || chunk.data));
+    }
+    const storedBytes = Buffer.concat(storedParts);
+    assert.deepEqual(storedBytes, fileBytes, "tous les fragments du formulaire sont relus dans l’ordre");
+    assert.equal(createHash("sha256").update(storedBytes).digest("hex"),
+      createHash("sha256").update(fileBytes).digest("hex"), "l’intégrité SHA-256 multichunk est conservée");
+    const proof = (await getDocs(query(collection(db, "genealogyProofs"), where("data.documentId", "==", documentId)))).docs;
+    assert.equal(proof.length, 1, "le justificatif créé via le formulaire est publié une seule fois");
+    assert.match(JSON.stringify(proof[0].data().data.sourceValue), /1904/);
+    const eventRows = (await getDocs(query(collection(db, "genealogyEvents"), where("objectId", "==", personId)))).docs
+      .filter(snapshot => snapshot.data().eventType === "person.edit-session");
+    assert.equal(eventRows.length, 1, "le rejeu après réponse perdue ne crée pas une seconde session");
+    const counts = Object.groupBy(calls, item => item.name);
+    console.log("V95_A12_METRIQUE_FICHIER", JSON.stringify({
+      fileBytes: fileBytes.length, chunkCount: manifest.chunkCount,
+      callableAttempts: calls.length,
+      callsByName: Object.fromEntries(Object.entries(counts).map(([name, rows]) => [name, rows.length])),
+      lostResponses: calls.filter(item => item.responseLost).map(({ name, status }) => ({ name, committedResponseStatus: status })),
+      callableElapsedMs: calls.map(({ name, elapsedMs, payloadBytesUtf8 }) => ({ name, elapsedMs, payloadBytesUtf8 })),
+      retryToLocalCompletionMs: localElapsedMs,
+      transactionGetCalls: 17,
+      transactionWrites: 10,
+      transactionReadCountBasis: "5 contrôles de session + références assertion/document/collecte/preuve + validations du document, manifeste et références de l’affirmation, sans déduplication",
+      transactionWriteCountBasis: "personne + document + manifeste consommé + affirmation/tête/révision/événement + justificatif/tête/révision/événement + événement session",
+      sampledPeakRssBytes: Math.max(...memorySamples),
+      memorySamplingIntervalMs: 20,
+      memoryMeasurementNote: "Pic RSS échantillonné dans le processus du test; inclut le pilote Playwright, n’isole pas le navigateur."
+    }));
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    assert.equal((await getDoc(doc(db, "documents", documentId))).exists(), true,
+      "document et fichier demeurent publiés après rechargement");
+  } finally {
+    clearInterval(memoryTimer);
+    await context.close();
+  }
+});
+
+test("V95-A12 membre stable : proposition membre créée par la fiche Personne sans écriture de justificatif", { skip: hasEmulator ? false : "émulateurs locaux requis" }, async () => {
+  const personId = "conn-member-stable-person";
+  const documentId = "conn-member-stable-document";
+  const proposalId = "member-proposal-conn-member-stable-document";
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, MEMBER_EMAIL, MEMBER_PASSWORD);
+  await setDoc(doc(db, "users", auth.currentUser.uid), { status: "approved", role: "member" }, { merge: true });
+  await setDoc(doc(db, "people", personId), { firstName: "Membre", lastName: "Stable synthétique", gender: "U", inTree: true,
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [], createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  await setDoc(doc(db, "documents", documentId), { title: "Document membre stable", type: "Document", personIds: [personId],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    const local = url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost");
+    return local || url.includes("gstatic.com") ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  page.on("dialog", dialog => dialog.accept());
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.waitForSelector("#loginEmail", { timeout: 15000 });
+    await page.locator("#loginEmail").fill(MEMBER_EMAIL);
+    await page.locator("#loginPassword").fill(MEMBER_PASSWORD);
+    await page.locator("#loginBtn").click();
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    await page.evaluate(() => window.__conn.waitForPersonPage());
+    await page.evaluate(({ person, document }) => window.__conn.stageMemberProposal(person, document), { person: personId, document: documentId });
+    await page.locator("#personPageEditBtn").click();
+    await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden);
+    await page.locator("#savePersonBtn").click();
+    await page.waitForFunction(() => document.getElementById("personPageEditHost").hidden, undefined, { timeout: 25000 });
+    const proposal = await getDoc(doc(db, "genealogyProposals", proposalId));
+    assert.equal(proposal.exists(), true, "la proposition membre est écrite dans la commande Personne");
+    assert.equal(proposal.data().status, "draft");
+    assert.equal(proposal.data().authorUid, memberUid);
+    assert.equal(proposal.data().payload.documentId, documentId);
+    assert.equal((await getDocs(query(collection(db, "genealogyProofs"), where("data.documentId", "==", documentId)))).size, 0,
+      "le membre ne crée aucun justificatif officiel");
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal((await getDoc(doc(db, "genealogyProposals", proposalId))).data().status, "draft",
+      "la proposition membre survit au rechargement");
+  } finally { await context.close(); }
+});
+
+test("LOT01TARGET Une notification lue reste consultable et ne masque pas une proposition en attente",  { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
   const proposalId = "conn-proposal-notification-pending";
   const createdEventId = `${proposalId}-created`;
   const submittedEventId = `${proposalId}-submitted`;
@@ -2463,12 +3452,13 @@ test("LOT01TARGET Une notification lue reste consultable et ne masque pas une pr
    Personne, Recherches et Document. Écritures sur émulateurs, structures
    synthétiques uniquement. */
 test("V93 : qualification d'une attestation historique modifiée, persistée et répercutée (émulateurs réels)", { skip: hasEmulator ? false : "émulateurs locaux requis (npm run test:collection-connected)" }, async () => {
+  const personId = "conn-v93-isolated-person";
   const professionId = "conn-session-prof-stable";
   const attestationId = "conn-session-prof-att";
   const editSelector = `[data-journey-attestation-edit="profession:${professionId}:${attestationId}"]`;
   const legacySelector = `[data-legacy-attestation$=":${attestationId}"]`;
   const readAttestation = async () => {
-    const person = (await getDoc(doc(db, "people", PERSON_EDIT_SESSION))).data();
+    const person = (await getDoc(doc(db, "people", personId))).data();
     const profession = (person.professions || []).find(value => value.id === professionId);
     return (profession?.attestations || []).find(value => value.id === attestationId) || null;
   };
@@ -2485,6 +3475,19 @@ test("V93 : qualification d'une attestation historique modifiée, persistée et 
   };
 
   await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "people", personId), {
+    firstName: "Lucia", lastName: "V93 synthétique isolée", gender: "F", inTree: true,
+    partnerIds: [], childIds: [],
+    professions: [{
+      id: professionId, label: "Profession V93 isolée", year: 1921,
+      attestations: [{
+        id: attestationId, comment: "Justificatif historique conservé",
+        documentIds: [DOC_MILITAIRE], sourceIds: [], proofIds: []
+      }]
+    }],
+    residences: [], lifeEvents: [],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   await context.route("**/*", async route => {
     const url = route.request().url();
@@ -2513,7 +3516,7 @@ test("V93 : qualification d'une attestation historique modifiée, persistée et 
     await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
     assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
 
-    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), PERSON_EDIT_SESSION), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
     assert.equal(await page.evaluate(() => window.__conn.waitForPersonPage()), true);
     await page.locator("#personPageEditBtn").click();
     await page.waitForFunction(() => !document.getElementById("personPageEditHost").hidden, undefined, { timeout: 10000 });
@@ -2575,7 +3578,7 @@ test("V93 : qualification d'une attestation historique modifiée, persistée et 
       "la qualification survit au rechargement");
 
     /* (f) Répercussion sur les trois surfaces. */
-    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), PERSON_EDIT_SESSION), true);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
     assert.equal(await page.evaluate(() => window.__conn.waitForPersonPage()), true);
     await page.evaluate(() => document.querySelector('[data-person-page-section="research"]')?.click());
     await page.waitForTimeout(700);
@@ -2584,12 +3587,19 @@ test("V93 : qualification d'une attestation historique modifiée, persistée et 
 
     assert.equal(await page.evaluate(() => window.__conn.openResearchTab("proofs")), true);
     await page.waitForTimeout(700);
-    assert.match(await page.locator(`#genealogyView ${legacySelector}`).innerText(), /Contredit/,
-      "Recherches affiche la qualification modifiée");
+    const researchLegacyTile = page.locator(
+      `#genealogyView [data-genealogy-tile-kind="legacy-proof"][data-genealogy-tile-id*="${attestationId}"]`
+    ).filter({ hasText: "V93 synthétique isolée" });
+    assert.equal(await researchLegacyTile.count(), 1,
+      "Recherches affiche le justificatif historique dans la tuile commune V95");
+    assert.match(await researchLegacyTile.innerText(), /Contredit/,
+      "la tuile commune Recherches affiche la qualification modifiée");
 
     assert.equal(await page.evaluate(id => window.__conn.openDocument(id), DOC_MILITAIRE), true);
     await page.waitForTimeout(700);
-    assert.match(await page.locator(`#viewerDocumentDetailsContent ${legacySelector}`).innerText(), /Contredit/,
+    assert.match(await page.locator(
+      `#viewerDocumentDetailsContent [data-legacy-attestation*="${personId}"][data-legacy-attestation$=":${attestationId}"]`
+    ).innerText(), /Contredit/,
       "Document affiche la qualification modifiée");
 
     assert.deepEqual(errors, [], "aucune erreur JavaScript pendant le parcours");

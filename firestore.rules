@@ -1139,7 +1139,8 @@ function validGenealogyDate(value) {
     // Métadonnées des actes, photos et autres sources familiales.
     match /documents/{documentId} {
       allow read: if isApproved();
-      allow create: if maintenanceUnlocked() && isApproved();
+      allow create: if maintenanceUnlocked() && isApproved()
+        && !exists(/databases/$(database)/documents/personFilePreparations/$(documentId));
       allow update: if maintenanceUnlocked() && isApproved()
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'fileName', 'fileSize', 'storedSize', 'mimeType', 'compressed',
@@ -1154,8 +1155,17 @@ function validGenealogyDate(value) {
       // Aucune suppression isolée : l'intégrité d'un fichier multi-blocs
       // n'est pas démontrable par un batch client. Un identifiant de fragment
       // est également immuable : l'update permettrait d'écraser l'original.
-      allow read: if isApproved();
-      allow create: if maintenanceUnlocked() && isApproved() && validChunk();
+      allow read: if isApproved()
+        && (!exists(/databases/$(database)/documents/personFilePreparations/$(resource.data.documentId))
+          || get(/databases/$(database)/documents/personFilePreparations/$(resource.data.documentId)).data.state == 'consumed'
+          || get(/databases/$(database)/documents/personFilePreparations/$(resource.data.documentId)).data.ownerUid == request.auth.uid);
+      allow create: if maintenanceUnlocked() && isApproved() && validChunk()
+        && !exists(/databases/$(database)/documents/personFilePreparations/$(request.resource.data.documentId));
+    }
+
+    match /personFilePreparations/{documentId} {
+      allow read: if isApproved() && resource.data.ownerUid == request.auth.uid;
+      allow create, update, delete: if false;
     }
 
     // Tâches de recherche et démarches à effectuer.

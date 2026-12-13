@@ -5,7 +5,7 @@
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { deleteApp, initializeApp } from "firebase/app";
 import { getAuth, connectAuthEmulator, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from "firebase/auth";
@@ -1036,6 +1036,43 @@ test("DIFF R2 — scénarios minimaux A–J pour les règles personne, foyer et 
 });
 
 // ─── DOCUMENT CHUNKS (binaire) ──────────────────────────────────────────────
+test("V95 A12 : une préparation binaire est privée et bloque les écritures directes concurrentes", async () => {
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  const suffix = randomUUID().replaceAll("-", "");
+  const personId = `v95fileperson${suffix}`, documentId = `v95filedocument${suffix}`, version = `v95fileversion${suffix}`;
+  const bytes = Buffer.from("fragment strictement synthétique");
+  await setDoc(doc(db, "people", personId), { firstName: "Préparation", lastName: "Synthétique" });
+  await invokeBusinessCommand("person.file-begin", { documentId, personId, version, size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"), fileName: "preuve.png", mimeType: "image/png" });
+  await invokeBusinessCommand("person.file-chunk", { documentId, version, index: 0, base64: bytes.toString("base64") });
+  const chunk = doc(db, "documentChunks", documentChunkId(documentId, version, 0));
+  assert.equal((await getDoc(chunk)).exists(), true, "le propriétaire approuvé peut relire sa préparation");
+  await expectDenied(setDoc(doc(db, "documents", documentId), { title: "Publication directe interdite" }));
+  await expectDenied(setDoc(doc(db, "documentChunks", documentChunkId(documentId, version, 1)), {
+    documentId, version, index: 1, data: Bytes.fromUint8Array(new Uint8Array([1]))
+  }));
+  await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+  await expectDenied(getDoc(chunk));
+  await expectDenied(getDoc(doc(db, "personFilePreparations", documentId)));
+  await expectDenied(setDoc(doc(db, "documents", documentId), { title: "Publication directe interdite" }));
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await invokeBusinessCommand("person.file-seal", { documentId, version });
+  assert.equal((await getDoc(doc(db, "documents", documentId))).exists(), false,
+    "le scellement ne publie pas de document");
+  await invokeBusinessCommand("person.edit-session", {
+    personId, expected: {}, changes: {}, familyChanges: [], eventId: `v95filesession${suffix}`,
+    reason: "Publication synthétique de fichier",
+    documentOperations: [{ action: "create", id: documentId, filePreparationVersion: version,
+      data: { title: "Fichier synthétique", type: "Document", date: "", notes: "", externalUrl: "",
+        personIds: [personId], place: "" } }]
+  });
+  await signIn(memberUid, MEMBER_EMAIL, MEMBER_PASSWORD);
+  assert.deepEqual((await getDoc(chunk)).data().data.toUint8Array(), new Uint8Array(bytes),
+    "après publication atomique, un membre approuvé peut relire le fragment");
+  await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
+  // Aucun fragment n’est supprimé ; l’émulateur fictif est éphémère.
+});
+
 test("chunks : un bloc de 700 Ko exact est accepté et relu octet pour octet", async () => {
   await signIn(adminUid, ADMIN_EMAIL, ADMIN_PASSWORD);
   const bytes = new Uint8Array(FILE_CHUNK_BYTES);
