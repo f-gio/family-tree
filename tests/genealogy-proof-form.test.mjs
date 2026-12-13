@@ -46,6 +46,14 @@ test("la relation familiale conditionnelle n'apparaît que pour un union ou un f
 test("la validation couvre les contraintes de chaque section", () => {
   assert.equal(validateProofGuidedFields(base()).valid, true);
   assert.equal(validateProofGuidedFields({ ...base(), factKind: "unknown" }).errors.factKind !== undefined, true);
+  assert.equal(validateProofGuidedFields({ ...base(), factKind: "", existingFactId: "fact-projete", existingFactType: "person.profession.label" }).valid, true,
+    "un fait existant projeté conserve son type sans exiger un type masqué");
+  assert.ok(validateProofGuidedFields({ ...base(), factKind: "", existingFactId: "fact-projete", existingFactType: "" }).errors.factKind,
+    "un identifiant sans type ne dispense pas de choisir un type");
+  assert.ok(validateProofGuidedFields({ ...base(), factKind: "", existingFactId: "", existingFactType: "person.profession.label" }).errors.factKind,
+    "un type projeté sans fait sélectionné ne dispense pas de choisir un type");
+  assert.ok(validateProofGuidedFields({ ...base(), factKind: "unknown", existingFactId: "fact-projete", existingFactType: "person.profession.label" }).errors.factKind,
+    "une valeur explicitement invalide reste refusée");
   assert.equal(validateProofGuidedFields({ ...base(), factKind: "other", factOtherLabel: "" }).errors.factOtherLabel !== undefined, true);
   assert.equal(validateProofGuidedFields({ ...base(), personIds: [] }).errors.personIds, undefined, "aucune personne : associations facultatives");
   assert.equal(validateProofGuidedFields({ ...base(), personIds: ["p1", "p1"] }).errors.personIds !== undefined, true);

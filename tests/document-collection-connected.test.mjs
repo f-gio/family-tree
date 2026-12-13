@@ -244,8 +244,8 @@ window.__conn = {
   memberProposalId() { return window.__memberProposalId || null; },
   setMemberResult(result) { console.error("MEMBER_SET_RESULT", JSON.stringify(result)); if (personPageEditSession?.pendingCommand) personPageEditSession.pendingCommand.result = result; },
   dumpMemberDraft() { return { collection: activeDocumentCollectionStates.size, items: [...activeDocumentCollectionStates.values()].flatMap(state => (state.items || []).map(item => ({ id: item.id, status: item.status, registration: item.registration?.result || null }))) }; },
-  async createSessionProof({ id, revisionId, eventId, personId, documentId }) {
-    const proof = { factId: "fact~person~" + personId + "~person.profession.label", factType: "person.profession.label",
+  async createSessionProof({ id, revisionId, eventId, personId, documentId, factType = "person.profession.label" }) {
+    const proof = { factId: "fact~person~" + personId + "~" + factType, factType,
       personIds: [personId], documentId, relation: "mentions", sourceValue: "Profession hors collecte",
       citation: { textIt: null, translationFr: null }, interpretation: "", referenceDateInfo: null,
       technicalStatus: "active", suspension: null, statusHistory: [], factOwnerPersonId: personId,
@@ -3607,3 +3607,95 @@ test("V93 : qualification d'une attestation historique modifiée, persistée et 
     await context.close();
   }
 });
+
+for (const factType of ["birth", "person.profession.label"]) {
+test(`V96 C07 : révision autonome ${factType} depuis Recherches persistée et visible dans Personne après rechargement`, { skip: hasEmulator ? false : "émulateurs locaux requis" }, async () => {
+  const suffix = factType === "birth" ? "naissance" : "profession";
+  const personId = `conn-v96-research-person-${suffix}`;
+  const documentId = `conn-v96-research-document-${suffix}`;
+  const proofId = `conn-v96-research-proof-${suffix}`;
+  await signOut(auth);
+  await signInWithEmailAndPassword(auth, ADMIN_EMAIL, ADMIN_PASSWORD);
+  await setDoc(doc(db, "people", personId), {
+    firstName: "Clara", lastName: "V96 synthétique", gender: "F", inTree: true,
+    partnerIds: [], childIds: [], professions: [], residences: [], lifeEvents: [],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  await setDoc(doc(db, "documents", documentId), {
+    title: "Document synthétique V96", type: "Document", personIds: [personId],
+    createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+  });
+  const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
+  await context.route("**/*", async route => {
+    const url = route.request().url();
+    if (new URL(url).pathname.endsWith("/js/app.js")) {
+      const response = await route.fetch();
+      return route.fulfill({ response, body: `${await response.text()}\n${hooks}` });
+    }
+    return url.startsWith(server.baseURL) || url.includes("127.0.0.1") || url.includes("localhost") || url.includes("gstatic.com")
+      ? route.continue() : route.abort("blockedbyclient");
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("dialog", dialog => dialog.accept());
+  try {
+    await page.goto(server.baseURL, { waitUntil: "load" });
+    await page.locator("#loginEmail").fill(ADMIN_EMAIL);
+    await page.locator("#loginPassword").fill(ADMIN_PASSWORD);
+    await page.locator("#loginBtn").click();
+    await page.waitForFunction(() => document.getElementById("authScreen")?.hidden === true, undefined, { timeout: 20000 });
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    await page.evaluate(({ id, personId, documentId, factType }) => window.__conn.createSessionProof({
+      id, revisionId: `${id}-rev-1`, eventId: `${id}-event-1`, personId, documentId, factType
+    }), { id: proofId, personId, documentId, factType });
+    const before = (await getDoc(doc(db, "genealogyProofs", proofId))).data();
+    const originalDocument = (await getDoc(doc(db, "documents", documentId))).data();
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(() => window.__conn.openResearchTab("proofs")), true);
+    const tile = page.locator(`[data-genealogy-tile-id="${proofId}"]`);
+    await tile.waitFor({ state: "visible", timeout: 15000 });
+    await tile.click();
+    await page.locator("#proofPageReviseBtn").click();
+    await page.waitForFunction(() => document.getElementById("genealogyContributionDialog").open);
+    assert.equal(await page.locator('#genealogyOfficialProofFields input[name="proofRelation"]:checked').inputValue(), "mentions");
+    await page.locator('#genealogyOfficialProofFields input[name="proofRelation"][value="contradicts"]').check({ force: true });
+    await page.locator("#genealogyContributionSubmitBtn").click();
+    await page.waitForFunction(() => !document.getElementById("genealogyContributionDialog").open, undefined, { timeout: 25000 })
+      .catch(async error => {
+        const detail = await page.evaluate(() => ({
+          toast: document.getElementById("toastMessage")?.textContent,
+          dialog: document.getElementById("genealogyContributionDialog")?.innerText,
+          invalid: [...document.querySelectorAll("#genealogyContributionDialog :invalid")].map(node => ({ name: node.name, value: node.value, message: node.validationMessage }))
+        }));
+        throw new Error(`${error.message}; état du formulaire : ${JSON.stringify(detail)}; erreurs : ${JSON.stringify(errors)}`);
+      });
+    const saved = (await getDoc(doc(db, "genealogyProofs", proofId))).data();
+    assert.equal(saved.data.relation, "contradicts", "la qualification est persistée dans Firestore local");
+    assert.equal(saved.version, before.version + 1);
+    assert.notEqual(saved.revisionId, before.revisionId);
+    assert.equal(saved.data.documentId, documentId);
+    assert.equal(saved.data.factId, before.data.factId, "le fait d'origine est préservé");
+    assert.equal(saved.data.factType, factType, "le type de fait d'origine est préservé");
+    assert.deepEqual(saved.data.personIds, [personId]);
+    assert.equal((await getDoc(doc(db, "genealogyProofRevisions", saved.revisionId))).exists(), true);
+    assert.deepEqual((await getDoc(doc(db, "documents", documentId))).data(), originalDocument);
+    await page.reload({ waitUntil: "load" });
+    await page.evaluate(() => window.__conn.waitForAuthReady());
+    assert.equal(await page.evaluate(() => window.__conn.waitForGenealogy()), true);
+    assert.equal(await page.evaluate(() => window.__conn.openResearchTab("proofs")), true);
+    await page.locator(`[data-genealogy-tile-id="${proofId}"]`).waitFor({ state: "visible", timeout: 15000 });
+    assert.match(await page.locator(`[data-genealogy-tile-id="${proofId}"]`).innerText(), /Contredit/);
+    assert.equal(await page.evaluate(id => window.__conn.openPerson(id), personId), true);
+    assert.equal(await page.evaluate(() => window.__conn.waitForPersonPage()), true);
+    await page.locator('[data-person-page-section="research"]').click();
+    await page.waitForFunction(id => document.querySelector("#personPageResearch")?.innerText.includes("Contredit")
+      && document.querySelector("#personPageResearch")?.innerText.includes("Profession hors collecte"), proofId, { timeout: 15000 });
+    assert.deepEqual(errors, [], "aucune erreur JavaScript pendant le parcours connecté");
+  } finally {
+    await context.close();
+  }
+});
+}

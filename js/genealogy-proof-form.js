@@ -44,7 +44,9 @@ export function showProofFamilyRelation({ factKind, existingFact } = {}) {
 export function validateProofGuidedFields(fields = {}) {
   const errors = {};
   const factKind = fields.factKind;
-  if (!PROOF_FACT_KINDS.includes(factKind)) errors.factKind = "Choisissez un type de fait dans la liste.";
+  const existingFact = typeof fields.existingFactId === "string" && fields.existingFactId.trim()
+    && typeof fields.existingFactType === "string" && fields.existingFactType.trim();
+  if (!PROOF_FACT_KINDS.includes(factKind) && !(factKind === "" && existingFact)) errors.factKind = "Choisissez un type de fait dans la liste.";
   const factType = proofFactType(factKind, fields.factOtherLabel);
   if (factKind === "other" && !factType) errors.factOtherLabel = "Indiquez l'intitulé du fait (« Autre »).";
   const personIds = Array.isArray(fields.personIds) ? fields.personIds.filter(id => typeof id === "string" && id.trim()) : [];
