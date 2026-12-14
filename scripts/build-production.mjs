@@ -4,6 +4,7 @@ import { copyFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { productionOnlyEnvironment } from "./production-environment.mjs";
+import { collectBuildAssets } from "./build-assets.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT = resolve(ROOT, "dist-production");
@@ -13,7 +14,6 @@ const JSZIP_PACKAGE = resolve(ROOT, "node_modules/jszip");
 const JSZIP_PREFIX = "vendor/jszip/";
 const ZIPJS_PACKAGE = resolve(ROOT, "node_modules/@zip.js/zip.js");
 const ZIPJS_PREFIX = "vendor/zipjs/";
-const STATIC_ROOTS = ["css", "js", "La_Nostra_Storia_icons"];
 
 function inside(base, candidate, label) {
   const path = resolve(candidate);
@@ -31,23 +31,6 @@ async function listFiles(folder, root = folder) {
     else throw new Error(`Entrée spéciale interdite dans le build : ${path}`);
   }
   return files;
-}
-
-async function productionFiles() {
-  const files = ["index.html"];
-  for (const folder of STATIC_ROOTS) {
-    const absolute = inside(ROOT, join(ROOT, folder), "Ressource frontend");
-    files.push(...(await listFiles(absolute)).map(path => `${folder}/${path}`));
-  }
-  const pdfFiles = ["pdf.mjs", "pdf.worker.mjs", "LICENSE"];
-  for (const folder of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
-    const absolute = inside(PDFJS_PACKAGE, join(PDFJS_PACKAGE, folder), "Ressource PDF.js");
-    pdfFiles.push(...(await listFiles(absolute)).map(path => `${folder}/${path}`));
-  }
-  files.push(...pdfFiles.map(path => `${PDFJS_PREFIX}${path}`));
-  files.push(`${JSZIP_PREFIX}jszip.min.js`, `${JSZIP_PREFIX}LICENSE`);
-  files.push(`${ZIPJS_PREFIX}zip.min.js`, `${ZIPJS_PREFIX}LICENSE`);
-  return [...new Set(files)].sort();
 }
 
 async function verifyFirebaseEnvironment() {
@@ -107,7 +90,7 @@ async function verifyServed(output, files) {
 }
 
 await verifyFirebaseEnvironment();
-const files = await productionFiles();
+const files = await collectBuildAssets(ROOT);
 assert.ok(files.includes("index.html") && files.includes("css/design-system.css"));
 assert.ok(files.includes("js/document-image-viewer.js") && files.includes("js/document-pdf-viewer.js"));
 assert.ok(files.includes("vendor/pdfjs/pdf.mjs") && files.includes("vendor/pdfjs/pdf.worker.mjs"));

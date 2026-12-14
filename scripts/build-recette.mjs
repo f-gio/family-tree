@@ -5,6 +5,7 @@ import { dirname, extname, join, normalize, relative, resolve, sep } from "node:
 import { fileURLToPath } from "node:url";
 import { buildRecetteOnlyEnvironment } from "./build-recette-environment.mjs";
 import { checkFunctionsSharedModules } from "./check-functions-shared.mjs";
+import { collectBuildAssets, assertAllowedAsset } from "./build-assets.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT = resolve(ROOT, "dist-recette");
@@ -14,97 +15,12 @@ const JSZIP_PACKAGE = resolve(ROOT, "node_modules/jszip");
 const JSZIP_OUTPUT_PREFIX = "vendor/jszip/";
 const ZIPJS_PACKAGE = resolve(ROOT, "node_modules/@zip.js/zip.js");
 const ZIPJS_OUTPUT_PREFIX = "vendor/zipjs/";
-const ENTRYPOINTS = ["index.html"];
-const BLOCKED_SEGMENTS = new Set([
-  ".git", ".firebase", "node_modules", "tests", "scripts", "dist-recette",
-  "AGENTS.md", "firestore.rules", "package.json", "package-lock.json"
-]);
-const BLOCKED_EXTENSIONS = new Set([".md", ".log", ".rules"]);
-const INCLUDED = new Set();
 await checkFunctionsSharedModules();
 
 function assertInside(base, candidate, label) {
   const resolved = resolve(candidate);
   assert.ok(resolved === base || resolved.startsWith(base + sep), `${label} sort de la racine autorisée : ${resolved}`);
   return resolved;
-}
-
-function assertAllowedAsset(relativePath) {
-  const normalizedPath = relativePath.split(sep).join("/");
-  const segments = normalizedPath.split("/");
-  assert.ok(!segments.some(segment => BLOCKED_SEGMENTS.has(segment)), `Élément interdit dans l’artefact : ${normalizedPath}`);
-  assert.ok(!BLOCKED_EXTENSIONS.has(extname(normalizedPath).toLowerCase()), `Type interdit dans l’artefact : ${normalizedPath}`);
-  assert.ok(!/^package(?:-lock)?\.json$/i.test(segments.at(-1)), `Manifest npm interdit dans l’artefact : ${normalizedPath}`);
-  return normalizedPath;
-}
-
-function localReference(reference) {
-  const value = reference.trim();
-  if (!value || /^(?:#|data:|blob:|https?:|mailto:|javascript:|\/\/)/i.test(value)) return null;
-  if (!value.startsWith("./") && !value.startsWith("../")) return null;
-  return decodeURIComponent(value.split(/[?#]/, 1)[0]);
-}
-
-function htmlReferences(source) {
-  const references = [];
-  const attributePattern = /\b(?:src|href)\s*=\s*(["'])(.*?)\1/gi;
-  for (const match of source.matchAll(attributePattern)) references.push(match[2]);
-  for (const match of source.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) references.push(...cssReferences(match[1]));
-  return references;
-}
-
-function cssReferences(source) {
-  const references = [];
-  for (const match of source.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)) references.push(match[2]);
-  for (const match of source.matchAll(/@import\s+(?:url\()?\s*(["'])(.*?)\1\s*\)?/gi)) references.push(match[2]);
-  return references;
-}
-
-function javascriptReferences(source) {
-  const references = [];
-  for (const match of source.matchAll(/\bfrom\s*(["'])(.*?)\1/g)) references.push(match[2]);
-  for (const match of source.matchAll(/\bimport\s*(["'])(.*?)\1/g)) references.push(match[2]);
-  for (const match of source.matchAll(/\bimport\s*\(\s*(["'])(.*?)\1\s*\)/g)) references.push(match[2]);
-  return references;
-}
-
-async function collectFrontendFiles(sourceRoot) {
-  const root = resolve(sourceRoot);
-  const pending = [...ENTRYPOINTS];
-  const collected = new Set();
-  while (pending.length) {
-    const current = pending.pop();
-    const sourcePath = assertInside(root, join(root, current), "Ressource frontend");
-    const rel = assertAllowedAsset(relative(root, sourcePath));
-    if (collected.has(rel)) continue;
-    const source = await readFile(sourcePath, "utf8");
-    collected.add(rel);
-    const extension = extname(rel).toLowerCase();
-    let references = [];
-    if (extension === ".html") references = htmlReferences(source);
-    else if (extension === ".js" || extension === ".mjs") references = javascriptReferences(source);
-    else if (extension === ".css") references = cssReferences(source);
-    for (const rawReference of references) {
-      const reference = localReference(rawReference);
-      if (!reference) continue;
-      const child = assertInside(root, resolve(dirname(sourcePath), reference), `Dépendance de ${rel}`);
-      const childRel = relative(root, child).split(sep).join("/");
-      if (childRel.startsWith(PDFJS_OUTPUT_PREFIX)) {
-        collected.add(assertAllowedAsset(childRel));
-        continue;
-      }
-      if (childRel.startsWith(JSZIP_OUTPUT_PREFIX)) {
-        collected.add(assertAllowedAsset(childRel));
-        continue;
-      }
-      if (childRel.startsWith(ZIPJS_OUTPUT_PREFIX)) {
-        collected.add(assertAllowedAsset(childRel));
-        continue;
-      }
-      pending.push(relative(root, child));
-    }
-  }
-  return [...collected].sort();
 }
 
 async function listFiles(directory, base = directory) {
@@ -117,23 +33,6 @@ async function listFiles(directory, base = directory) {
     else throw new Error(`Entrée spéciale inattendue dans l’artefact : ${absolute}`);
   }
   return files;
-}
-
-async function collectPdfJsAssets() {
-  const files = ["pdf.mjs", "pdf.worker.mjs", "LICENSE"];
-  for (const directory of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
-    const root = assertInside(PDFJS_PACKAGE, join(PDFJS_PACKAGE, directory), "Ressources PDF.js");
-    files.push(...await listFiles(root).then(entries => entries.map(entry => `${directory}/${entry}`)));
-  }
-  return files.map(file => `${PDFJS_OUTPUT_PREFIX}${file}`).sort();
-}
-
-function collectJsZipAssets() {
-  return [`${JSZIP_OUTPUT_PREFIX}jszip.min.js`, `${JSZIP_OUTPUT_PREFIX}LICENSE`];
-}
-
-function collectZipJsAssets() {
-  return [`${ZIPJS_OUTPUT_PREFIX}zip.min.js`, `${ZIPJS_OUTPUT_PREFIX}LICENSE`];
 }
 
 async function verifyServedFiles(outputRoot, files) {
@@ -185,11 +84,7 @@ async function verifyServedFiles(outputRoot, files) {
   }
 }
 
-const frontendFiles = await collectFrontendFiles(ROOT);
-const pdfJsAssets = await collectPdfJsAssets();
-const jsZipAssets = collectJsZipAssets();
-const zipJsAssets = collectZipJsAssets();
-const files = [...new Set([...frontendFiles, ...pdfJsAssets, ...jsZipAssets, ...zipJsAssets])].sort();
+const files = await collectBuildAssets(ROOT);
 assert.ok(files.includes("index.html"), "index.html doit être l’entrée de l’artefact");
 assert.ok(files.includes("css/design-system.css"), "la feuille de style commune doit être incluse");
 assert.ok(files.includes("js/firebase-environment.js"), "le résolveur d’environnement doit être inclus");
