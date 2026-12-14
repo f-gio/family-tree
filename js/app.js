@@ -3373,6 +3373,34 @@ function openLegacyAttestationRow(row, returnContext = null) {
   renderProofPage(item, returnContext || proofPageReturnContextFor(item));
 }
 
+function reviseLegacyAttestationFromProofPage() {
+  if (!isAdminUser()) return toast("La modification de ce justificatif est réservée aux administrateurs.", "error");
+  const key = activeProofPageItem?.record?.id;
+  const row = genealogyLegacyAttestations(people, families).find(value => value.key === key);
+  if (!row) return toast("Ce justificatif historique n’est plus disponible.", "error");
+  const ownerPerson = row.ownerKind === "family"
+    ? person(families.find(value => value.id === row.ownerId)?.partnerIds?.[0])
+    : person(row.ownerId);
+  if (!ownerPerson) return toast("La personne qui porte ce justificatif n’est plus disponible.", "error");
+
+  /* Les champs historiques de Personne/Foyer ne sont pas modifiables par une
+     écriture directe. Réutiliser la session Personne atomique existante, puis
+     son formulaire d’attestation; l’édition reste un brouillon jusqu’à
+     « Enregistrer » sur la fiche. */
+  renderPersonPage(ownerPerson, { kind: "view", view: "genealogy", focusId: key });
+  enterPersonPageInlineEdit();
+  journeyOpenEditor({
+    type: "attestation",
+    entryKind: row.factType,
+    mode: "edit",
+    entryId: ["birth", "death"].includes(row.factType)
+      ? row.ownerId
+      : row.ownerKind === "family" ? row.ownerId : row.entryId,
+    attId: row.attestation.id,
+    legacyHistorical: true
+  });
+}
+
 function restoreProofPageOrigin(target) {
   const proof = genealogyWorkspaceItems().find(item => item.kind === "proof" && item.record.id === target.id);
   if (proof) return renderProofPage(proof, target.returnContext || null, true);
@@ -14536,7 +14564,9 @@ function renderProofPage(item, returnContext = null, preserveScroll = false) {
   $("proofPageContent").innerHTML = legacyAttestation
     ? legacyAttestationProofPageMarkup(item)
     : `<div class="detail-page-main"><section class="proof-detail-primary" aria-labelledby="proofPageFactsTitle"><h3 id="proofPageFactsTitle">Information attestée</h3>${proofDetailsMarkup(data, record)}</section>${proofSourceMarkup(item)}</div><div class="detail-page-aside">${proofDocumentSectionMarkup(data)}${proofRelatedMarkup(item)}${proofTechnicalSectionMarkup(data, record)}${proofHistoryMarkup(record)}</div>`;
-  const controls = legacyAttestation ? [] : genealogyItemActionControls("proof", data);
+  const controls = legacyAttestation
+    ? isAdminUser() ? [{ key: "revise", label: "Réviser", icon: "edit" }] : []
+    : genealogyItemActionControls("proof", data);
   $("proofPageReviseBtn").hidden = !controls.some(control => control.key === "revise");
   const secondaryControls = controls.filter(control => control.key !== "revise");
   $("proofPageActionsMenu").innerHTML = secondaryControls.map(control => `<button class="btn${control.danger ? " danger" : ""}" type="button" role="menuitem" data-genealogy-item-action="${control.key}">${icon(control.icon)}<span>${esc(control.label)}</span></button>`).join("");
@@ -26886,6 +26916,7 @@ $("proofPageReviseBtn").addEventListener("click", () => {
     $("proofPageActions").open = false;
     return reviseDocumentaryInfoFromDetail($("proofPageReviseBtn"));
   }
+  if (activeProofPageItem?.legacyAttestation) return reviseLegacyAttestationFromProofPage();
   if (activeProofPageItem) void performArchiveCardAction(activeProofPageItem.record.id, "revise");
 });
 $("proofPageActionsMenu").addEventListener("click", event => {

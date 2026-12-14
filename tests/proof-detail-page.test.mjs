@@ -84,6 +84,60 @@ window.__proofPageTest = {
     proof.data.documentId = null;
     refreshOpenProofPage();
   },
+  openLegacyProof(mode = "list", kind = "birth") {
+    const isProfession = kind === "profession";
+    if (isProfession && !people[0].professions) {
+      people[0].professions = [{
+        id: "legacy-profession-entry",
+        label: "Archiviste",
+        dateInfo: { type: "year", year: 1932 },
+        attestations: [{
+          id: "legacy-profession-proof-fixture",
+          date: { type: "year", year: 1932 },
+          comment: "Profession projetée",
+          documentIds: ["proof-document-fixture"],
+          sourceIds: [],
+          proofIds: [],
+          relation: "supports"
+        }]
+      }];
+    } else if (!isProfession && !people[0].birthAttestations) {
+      people[0].birthAttestations = [{
+        id: "legacy-proof-fixture",
+        date: { type: "year", year: 1890 },
+        comment: "Attestation historique à corriger",
+        documentIds: ["proof-document-fixture"],
+        sourceIds: [],
+        proofIds: [],
+        relation: "contradicts"
+      }];
+    }
+    activeProofPageItem = null;
+    proofPageReturnContext = null;
+    setView("genealogy");
+    activeResearchTab = "proofs";
+    researchDisplayMode = mode;
+    renderResearchProofs($("genealogyResults"), "");
+    const rowPrefix = isProfession
+      ? "person:proof-person-fixture:professions:legacy-profession-entry:"
+      : "person:proof-person-fixture:birthAttestations:";
+    $("genealogyResults").querySelector('[data-genealogy-tile-id^="' + rowPrefix + '"]')?.click();
+  },
+  legacyEditState() {
+    const attestation = genealogyLegacyAttestations(people, families)
+      .find(value => value.key === activeProofPageItem?.record?.id)?.attestation;
+    return {
+      personPageVisible: !$("personDetailView").hidden,
+      personInlineEditing: personPageInlineEditing,
+      attestationDialogOpen: $("personAttestationDialog").open,
+      comment: $("journeyAttComment")?.value || "",
+      relation: $("journeyAttRelation")?.value || "",
+      selectedDocumentIds: [...(journeyAttestationDraft.documentIds || [])],
+      attestation: structuredClone(attestation || {}),
+      professionLabel: people[0].professions?.[0]?.label || "",
+      reviseHidden: $("proofPageReviseBtn").hidden
+    };
+  },
   state() {
     return {
       view: activeView,
@@ -198,6 +252,7 @@ test("la page Preuve restitue chaque origine et conserve les parcours métier", 
     await page.evaluate(() => window.__proofPageTest.setProofStatus("active"));
     await page.evaluate(() => window.__proofPageTest.setProofStatus("historical"));
     assert.ok(!(await page.evaluate(() => window.__proofPageTest.state())).actionLabels.includes("proof-archive"), "archivage absent quand déjà historique");
+    assert.equal((await page.evaluate(() => window.__proofPageTest.state())).primaryReviseHidden, false, "une preuve officielle historique reste révisable pour l’administrateur");
     await page.evaluate(() => window.__proofPageTest.setProofStatus("active"));
     assert.ok(await page.locator("#proofPageContent [data-open-genealogy=proof]").count(), "autre preuve liée consultable");
     assert.deepEqual(state.actionLabels.sort(), ["delete-official", "proof-archive"].sort(), "actions secondaires selon rôle admin");
@@ -330,6 +385,37 @@ test("la page Preuve restitue chaque origine et conserve les parcours métier", 
     assert.match(await page.locator("#proofPageContent").innerText(), /Aucune personne n’est associée à cette preuve/);
     assert.match(await page.locator("#proofPageContent").innerText(), /Aucun document associé à cette preuve/);
     assert.match(await page.locator("#proofPageContent").innerText(), /Aucun document ou source d’origine n’est indiqué/);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.evaluate(() => window.__proofPageTest.openLegacyProof("list"));
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden
+      && document.getElementById("proofPageBadges").innerText.includes("Attestation historique"));
+    state = await page.evaluate(() => window.__proofPageTest.state());
+    assert.equal(state.primaryReviseHidden, false, "une attestation historique doit proposer Réviser à l’administrateur");
+    assert.match(await page.locator("#proofPageContent").innerText(), /Attestation historique à corriger/);
+    await page.click("#proofPageBackBtn");
+    await page.waitForFunction(() => document.getElementById("proofDetailView").hidden);
+    await page.evaluate(() => window.__proofPageTest.openLegacyProof("cards", "profession"));
+    await page.waitForFunction(() => !document.getElementById("proofDetailView").hidden);
+    assert.match(await page.locator("#proofPageContent").innerText(), /Profession projetée/, "profession projetée accessible depuis la grille Recherches");
+    await page.evaluate(() => window.__proofPageTest.setRole("member"));
+    assert.equal((await page.evaluate(() => window.__proofPageTest.state())).primaryReviseHidden, true, "Réviser masqué au membre");
+    await page.evaluate(() => window.__proofPageTest.setRole("admin"));
+    await page.click("#proofPageReviseBtn");
+    await page.waitForFunction(() => window.__proofPageTest.legacyEditState().attestationDialogOpen, null, { timeout: 5000 })
+      .catch(async error => { throw new Error(`${error.message}; état=${JSON.stringify(await page.evaluate(() => window.__proofPageTest.legacyEditState()))}`); });
+    let legacyState = await page.evaluate(() => window.__proofPageTest.legacyEditState());
+    assert.equal(legacyState.personPageVisible, true, "la révision utilise la fiche Personne existante");
+    assert.equal(legacyState.personInlineEditing, true, "la modification reste dans la session atomique Personne");
+    assert.equal(legacyState.comment, "Profession projetée", "commentaire de profession prérempli");
+    assert.equal(legacyState.relation, "supports", "qualification historique préservée");
+    assert.deepEqual(legacyState.selectedDocumentIds, ["proof-document-fixture"], "document historique prérempli dans le formulaire commun");
+    assert.equal(legacyState.professionLabel, "Archiviste", "profession projetée inchangée par la révision du justificatif");
+    await page.click("#personAttestationDialogActions [data-journey-attestation-cancel]");
+    await page.waitForFunction(() => !document.getElementById("personAttestationDialog").open);
+    legacyState = await page.evaluate(() => window.__proofPageTest.legacyEditState());
+    assert.equal(legacyState.attestation.id, "legacy-profession-proof-fixture", "identifiant historique conservé après annulation");
+    assert.equal(legacyState.attestation.comment, "Profession projetée", "annulation sans mutation de l’attestation source");
+    assert.deepEqual(legacyState.attestation.documentIds, ["proof-document-fixture"], "référence documentaire conservée après annulation");
     assert.deepEqual(errors, [], `erreurs JavaScript : ${errors.join(" | ")}`);
   } finally {
     await context.close();
