@@ -3384,21 +3384,49 @@ function reviseLegacyAttestationFromProofPage() {
   if (!ownerPerson) return toast("La personne qui porte ce justificatif n’est plus disponible.", "error");
 
   /* Les champs historiques de Personne/Foyer ne sont pas modifiables par une
-     écriture directe. Réutiliser la session Personne atomique existante, puis
-     son formulaire d’attestation; l’édition reste un brouillon jusqu’à
-     « Enregistrer » sur la fiche. */
+   écriture directe. Réutiliser la session Personne atomique existante et son
+   formulaire d’attestation; l’édition reste un brouillon jusqu’au CTA qui
+   soumet la même session Personne. */
   renderPersonPage(ownerPerson, { kind: "view", view: "genealogy", focusId: key });
   enterPersonPageInlineEdit();
   journeyOpenEditor({
     type: "attestation",
     entryKind: row.factType,
     mode: "edit",
+    ownerPersonId: ownerPerson.id,
     entryId: ["birth", "death"].includes(row.factType)
       ? row.ownerId
       : row.ownerKind === "family" ? row.ownerId : row.entryId,
     attId: row.attestation.id,
-    legacyHistorical: true
+    legacyHistorical: true,
+    savePersonPageAfterLegacyRevision: true
   });
+}
+
+async function saveLegacyAttestationFromProofPage() {
+  const editor = journeyEditor;
+  if (!isAdminUser() || !editor?.savePersonPageAfterLegacyRevision
+    || !personPageInlineEditing || !personPageEditSession) {
+    return toast("Cette révision ne peut pas être enregistrée dans la session Personne courante.", "error");
+  }
+  const saveButton = document.querySelector("#personAttestationDialogActions [data-journey-attestation-save]");
+  if (journeyAttestationSaving || personFormSaving) return;
+  if (saveButton) saveButton.disabled = true;
+  try {
+    await journeySaveAttestation();
+    /* Une validation métier refusée laisse l'éditeur et la modale ouverts :
+       ne pas soumettre la fiche ni effacer ce brouillon. */
+    if (journeyEditor !== null || $("personAttestationDialog").open) return;
+    if (!personPageInlineEditing || personPageEditSession?.personId !== editor.ownerPersonId) {
+      return toast("La session Personne a changé; la révision reste à vérifier.", "error");
+    }
+    $("personForm").requestSubmit();
+  } catch (error) {
+    console.error(error);
+    toast(error.message || "La révision n’a pas pu être préparée; le brouillon est conservé.", "error");
+  } finally {
+    if (journeyEditor === editor && $("personAttestationDialog").open) refreshCollectionNavigation();
+  }
 }
 
 function restoreProofPageOrigin(target) {
@@ -5083,6 +5111,17 @@ function refreshCollectionNavigation() {
   const next = dialog.querySelector("[data-collection-next]");
   const save = dialog.querySelector("[data-journey-attestation-save]");
   if (!next || !previous || !save) return;
+  if (journeyEditor?.savePersonPageAfterLegacyRevision) {
+    previous.hidden = step === "documents";
+    next.hidden = step === "summary";
+    save.hidden = step !== "summary";
+    next.textContent = "Continuer";
+    next.disabled = step === "documents" && draft.documentIds.length === 0;
+    save.disabled = !isAdminUser() || !journeyEditorHasUnsavedChanges();
+    save.textContent = "Enregistrer la fiche";
+    renderCollectionSummary();
+    return;
+  }
   if (assertionRevisionMode) {
     previous.hidden = step === "documents";
     next.hidden = step === "summary";
@@ -9927,7 +9966,9 @@ function handlePersonPageContentClick(event) {
     });
   }
   const attestationSave = event.target.closest("[data-journey-attestation-save]");
-  if (attestationSave) return journeySaveAttestation();
+  if (attestationSave) return journeyEditor?.savePersonPageAfterLegacyRevision
+    ? saveLegacyAttestationFromProofPage()
+    : journeySaveAttestation();
   const attestationCancel = event.target.closest("[data-journey-attestation-cancel]");
   if (attestationCancel) return journeyCancelEditor();
   const attestationDelete = event.target.closest("[data-journey-attestation-delete]");
