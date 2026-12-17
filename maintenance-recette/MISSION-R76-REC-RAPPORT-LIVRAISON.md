@@ -17,6 +17,14 @@ encore été publiée et aucun déploiement n'a eu lieu. Contrat/état/registre 
 - Publication Storage confirmée par l'utilisateur avant déploiement : capture Console déclarée conforme aux 26 lignes candidates, dont `request.resource.size <= 262144000`; restrictions de lecture/suppression et autres conditions inchangées selon la preuve décrite. SHA-256 local du candidat fourni à titre de référence : `186E9FD5C57CC88724D6567F89B25B0C342B6388B2426412BD7A80967F23E459`. L'image de la capture n'est pas jointe au worktree; la concordance active est enregistrée sur la foi de la confirmation utilisateur.
 - Précondition de livraison vérifiée avant commit : HEAD candidat et `origin/recette` à V97. Commit créé sur la branche locale isolée `fix/r76-rec-delivery`, puis push explicite `HEAD:refs/heads/recette`; contrôle fast-forward positif. Le worktree principal distinct n'a pas été modifié.
 
+## Résultat de livraison ARB-20
+
+- Rules Storage : publication manuelle confirmée par l'utilisateur; la capture Console rapportée montre 26 lignes correspondant au candidat, avec plafond 262 144 000 octets et restrictions inchangées. SHA-256 local du candidat : `186E9FD5C57CC88724D6567F89B25B0C342B6388B2426412BD7A80967F23E459`. Capture non jointe comme fichier local.
+- Function : `firebase deploy --only functions:restoreHistoricalArchive --project la-nostra-storia-recette` terminé avec `Deploy complete`. Premier essai arrêté avant publication par le délai de découverte CLI de 10 s; reprise réussie avec `FUNCTIONS_DISCOVERY_TIMEOUT=60` (paramètre CLI temporaire, sans changement du timeout applicatif). `firebase functions:list` confirme callable Gen 2, `us-central1`, Node 22, 4096 MiB. Le code source configure `timeoutSeconds: 540`; aucun appel de la Function n'a été exécuté.
+- Hosting : `firebase deploy --only hosting --project la-nostra-storia-recette` terminé; 281 fichiers trouvés, upload et release réussis. L'origine `https://la-nostra-storia-recette.web.app/` répond HTTP 200; navigateur `readyState=complete`, titre attendu, jeton `100-r76-rec-corrections-20261217-1`, aucune erreur Console. Onglet laissé ouvert pour validation humaine; aucune action de restauration effectuée.
+- La CLI Functions a signalé un avertissement de version `firebase-functions`. Pendant la préparation, elle a également indiqué la génération d'identités de service Pub/Sub/Eventarc. Aucun changement IAM manuel n'a été effectué; cet effet automatique de la plateforme est consigné, sans intervention corrective.
+- Aucune campagne de tests, aucun transfert d'archive et aucune restauration distante n'ont été effectués pendant cette livraison.
+
 ## Périmètre du lot
 
 | Fichier | Nature |
