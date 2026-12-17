@@ -1,8 +1,10 @@
 # R76-REC — Rapport de livraison groupée (candidat local)
 
 Base : V97 `d1c68b3e20ac87cf97a493d9e4678279b0de24bb` (worktree isolé
-`r76-v6-recette`, conservé). Aucun commit, push, déploiement ou publication de
-Rules n'a été effectué. Contrat/état/registre : `MISSION-R76-REC-*.md|json`.
+`r76-v6-recette`, conservé). Commit `35df36817df2ca33f800768d37e59e7f46f9f3ef`
+des 19 fichiers poussé en fast-forward sur `origin/recette`. Aucune Rules n'a
+encore été publiée et aucun déploiement n'a eu lieu. Contrat/état/registre :
+`MISSION-R76-REC-*.md|json`.
 
 ## ARB-20 — autorisation de livraison corrective
 
@@ -12,7 +14,7 @@ Rules n'a été effectué. Contrat/état/registre : `MISSION-R76-REC-*.md|json`.
 - ARB-20.4/05 : après cette confirmation, déploiements ciblés de `restoreHistoricalArchive` puis Hosting recette autorisés.
 - ARB-20.6 : validation visuelle finale sur le site recette autorisée après disponibilité.
 - ARB-20.7 : cible R76-EXT-01 d'au moins 10 Gio logiques retenue pour conception, sans implémentation anticipée.
-- Précondition de livraison vérifiée : HEAD du candidat et `origin/recette` sont tous deux à V97 `d1c68b3e20ac87cf97a493d9e4678279b0de24bb`; candidat isolé détaché, worktree principal distinct et non touché.
+- Précondition de livraison vérifiée avant commit : HEAD candidat et `origin/recette` à V97. Commit créé sur la branche locale isolée `fix/r76-rec-delivery`, puis push explicite `HEAD:refs/heads/recette`; contrôle fast-forward positif. Le worktree principal distinct n'a pas été modifié.
 
 ## Périmètre du lot
 
