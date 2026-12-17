@@ -14,6 +14,7 @@ encore été publiée et aucun déploiement n'a eu lieu. Contrat/état/registre 
 - ARB-20.4/05 : après cette confirmation, déploiements ciblés de `restoreHistoricalArchive` puis Hosting recette autorisés.
 - ARB-20.6 : validation visuelle finale sur le site recette autorisée après disponibilité.
 - ARB-20.7 : cible R76-EXT-01 d'au moins 10 Gio logiques retenue pour conception, sans implémentation anticipée.
+- Publication Storage confirmée par l'utilisateur avant déploiement : capture Console déclarée conforme aux 26 lignes candidates, dont `request.resource.size <= 262144000`; restrictions de lecture/suppression et autres conditions inchangées selon la preuve décrite. SHA-256 local du candidat fourni à titre de référence : `186E9FD5C57CC88724D6567F89B25B0C342B6388B2426412BD7A80967F23E459`. L'image de la capture n'est pas jointe au worktree; la concordance active est enregistrée sur la foi de la confirmation utilisateur.
 - Précondition de livraison vérifiée avant commit : HEAD candidat et `origin/recette` à V97. Commit créé sur la branche locale isolée `fix/r76-rec-delivery`, puis push explicite `HEAD:refs/heads/recette`; contrôle fast-forward positif. Le worktree principal distinct n'a pas été modifié.
 
 ## Périmètre du lot
