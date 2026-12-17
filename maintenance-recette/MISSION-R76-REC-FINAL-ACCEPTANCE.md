@@ -22,3 +22,12 @@ Réserves : la cause racine de l'incident distant n'est pas identifiable à part
 - Les qualifications déjà acquises sont réutilisées : 70/70 tests ciblés antérieurs, 7/7 complémentaires, parcours émulateur intégré 1/1, responsive UX déjà passé, mesures de capacité antérieures.
 - Configuration distante observée avant déploiement via `firebase functions:list --project la-nostra-storia-recette` : `restoreHistoricalArchive`, v2 callable, `us-central1`, 4096 MiB, Node.js 22.
 - Hors périmètre et laissés intacts : fichiers LOT-01-BIS, différentiels/captures R76 historiques non nécessaires au lot, état persistant local et tout changement préexistant non listé au manifeste de commit.
+
+## Résultat de livraison autorisée
+
+- Commit de code et preuves ciblées `191aed8381cee2c4a2d374e9dedd5b9638afa445` (`fix: fiabiliser la restauration R76-REC`), poussé fast-forward à `origin/recette`.
+- Function `restoreHistoricalArchive` : mise à jour réussie, puis inventaire la confirme v2 callable, active/présente, `us-central1`, 4096 MiB, Node.js 22; définition source inchangée pour timeout 540 s, `maxInstances: 1`, `concurrency: 1`; seuil Storage 250 Mio et allowlist opérateur conservés.
+- Hosting recette : publication réussie à `https://la-nostra-storia-recette.web.app/`; GET HTTP 200, titre attendu, jeton `101-r76-rec11-16-20261218-1`.
+- Build livré : 283 ressources; Hosting a trouvé 283 fichiers dans `dist-recette`.
+- Effet CLI à signaler : pendant le déploiement Function, Firebase CLI a annoncé la génération d'identités de service Pub/Sub et Eventarc. Aucun changement de rôle IAM n'a été demandé ou appliqué manuellement. Aucun changement Rules, appel métier, transfert ou restauration n'a été fait.
+- Git après push : `HEAD` et `origin/recette` alignés sur le commit livré. Le worktree principal reste à son HEAD préexistant `81596cbff749df28c428cc5b689652a52a0b6d10`.
