@@ -295,13 +295,27 @@ export async function openStoredZip(file, size) {
   source.size = size;
   const rangeSize = 1024 * 1024;
   const cache = new Map();
+  const settledPages = new Set();
   const loadRange = async page => {
     if (!cache.has(page)) {
       const start = page * rangeSize;
       const end = Math.min(size - 1, start + rangeSize - 1);
-      const pending = file.download({ start, end }).then(([bytes]) => Buffer.from(bytes));
+      let pending;
+      pending = file.download({ start, end }).then(([bytes]) => {
+        settledPages.add(page);
+        return Buffer.from(bytes);
+      }).catch(error => {
+        if (cache.get(page) === pending) cache.delete(page);
+        settledPages.delete(page);
+        throw error;
+      });
       cache.set(page, pending);
-      if (cache.size > 4) cache.delete(cache.keys().next().value);
+      while (cache.size > 4) {
+        const oldestSettled = [...cache.keys()].find(key => key !== page && settledPages.has(key));
+        if (oldestSettled === undefined) break;
+        cache.delete(oldestSettled);
+        settledPages.delete(oldestSettled);
+      }
     }
     return cache.get(page);
   };
@@ -334,12 +348,25 @@ export async function openStoredZip(file, size) {
     return new Uint8Array(Buffer.concat(chunks, actualLength));
   };
   const zip = new ZipReader(source, { checkCrc32: true, useWebWorkers: false });
-  const entries = await zip.getEntries();
-  if (entries.length > RESTORE_MAX_ZIP_ENTRIES) {
-    await zip.close();
-    throw new Error("Nombre d’entrées ZIP supérieur à la limite.");
+  const closeZip = zip.close.bind(zip);
+  let closed = false;
+  zip.close = async () => {
+    if (closed) return;
+    closed = true;
+    cache.clear();
+    settledPages.clear();
+    await closeZip();
+  };
+  try {
+    const entries = await zip.getEntries();
+    if (entries.length > RESTORE_MAX_ZIP_ENTRIES) {
+      throw new Error("Nombre d’entrées ZIP supérieur à la limite.");
+    }
+    return { zip, entries };
+  } catch (error) {
+    await zip.close().catch(() => {});
+    throw error;
   }
-  return { zip, entries };
 }
 
 export async function validateStoredZip({ zip, entries }) {
@@ -833,12 +860,26 @@ export function validateOperationRequest(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Requête invalide.");
   const allowed = new Set([
     "action", "archiveBase64", "archiveFilePath", "passphrase", "operationId",
+    "clientRequestId", "expectedArchiveSha256",
     "confirmationToken", "confirmed", "reason", "transferId", "formatHint",
     "byteLength", "capability", "sequence", "offset", "chunkBase64", "chunkSha256",
     "planSha256", "expectedPlanSha256", "expectedSelectionRevision", "selectionRevision",
     "changes", "limit"
   ]);
   if (Object.keys(data).some(key => !allowed.has(key))) throw new Error("Champ de requête non autorisé.");
+  if ("clientRequestId" in data
+    && (typeof data.clientRequestId !== "string"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.clientRequestId))) {
+    throw new Error("Référence de demande invalide.");
+  }
+  if ("expectedArchiveSha256" in data
+    && (typeof data.expectedArchiveSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(data.expectedArchiveSha256))) {
+    throw new Error("Empreinte de l’archive sélectionnée invalide.");
+  }
+  if ("expectedArchiveSha256" in data
+    && !["preflight-upload", "preflight-selective-upload"].includes(data.action)) {
+    throw new Error("Empreinte de l’archive hors du préflight V6.");
+  }
   if ("reason" in data && data.action !== "release-freeze") throw new Error("Champ de requête non autorisé.");
   const streamingActions = new Set([
     "preflight-streaming-selective", "execute-streaming-selective", "resume-streaming-selective",
@@ -870,7 +911,7 @@ export function validateOperationRequest(data) {
     ...streamingActions,
     ...localStreamingActions,
     "begin-local-upload", "append-local-upload-chunk", "resume-local-upload",
-    "seal-local-upload", "cancel-local-upload", "get-selective-plan-page",
+    "seal-local-upload", "cancel-local-upload", "get-selective-plan-page", "inspect-upload",
     "update-selective-selection", "release-status", "active-release-status",
     "release-freeze"].includes(data.action)) {
     throw new Error("Action de restauration inconnue.");

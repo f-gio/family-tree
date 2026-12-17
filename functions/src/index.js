@@ -1,8 +1,9 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { initializeApp, getApps } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { logger } from "firebase-functions/logger";
 import {
   RESTORE_COLLECTIONS,
   RESTORE_MAX_ARCHIVE_BYTES, RESTORE_MAX_STORAGE_ARCHIVE_BYTES,
@@ -66,6 +67,9 @@ import {
   resumeLocalUpload,
   sealLocalUpload
 } from "./restore-local-upload.js";
+import {
+  classifyPreflightError, PREFLIGHT_MESSAGES, preflightCodeForFailure
+} from "./restore-preflight-diagnostics.js";
 
 const LOCAL_PROJECT_ID = "demo-b3b-local";
 const RECETTE_PROJECT_ID = "la-nostra-storia-recette";
@@ -172,28 +176,111 @@ async function loadAndVerifyOperation(request, operator) {
   return { operationRef, operation: { id: snapshot.id, ...operation }, validated };
 }
 
-async function validateStoredArchive(operation, legacyBase64 = null) {
+function preflightReferenceId(request) {
+  const candidate = request.data?.clientRequestId;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate || "")
+    ? candidate : randomUUID();
+}
+
+function preflightLog(level, context, event, fields = {}) {
+  logger[level]("restore_historical_archive_v6_preflight", {
+    referenceId: context.referenceId,
+    stage: context.stage || "dispatch",
+    event,
+    ...fields
+  });
+}
+
+async function preflightStage(context, stage, callback) {
+  context.stage = stage;
+  const startedAt = Date.now();
+  preflightLog("info", context, "stage_started");
+  try {
+    const result = await callback();
+    preflightLog("info", context, "stage_completed", { durationMs: Date.now() - startedAt });
+    return result;
+  } catch (error) {
+    const category = classifyPreflightError(error, stage);
+    preflightLog("warn", context, "stage_failed", {
+      durationMs: Date.now() - startedAt,
+      category,
+      errorName: typeof error?.name === "string" ? error.name.slice(0, 40) : "Error"
+    });
+    throw error;
+  }
+}
+
+async function runUploadedPreflight(request, operator, selective) {
+  const context = { referenceId: preflightReferenceId(request), stage: "dispatch" };
+  const startedAt = Date.now();
+  preflightLog("info", context, "preflight_started", { mode: selective ? "selective" : "full" });
+  try {
+    const result = await (selective
+      ? prepareUploadedSelectiveArchive(request, operator, context)
+      : prepareUploadedArchive(request, operator, context));
+    preflightLog("info", context, "preflight_completed", {
+      durationMs: Date.now() - startedAt,
+      mode: selective ? "selective" : "full"
+    });
+    return { ...result, diagnosticReference: context.referenceId };
+  } catch (error) {
+    const category = classifyPreflightError(error, context.stage);
+    preflightLog("error", context, "preflight_failed", {
+      durationMs: Date.now() - startedAt,
+      category,
+      errorName: typeof error?.name === "string" ? error.name.slice(0, 40) : "Error"
+    });
+    const code = preflightCodeForFailure(category, error instanceof HttpsError ? error.code : null);
+    throw new HttpsError(code, `${PREFLIGHT_MESSAGES[category] || PREFLIGHT_MESSAGES.unexpected} Référence : ${context.referenceId}.`, {
+      category, referenceId: context.referenceId
+    });
+  }
+}
+
+async function validateStoredArchive(operation, legacyBase64 = null, diagnostics = null) {
   if (operation.storageObjectPath) {
     if (operation.storageObjectPath !== `backupRestore/${operation.operatorUid}/${operation.id}/archive.zip`) {
       throw new HttpsError("permission-denied", "Chemin de sauvegarde temporaire invalide.");
     }
     let file = restoreStorage().file(operation.storageObjectPath);
-    const [currentMetadata] = await file.getMetadata();
-    const generation = operation.storageObjectGeneration || currentMetadata.generation;
-    file = restoreStorage().file(operation.storageObjectPath, { generation: Number(generation) });
-    const [metadata] = await file.getMetadata();
+    let metadata;
+    if (operation.storageObjectGeneration) {
+      file = restoreStorage().file(operation.storageObjectPath, { generation: Number(operation.storageObjectGeneration) });
+      [metadata] = await (diagnostics
+        ? preflightStage(diagnostics, "storage-metadata", () => file.getMetadata()).then(([value]) => [value])
+        : file.getMetadata());
+    } else {
+      [metadata] = await (diagnostics
+        ? preflightStage(diagnostics, "storage-metadata", () => file.getMetadata()).then(([value]) => [value])
+        : file.getMetadata());
+      file = restoreStorage().file(operation.storageObjectPath, { generation: Number(metadata.generation) });
+    }
     if (metadata.metadata?.operatorUid !== operation.operatorUid
       || metadata.metadata?.operationId !== operation.id
+      || metadata.contentType !== "application/zip"
+      || Number(metadata.size) <= 0
       || Number(metadata.size) > RESTORE_MAX_STORAGE_ARCHIVE_BYTES
       || (operation.storageObjectGeneration && String(metadata.generation) !== String(operation.storageObjectGeneration))) {
       throw new HttpsError("failed-precondition", "Archive temporaire absente, expirée ou incompatible avec l’opération.");
     }
-    const opened = await openStoredZip(file, Number(metadata.size));
+    if (!operation.storageObjectGeneration) {
+      file = restoreStorage().file(operation.storageObjectPath, { generation: Number(metadata.generation) });
+    }
+    const opened = await (diagnostics
+      ? preflightStage(diagnostics, "zip-directory", () => openStoredZip(file, Number(metadata.size)))
+      : openStoredZip(file, Number(metadata.size)));
     try {
-      const validated = await validateStoredZip(opened);
+      const validated = await (diagnostics
+        ? preflightStage(diagnostics, "archive-validation", () => validateStoredZip(opened))
+        : validateStoredZip(opened));
       const digest = createHash("sha256");
-      for await (const chunk of file.createReadStream()) digest.update(chunk);
+      await (diagnostics ? preflightStage(diagnostics, "archive-fingerprint", async () => {
+        for await (const chunk of file.createReadStream()) digest.update(chunk);
+      }) : (async () => {
+        for await (const chunk of file.createReadStream()) digest.update(chunk);
+      })());
       validated.sha256 = digest.digest("hex");
+      validated.storageObjectGeneration = String(metadata.generation);
       validated.zipEntries = opened.entries;
       validated.zipReader = opened.zip;
       validated.storageFile = file;
@@ -550,9 +637,70 @@ async function startArchiveUpload(operator) {
   return { operationId: id, storageObjectPath: objectPath, expiresAt: expiresAt.toISOString(), maxBytes: RESTORE_MAX_STORAGE_ARCHIVE_BYTES };
 }
 
-async function prepareUploadedArchive(request, operator) {
+async function inspectUploadedArchive(request, operator) {
+  const sourceRef = db.collection(RESTORE_OPERATION_COLLECTION).doc(request.data.operationId);
+  const snapshot = await sourceRef.get();
+  const source = snapshot.exists ? { id: snapshot.id, ...snapshot.data() } : null;
+  if (!source || source.operatorUid !== operator.uid || source.operatorEmail !== operator.email) {
+    throw new HttpsError("not-found", "Opération de transfert inconnue.");
+  }
+  if (source.status === "prepared" && source.selectiveOperationId) {
+    const journalSnapshot = await db.collection(SELECTIVE_JOURNAL_COLLECTION).doc(source.selectiveOperationId).get();
+    const journal = journalSnapshot.exists ? journalSnapshot.data() : null;
+    if (!journal || journal.operatorUid !== operator.uid || journal.operatorEmail !== operator.email
+      || journal.storageSourceOperationId !== source.id) {
+      return { state: "unavailable", reasonCode: "operation-link-unverified" };
+    }
+    return {
+      state: "prepared", mode: "selective", operationId: journalSnapshot.id,
+      sourceOperationId: source.id, status: journal.status,
+      archiveSha256: source.archiveSha256 || journal.archiveSha256
+    };
+  }
+  if (source.status === "prepared") {
+    return {
+      state: "prepared", mode: "full", operationId: source.id,
+      sourceOperationId: source.id, status: source.status,
+      archiveSha256: source.archiveSha256 || null
+    };
+  }
+  if (source.status !== "uploading") {
+    return { state: "unavailable", reasonCode: `operation-${String(source.status || "unknown").slice(0, 24)}` };
+  }
+  if (Date.now() > Number(source.expiresAt?.toMillis?.() ?? source.expiresAt)) {
+    return { state: "unavailable", reasonCode: "transfer-expired" };
+  }
+  if (source.storageObjectPath !== `backupRestore/${operator.uid}/${source.id}/archive.zip`) {
+    return { state: "unavailable", reasonCode: "transfer-path-invalid" };
+  }
+  let metadata;
+  try {
+    [metadata] = await restoreStorage().file(source.storageObjectPath).getMetadata();
+  } catch (error) {
+    if (error?.code === 404 || error?.code === "404" || error?.code === "storage/object-not-found") {
+      return { state: "incomplete", reasonCode: "object-not-available" };
+    }
+    throw error;
+  }
+  const sizeBytes = Number(metadata.size);
+  if (metadata.contentType !== "application/zip" || !Number.isSafeInteger(sizeBytes)
+    || sizeBytes <= 0 || sizeBytes > RESTORE_MAX_STORAGE_ARCHIVE_BYTES
+    || metadata.metadata?.operatorUid !== operator.uid
+    || metadata.metadata?.operationId !== source.id) {
+    return { state: "unavailable", reasonCode: "object-metadata-mismatch" };
+  }
+  return {
+    state: "uploaded", mode: "selective-or-full", operationId: source.id,
+    sourceOperationId: source.id, sizeBytes, generation: String(metadata.generation),
+    expiresAt: source.expiresAt?.toDate?.().toISOString?.() || null
+  };
+}
+
+async function prepareUploadedArchive(request, operator, diagnostics = null) {
   const operationRef = db.collection(RESTORE_OPERATION_COLLECTION).doc(request.data.operationId);
-  const snapshot = await operationRef.get();
+  const snapshot = await (diagnostics
+    ? preflightStage(diagnostics, "operation-record", () => operationRef.get())
+    : operationRef.get());
   if (!snapshot.exists || snapshot.data().operatorUid !== operator.uid
     || snapshot.data().operatorEmail !== operator.email) {
     throw new HttpsError("not-found", "Opération de transfert inconnue.");
@@ -562,9 +710,9 @@ async function prepareUploadedArchive(request, operator) {
     throw new HttpsError("failed-precondition", "Le transfert est expiré ou ne peut plus être validé.");
   }
   let file = restoreStorage().file(operation.storageObjectPath);
-  const [currentMetadata] = await file.getMetadata();
-  file = restoreStorage().file(operation.storageObjectPath, { generation: Number(currentMetadata.generation) });
-  const [metadata] = await file.getMetadata();
+  const [metadata] = await (diagnostics
+    ? preflightStage(diagnostics, "storage-metadata", () => file.getMetadata())
+    : file.getMetadata());
   if (metadata.metadata?.operatorUid !== operator.uid
     || metadata.metadata?.operationId !== operation.id
     || metadata.contentType !== "application/zip"
@@ -572,14 +720,32 @@ async function prepareUploadedArchive(request, operator) {
     || Number(metadata.size) > RESTORE_MAX_STORAGE_ARCHIVE_BYTES) {
     throw new HttpsError("failed-precondition", "Archive absente ou hors des limites autorisées.");
   }
-  const opened = await openStoredZip(file, Number(metadata.size));
+  file = restoreStorage().file(operation.storageObjectPath, { generation: Number(metadata.generation) });
+  const opened = await (diagnostics
+    ? preflightStage(diagnostics, "zip-directory", () => openStoredZip(file, Number(metadata.size)))
+    : openStoredZip(file, Number(metadata.size)));
   try {
-    const validated = await validateStoredZip(opened);
+    const validated = await (diagnostics
+      ? preflightStage(diagnostics, "archive-validation", () => validateStoredZip(opened))
+      : validateStoredZip(opened));
     const digest = createHash("sha256");
-    for await (const chunk of file.createReadStream()) digest.update(chunk);
+    await (diagnostics ? preflightStage(diagnostics, "archive-fingerprint", async () => {
+      for await (const chunk of file.createReadStream()) digest.update(chunk);
+    }) : (async () => {
+      for await (const chunk of file.createReadStream()) digest.update(chunk);
+    })());
     validated.sha256 = digest.digest("hex");
-    const phases = buildRestorePhases(validated);
-    const destinationMatchedCount = await assertEmptyOrExactDestination(phases);
+    validated.storageObjectGeneration = String(metadata.generation);
+    if (request.data.expectedArchiveSha256
+      && validated.sha256 !== request.data.expectedArchiveSha256) {
+      throw new HttpsError("failed-precondition", "L’archive transférée diffère du fichier sélectionné.");
+    }
+    const phases = await (diagnostics
+      ? preflightStage(diagnostics, "restore-plan", async () => buildRestorePhases(validated))
+      : Promise.resolve(buildRestorePhases(validated)));
+    const destinationMatchedCount = await (diagnostics
+      ? preflightStage(diagnostics, "destination-check", () => assertEmptyOrExactDestination(phases))
+      : assertEmptyOrExactDestination(phases));
     const confirmationToken = randomBytes(32).toString("base64url");
     const audit = makeRestoreAuditRecord({
       uid: operator.uid,
@@ -602,7 +768,7 @@ async function prepareUploadedArchive(request, operator) {
     operationId: operation.id,
     confirmationToken,
     archiveSha256: validated.sha256,
-    archiveVersion: validated.archive.manifest.version,
+      archiveVersion: validated.archive.manifest.version,
     sourceProvenance: validated.archive.manifest.sourceProvenance || "archive-provenance-unverified",
     capture: validated.archive.manifest.capture,
     completeness: validated.archive.manifest.completeness,
@@ -623,9 +789,11 @@ async function prepareUploadedArchive(request, operator) {
   }
 }
 
-async function prepareUploadedSelectiveArchive(request, operator) {
+async function prepareUploadedSelectiveArchive(request, operator, diagnostics = null) {
   const sourceRef = db.collection(RESTORE_OPERATION_COLLECTION).doc(request.data.operationId);
-  const snapshot = await sourceRef.get();
+  const snapshot = await (diagnostics
+    ? preflightStage(diagnostics, "operation-record", () => sourceRef.get())
+    : sourceRef.get());
   const source = snapshot.exists ? { id: snapshot.id, ...snapshot.data() } : null;
   if (!source || source.operatorUid !== operator.uid || source.operatorEmail !== operator.email) {
     throw new HttpsError("not-found", "Opération de transfert inconnue.");
@@ -636,25 +804,35 @@ async function prepareUploadedSelectiveArchive(request, operator) {
   if (source.storageObjectPath !== `backupRestore/${operator.uid}/${source.id}/archive.zip`) {
     throw new HttpsError("failed-precondition", "Chemin de transfert V6 invalide.");
   }
-  const [metadata] = await restoreStorage().file(source.storageObjectPath).getMetadata();
-  if (metadata.contentType !== "application/zip" || Number(metadata.size) <= 0
-    || Number(metadata.size) > RESTORE_MAX_STORAGE_ARCHIVE_BYTES
-    || metadata.metadata?.operatorUid !== operator.uid
-    || metadata.metadata?.operationId !== source.id) {
-    throw new HttpsError("failed-precondition", "Archive V6 absente ou hors des limites autorisées.");
-  }
-  const validated = await validateStoredArchive(source);
+  const validated = await validateStoredArchive(source, null, diagnostics);
   try {
-    const plan = await prepareSelectiveOperation({ request, operator, validated });
+    if (request.data.expectedArchiveSha256
+      && validated.sha256 !== request.data.expectedArchiveSha256) {
+      throw new HttpsError("failed-precondition", "L’archive transférée diffère du fichier sélectionné.");
+    }
+    const plan = await (diagnostics
+      ? preflightStage(diagnostics, "selective-plan", () => prepareSelectiveOperation({ request, operator, validated }))
+      : prepareSelectiveOperation({ request, operator, validated }));
     const journalRef = db.collection(SELECTIVE_JOURNAL_COLLECTION).doc(plan.operationId);
-    await journalRef.update({
-      storageSourceOperationId: source.id
-    });
-    await sourceRef.update({
-      status: "prepared", selectiveOperationId: plan.operationId,
-      archiveSha256: validated.sha256, manifestSha256: validated.manifestDigest,
-      updatedAt: new Date()
-    });
+    await (diagnostics
+      ? preflightStage(diagnostics, "operation-link", () => db.runTransaction(async transaction => {
+        transaction.update(journalRef, { storageSourceOperationId: source.id });
+        transaction.update(sourceRef, {
+          status: "prepared", selectiveOperationId: plan.operationId,
+          archiveSha256: validated.sha256, manifestSha256: validated.manifestDigest,
+          storageObjectGeneration: validated.storageObjectGeneration,
+          updatedAt: new Date()
+        });
+      }))
+      : db.runTransaction(async transaction => {
+        transaction.update(journalRef, { storageSourceOperationId: source.id });
+        transaction.update(sourceRef, {
+          status: "prepared", selectiveOperationId: plan.operationId,
+          archiveSha256: validated.sha256, manifestSha256: validated.manifestDigest,
+          storageObjectGeneration: validated.storageObjectGeneration,
+          updatedAt: new Date()
+        });
+      }));
     return { ...plan, storageSourceOperationId: source.id };
   } finally {
     await validated.zipReader?.close().catch(() => {});
@@ -750,7 +928,8 @@ export const restoreHistoricalArchive = onCall({
       return await readReleaseStatus({ operationId: request.data.operationId, operator });
     }
     if (request.data.action === "start-upload") return await startArchiveUpload(operator);
-    if (request.data.action === "preflight-upload") return await prepareUploadedArchive(request, operator);
+    if (request.data.action === "inspect-upload") return await inspectUploadedArchive(request, operator);
+    if (request.data.action === "preflight-upload") return await runUploadedPreflight(request, operator, false);
     if (request.data.action === "status") {
       const ref = db.collection(RESTORE_OPERATION_COLLECTION).doc(request.data.operationId);
       const snapshot = await ref.get();
@@ -852,7 +1031,7 @@ export const restoreHistoricalArchive = onCall({
       return await prepareSelectiveOperation({ request, operator, validated });
     }
     if (request.data.action === "preflight-selective-upload") {
-      return await prepareUploadedSelectiveArchive(request, operator);
+      return await runUploadedPreflight(request, operator, true);
     }
     if (request.data.action === "preflight-streaming-full") {
       const { inspected, validated, phases } = await prepareStreamingFullInput({

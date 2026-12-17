@@ -191,6 +191,7 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
   }
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   let holdNextAppend = false;
+  let failNextSelectivePreflight = true;
   let appendStartedResolve;
   let releaseAppendResolve;
   const appendStarted = new Promise(resolve => { appendStartedResolve = resolve; });
@@ -203,6 +204,16 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
     const action = body?.data?.action || body?.data?.data?.action || body?.action
       || rawBody.match(/"action"\s*:\s*"([^"]+)"/)?.[1];
     if (url.includes(":5001/") && action) process.stdout.write(`[émulateur callable] ${action}\n`);
+    if (failNextSelectivePreflight && action === "preflight-selective-upload") {
+      try {
+        body.data.expectedArchiveSha256 = "0".repeat(64);
+        failNextSelectivePreflight = false;
+        process.stdout.write("[banc] empreinte volontairement divergente sur la première analyse sélective\n");
+        return route.continue({ postData: JSON.stringify(body) }).catch(() => {});
+      } catch (error) {
+        throw new Error(`Impossible de simuler le refus d’empreinte : ${error.message}`);
+      }
+    }
     if (holdNextAppend && (action === "append-local-upload-chunk"
       || rawBody.includes('"append-local-upload-chunk"'))) {
       process.stdout.write("[banc] premier bloc Streaming intercepté\n");
@@ -217,6 +228,7 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
         response,
         body: `${source}
           window.__setRestoreWizardPageSize = size => { restoreWizardState.pageSize = size; };
+          window.__restoreWizardCallForTest = payload => requestHistoricalRestore(payload);
           window.__getRestoreWizardState = () => ({
             phase: restoreWizardState.phase, view: restoreWizardState.view,
             pauseRequested: restoreWizardState.pauseRequested,
@@ -259,6 +271,27 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
     } catch (error) {
       throw new Error(`Connexion navigateur non établie; authError=${await page.locator("#authError").innerText().catch(() => "")}; erreurs=${browserErrors.join(" | ")}; ${error.message}`);
     }
+    const interruptedUpload = await page.evaluate(async () => {
+      const operation = await window.__restoreWizardCallForTest({ action: "start-upload" });
+      const inspected = await window.__restoreWizardCallForTest({
+        action: "inspect-upload", operationId: operation.operationId
+      });
+      return { operationId: operation.operationId, ...inspected };
+    });
+    assert.equal(interruptedUpload.state, "incomplete",
+      "un transfert commencé sans objet complet n’est pas annoncé comme réutilisable");
+    const unknownInspection = await page.evaluate(async () => {
+      try {
+        await window.__restoreWizardCallForTest({
+          action: "inspect-upload", operationId: "00000000-0000-4000-8000-000000000001"
+        });
+        return null;
+      } catch (error) {
+        return { code: error.code, referenceId: error.restoreReferenceId };
+      }
+    });
+    assert.equal(unknownInspection.code, "functions/not-found",
+      "une opération inconnue reste un refus serveur, pas une reprise");
     await page.locator("#accountMenuBtn").click();
     await page.locator("#dataBtn").click();
     await page.locator("#importFile").setInputFiles({
@@ -295,6 +328,27 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
     await page.evaluate(() => window.__setRestoreWizardPageSize(5));
     await page.locator("#restoreWizardPrimaryBtn").click();
     await page.waitForFunction(
+      () => document.getElementById("restoreWizardTitle")?.textContent === "Analyse interrompue",
+      null, { timeout: 60000 }
+    );
+    const failedPreflightText = await page.locator("#restoreWizardBody").innerText();
+    assert.match(failedPreflightText, /contrôles d’intégrité/i,
+      "l’échec callable de préflight expose une catégorie compréhensible");
+    assert.match(failedPreflightText, /Référence : [0-9a-f-]{36}/i,
+      "la référence callable est affichée sans donnée métier");
+    assert.match(failedPreflightText, /serveur confirme que l’archive est reçue/i,
+      "l’état Storage réel autorise explicitement la reprise de l’analyse");
+    for (const path of expectedPaths) assert.equal((await db.doc(path).get()).exists, false,
+      `un préflight V6 refusé ne doit produire aucune écriture métier : ${path}`);
+    for (const collectionName of [...BACKUP_COLLECTION_NAMES, "documentChunks"]) {
+      assert.equal((await db.collection(collectionName).limit(1).get()).empty, true,
+        `un préflight V6 refusé ne doit écrire aucune collection métier : ${collectionName}`);
+    }
+    assert.equal((await db.collection("selectiveRestoreJournals")
+      .where("operatorUid", "==", uid).limit(1).get()).empty, true,
+    "un échec avant préparation ne crée pas de journal sélectif");
+    await page.locator("#restoreWizardPrimaryBtn").click();
+    await page.waitForFunction(
       () => document.getElementById("restoreWizardTitle").textContent.includes("éléments à récupérer"),
       null, { timeout: 60000 }
     );
@@ -318,8 +372,18 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
     assert.equal(await page.locator("#restoreWizardConfirmCheck").isChecked(), false,
       "la confirmation métier reste décochée");
     assert.equal(await page.locator("#restoreWizardPrimaryBtn").isDisabled(), true);
+    const preparedJournals = await db.collection("selectiveRestoreJournals")
+      .where("operatorUid", "==", uid).limit(1).get();
+    assert.equal(preparedJournals.empty, false,
+      "le préflight réussi persiste le journal de préparation avant la confirmation");
+    selectiveOperationId = preparedJournals.docs[0].id;
+    assert.equal(preparedJournals.docs[0].data().status, "prepared");
     for (const path of expectedPaths) assert.equal((await db.doc(path).get()).exists, false,
       `aucune écriture avant confirmation : ${path}`);
+    for (const collectionName of [...BACKUP_COLLECTION_NAMES, "documentChunks"]) {
+      assert.equal((await db.collection(collectionName).limit(1).get()).empty, true,
+        `aucune écriture métier après préflight et avant confirmation : ${collectionName}`);
+    }
 
     const reversiblePlanChoice = page.locator("[data-plan-item]").nth(4);
     await reversiblePlanChoice.click();

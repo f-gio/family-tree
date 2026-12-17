@@ -41,12 +41,12 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
           window.__restoreWizardHarness = {
             detectStreaming: async () => (await detectRestoreArchiveForTest(new File(["V96STRM2"], "synthetique.strm"))).format,
             backupMessage: size => backupCompletionMessage(size, true),
-            showSyntheticData: () => {
+            showSyntheticData: (hasTranslation = true) => {
               genealogyRecords.transcriptionHeads = [{ id: "page-1", revisionId: "r2" }, { id: "page-2", data: { currentRevisionId: "r3" } }];
               genealogyRecords.transcriptionRevisions = [
                 { id: "r1", data: { passages: [{ translationFr: "ancienne traduction" }] } },
                 { id: "r2", data: { passages: [{ translationFr: "   " }] } },
-                { id: "r3", data: { data: { passages: [{ translationFr: "traduction courante" }, { translationFr: "autre passage" }] } } }
+                  { id: "r3", data: { data: { passages: [{ translationFr: hasTranslation ? "traduction courante" : "   " }, { translationFr: " " }] } } }
               ];
               genealogyCollectionsLoaded.add("transcriptionHeads");
               genealogyCollectionsLoaded.add("transcriptionRevisions");
@@ -192,8 +192,12 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
       "les révisions ne sont pas comptées comme transcriptions supplémentaires");
     assert.equal(await page.locator("#dataTranslationCount").innerText(), "1",
       "une traduction par tête courante, sans historique ni passages multiples");
+    assert.doesNotMatch(await page.locator("#dataDialog").innerText(), /Sauvegardez le contenu de La Nostra Storia/);
     assert.equal(await page.locator("#dataDialog .data-stat").count(), 4);
     assert.equal(await page.locator("#dataDialog .data-actions-grid .data-action").count(), 2);
+    await page.locator("#dataDialog").evaluate(async dialog => {
+      await Promise.all(dialog.getAnimations().map(animation => animation.finished.catch(() => {})));
+    });
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
       const layout = await page.locator("#dataDialog").evaluate(dialog => {
@@ -218,9 +222,14 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
       else assert.ok(Math.abs(layout.actions[1].top - layout.actions[0].top) < 2);
     }
     await page.evaluate(() => document.getElementById("dataDialog").close());
+    await page.evaluate(() => window.__restoreWizardHarness.showSyntheticData(false));
+    assert.equal(await page.locator("#dataTranslationCount").innerText(), "0",
+      "zéro est affiché lorsque les révisions courantes sont disponibles sans traduction");
+    await page.evaluate(() => document.getElementById("dataDialog").close());
     await page.evaluate(() => window.__restoreWizardHarness.showDataWithMissingRevision());
-    assert.equal(await page.locator("#dataTranslationCount").innerText(), "—",
+    assert.equal(await page.locator("#dataTranslationCount").innerText(), "Indisponible",
       "une révision courante manquante ne produit pas de faux total");
+    assert.equal(await page.locator("#dataTranscriptionCount").innerText(), "2");
     await page.evaluate(() => document.getElementById("dataDialog").close());
     await page.evaluate(() => window.__restoreWizardHarness.showActiveStatus({ active: false }));
     assert.equal(await page.locator("#reopenActionSection").isVisible(), false, "aucune réouverture en fonctionnement normal");
@@ -250,6 +259,8 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
       });
       const modes = page.getByRole("radio", { name: /Sélectif|Complet/ });
       assert.equal(await modes.count(), 2, "les modes sont exposés comme radios natifs");
+      assert.match(await modes.nth(0).locator("..").innerText(), /Récupérez les éléments manquants de votre choix, sans modifier les données existantes\./);
+      assert.match(await modes.nth(1).locator("..").innerText(), /Récupérez l'ensemble de la sauvegarde dans une destination vide ou strictement identique\./);
       await modes.nth(0).focus();
       await page.keyboard.press("ArrowRight");
       assert.equal(await modes.nth(1).isChecked(), true, "flèche clavier sélectionne l’autre mode");

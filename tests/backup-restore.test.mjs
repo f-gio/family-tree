@@ -591,7 +591,7 @@ test("app.js raccorde l’export ZIP v6 et le parcours de restauration serveur; 
   const source = fs.readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
   const html = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /id="dataDialogTitle">Données<\/h3>/, "la modale conserve le titre Données");
-  assert.match(html, /Sauvegardez le contenu de La Nostra Storia\./, "le sous-titre de sauvegarde est présent");
+  assert.doesNotMatch(html, /Sauvegardez le contenu de La Nostra Storia\./, "le sous-titre redondant est supprimé");
   assert.match(html, /La restauration des sauvegardes est temporairement indisponible\./,
     "la désactivation de la restauration distante est expliquée");
   assert.doesNotMatch(html, /La restauration distante est désactivée par défaut/);
