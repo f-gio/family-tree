@@ -614,8 +614,12 @@ test("le CTA Transcription différencie ses trois états sans altérer la logiqu
 test("l'export v5 est raccordé et une archive v5 restaure uniquement en prévisualisation", () => {
   assert.match(app, /createBackupArchiveManifest\(\{/);
   assert.match(app, /new zip\.ZipWriter\(zipOutput, \{ bufferedWrite: false \}\)/, "v6 est écrite progressivement avec le moteur ZIP local");
-  assert.match(app, /if \(archiveVersion === BACKUP_ARCHIVE_VERSION\)[\s\S]*?prepareV6Restore\(file, JSON\.parse\(manifestText\)\)/, "v6 est exécutée par le serveur après confirmation explicite");
-  assert.match(app, /if \(archiveVersion === 5\)[\s\S]*?showV5RestorePreview\(archive\)/, "v5 reste en prévisualisation uniquement");
+  assert.match(app, /async function restoreWizardDetect\(file\)[\s\S]*?return \{ format: "V6-ZIP", manifest, expandedBytes \}/,
+    "la détection V6 valide le contenu et conserve les métriques avant le transfert serveur");
+  assert.match(app, /async function restoreWizardAnalyze\(\)[\s\S]*?prepareV6Restore\(file, restoreWizardState\.manifest\)/,
+    "v6 est exécutée par le serveur après confirmation explicite");
+  assert.match(app, /if \(detected\.format === "legacy-5"\)[\s\S]*?showV5RestorePreview\(archive\)/,
+    "v5 reste en prévisualisation uniquement après la détection du contenu");
   assert.match(app, /prepareBackupRestorePlan\(archive\.manifest/);
   assert.match(app, /aucune écriture ne sera exécutée depuis cette interface/i);
 });

@@ -8976,6 +8976,102 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   #executeHistoricalRestoreBtn { width: 100%; }
 }
 
+/* R76-C3b.3 — parcours de restauration aligné sur les maquettes C3a.
+   L’en-tête/les étapes/le pied restent fixes; seul le corps défile. */
+.restore-wizard {
+  display: flex;
+  flex-direction: column;
+  width: min(60rem, calc(100vw - 2rem));
+  max-width: 60rem;
+  height: fit-content;
+  max-height: min(48rem, calc(100dvh - 2rem));
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.restore-wizard-head { display: block; flex: 0 0 auto; }
+.restore-wizard-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.restore-wizard-title-row > div { min-width: 0; }
+.restore-wizard-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-1); margin-top: var(--space-4); }
+.restore-wizard-steps span { position: relative; min-width: 0; padding: 0 var(--space-1) var(--space-2); color: var(--color-text-muted); font-size: var(--text-xs); font-weight: var(--weight-semibold); text-align: center; }
+.restore-wizard-steps span::after { position: absolute; right: 0; bottom: 0; left: 0; height: 3px; border-radius: var(--radius-pill); background: var(--color-border); content: ""; }
+.restore-wizard-steps span[aria-current="step"] { color: var(--color-brand); }
+.restore-wizard-steps span[aria-current="step"]::after { background: var(--color-brand); }
+.restore-wizard-steps span[data-complete="true"]::after { background: var(--color-success); }
+.restore-wizard-body { flex: 0 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scroll-padding-block: var(--space-4); }
+.restore-wizard-foot { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-3); border-top: var(--border-default); }
+.restore-wizard-footnote { margin: 0; color: var(--color-text-muted); font-size: var(--text-xs); }
+.restore-wizard-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+#restoreWizardDialog .btn.primary:disabled { border-color: #D8DFD9; background: #D8DFD9; color: #68746F; opacity: 1; }
+.restore-wizard-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-3); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.restore-wizard-file-copy { min-width: 0; }
+.restore-wizard-file-copy strong, .restore-wizard-file-copy span { display: block; overflow-wrap: anywhere; }
+.restore-wizard-file-copy span { color: var(--color-text-muted); font-size: var(--text-xs); }
+.restore-wizard-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); margin: var(--space-4) 0; padding: 0; border: 0; }
+.restore-wizard-modes legend { margin-bottom: var(--space-2); color: var(--color-text); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.restore-wizard-mode { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; min-height: 5.5rem; padding: var(--space-3); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface-raised); cursor: pointer; }
+.restore-wizard-mode:has(input:checked) { border: 2px solid var(--color-brand); padding: calc(var(--space-3) - 1px); background: var(--color-brand-soft); }
+.restore-wizard-mode:focus-within { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.restore-wizard-mode input, .restore-wizard-check input, .restore-plan-item input { flex: 0 0 auto; width: 1.2rem; height: 1.2rem; margin: 2px 0 0; accent-color: var(--color-brand); }
+.restore-wizard-mode span { min-width: 0; }
+.restore-wizard-mode strong, .restore-wizard-mode small { display: block; }
+.restore-wizard-mode small { margin-top: var(--space-1); color: var(--color-text-muted); font-size: var(--text-xs); }
+.restore-wizard-check, .restore-plan-item { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; min-height: var(--control-touch); padding: var(--space-2) var(--space-3); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.restore-plan-list { display: grid; gap: var(--space-2); margin: var(--space-3) 0; }
+.restore-plan-item > span { flex: 1 1 auto; min-width: 0; }
+.restore-plan-item strong, .restore-plan-item small { display: block; overflow-wrap: anywhere; }
+.restore-plan-item small { color: var(--color-text-muted); font-size: var(--text-xs); }
+.restore-plan-item-details { margin-top: var(--space-1); font-size: var(--text-xs); }
+.restore-plan-item-details summary { min-height: var(--control-touch); display: inline-flex; align-items: center; color: var(--color-brand); cursor: pointer; }
+.restore-plan-item-details code { display: block; overflow-wrap: anywhere; color: var(--color-text-muted); }
+.restore-wizard-result-notes { grid-column: 1 / -1; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--color-warning-soft); color: var(--color-warning); }
+.restore-wizard-result-notes h4 { margin: 0 0 var(--space-1); font-size: var(--text-sm); }
+.restore-wizard-result-notes ul { margin: 0; padding-inline-start: var(--space-4); }
+.restore-wizard-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-2); margin: var(--space-3) 0; }
+.restore-wizard-stats.restore-wizard-measurements { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.restore-wizard-stat { min-width: 0; padding: var(--space-2); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.restore-wizard-stat strong, .restore-wizard-stat span { display: block; }
+.restore-wizard-stat strong { font-size: var(--text-lg); }
+.restore-wizard-stat span { color: var(--color-text-muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.restore-wizard-message { display: flex; align-items: flex-start; gap: var(--space-2); margin: var(--space-3) 0; padding: var(--space-3); border: var(--border-default); border-radius: var(--radius-md); background: var(--color-source-soft); color: var(--color-source); }
+.restore-wizard-message[data-tone="warning"] { background: var(--color-warning-soft); color: var(--color-warning); }
+.restore-wizard-message[data-tone="danger"] { background: var(--color-danger-soft); color: var(--color-danger); }
+.restore-wizard-message[data-tone="success"] { background: var(--color-success-soft); color: var(--color-success); }
+.restore-wizard-message p { margin: 0; }
+.restore-wizard-progress { width: 100%; height: 0.75rem; margin: var(--space-2) 0; accent-color: var(--color-brand); }
+.restore-wizard-field { display: grid; gap: var(--space-1); margin: var(--space-3) 0; color: var(--color-text-label); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.restore-wizard-field .field { width: 100%; min-width: 0; background: var(--color-surface-raised); }
+.restore-wizard [hidden] { display: none !important; }
+@media (max-width: 760px) {
+  .restore-wizard { width: calc(100vw - 1rem); height: auto; max-height: calc(100dvh - 1rem); }
+  .restore-wizard-head { padding: var(--space-3); }
+  .restore-wizard-head #restoreWizardCloseBtn { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+  .restore-wizard-body { padding: var(--space-3); }
+  .restore-wizard-foot { align-items: stretch; flex-direction: column; padding: var(--space-3); }
+  .restore-wizard-footnote { order: 2; }
+  .restore-wizard-actions { order: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .restore-wizard-actions .btn { min-height: 44px; }
+  .restore-wizard-actions:has(> .btn:not([hidden]) ~ .btn:not([hidden]) ~ .btn:not([hidden])) .btn.primary { grid-column: 1 / -1; grid-row: 1; }
+  .restore-wizard-modes { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .restore-wizard-mode { min-height: 0; padding: var(--space-2) var(--space-3); }
+  .restore-wizard-mode:has(input:checked) { padding: calc(var(--space-2) - 1px) calc(var(--space-3) - 1px); }
+  .restore-wizard-file { grid-template-columns: minmax(0, 1fr); }
+  .restore-wizard-file .btn { width: 100%; min-height: 44px; }
+  .restore-wizard-check, .restore-plan-item { min-height: 44px; }
+  .restore-wizard-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .restore-wizard-stats.restore-wizard-measurements { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .restore-wizard-field .field { min-height: var(--control-touch); font-size: 16px; }
+}
+@media (max-width: 359px) {
+  .restore-wizard-steps span { padding-inline: 1px; font-size: 0.6875rem; }
+}
+@media (max-height: 540px) {
+  .restore-wizard { max-height: calc(100dvh - 1rem); }
+  .restore-wizard-head { padding-block: var(--space-2); }
+  .restore-wizard-steps { margin-top: var(--space-2); }
+  .restore-wizard-foot { padding-block: var(--space-2); }
+}
+
 /* ── Collecte documentaire (lot 01-F) ───────────────────────────────────────
    Formulaire commun « Informations relevées » : réutilise les classes
    existantes (field, btn, attestation-form-section) ; seules les classes

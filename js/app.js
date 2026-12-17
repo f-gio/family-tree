@@ -197,7 +197,14 @@ if (!firebaseEnvironment.allowed || !firebaseConfigurationMatchesEnvironment(fir
 
 document.documentElement.dataset.firebaseEnvironment = firebaseEnvironment.environment;
 const restoreActionSection = document.getElementById("restoreActionSection");
-if (restoreActionSection) restoreActionSection.hidden = firebaseEnvironment.environment !== "local";
+const recetteRestoreEnabled = document.querySelector('meta[name="restore-v6-recette"]')?.content === "enabled";
+const restoreAvailable = firebaseEnvironment.environment === "local"
+  || (firebaseEnvironment.environment === "recette" && recetteRestoreEnabled);
+if (restoreActionSection) restoreActionSection.hidden = !restoreAvailable;
+const restoreRemoteNotice = document.getElementById("restoreRemoteNotice");
+if (restoreRemoteNotice) restoreRemoteNotice.hidden = restoreAvailable;
+const reopenActionSection = document.getElementById("reopenActionSection");
+if (reopenActionSection) reopenActionSection.hidden = !restoreAvailable;
 const environmentBadgeAuth = document.getElementById("environmentBadgeAuth");
 const environmentBadgeApp = document.getElementById("environmentBadgeApp");
 if (firebaseEnvironment.environment === "recette") {
@@ -293,6 +300,13 @@ const documentCollectionStore = createDocumentCollectionStore({
 
 let people = [], families = [], documents = [], tasks = [];
 let pendingHistoricalRestore = null;
+const restoreWizardState = {
+  file: null, format: null, mode: "selective", manifest: null, operation: null,
+  archiveMetrics: null,
+  selectivePage: null, pageSize: 50, pageIndex: 0, passphrase: "", archiveBase64: "",
+  transferId: "", uploadCapability: "", pauseRequested: false, storageTask: null,
+  phase: "selection", view: "selection", releaseStatus: null, executing: false, cancelRequested: false
+};
 let genealogyRecords = {
   sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [],
   genealogyProofs: [], genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [],
@@ -20782,6 +20796,688 @@ function showV5RestorePreview(archive) {
   $("restorePreviewDialog").showModal();
 }
 
+function restoreWizardRender({ step = restoreWizardState.phase, title, subtitle, body, footnote, primary, primaryDisabled = false, backHidden = false, cancelLabel = "Annuler", cancelHidden = false, closeHidden = false, focusBody = true, allowCancelBusy = false }) {
+  const dialog = $("restoreWizardDialog");
+  const shouldFocusBody = focusBody;
+  $("restoreWizardTitle").textContent = title || "Restaurer une archive";
+  $("restoreWizardSubtitle").textContent = subtitle || "";
+  $("restoreWizardBody").innerHTML = body || "";
+  $("restoreWizardFootnote").textContent = footnote || "Aucune donnée modifiée";
+  $("restoreWizardPrimaryBtn").textContent = primary || "";
+  $("restoreWizardPrimaryBtn").disabled = primaryDisabled;
+  $("restoreWizardBackBtn").hidden = backHidden;
+  $("restoreWizardCancelBtn").textContent = cancelLabel;
+  $("restoreWizardCancelBtn").hidden = cancelHidden;
+  $("restoreWizardCloseBtn").hidden = closeHidden;
+  const busy = primaryDisabled && !primary;
+  $("restoreWizardCancelBtn").disabled = busy && !allowCancelBusy;
+  $("restoreWizardCloseBtn").disabled = busy;
+  dialog.toggleAttribute("aria-busy", busy);
+  for (const item of dialog.querySelectorAll("[data-restore-step]")) {
+    const active = item.dataset.restoreStep === step;
+    item.toggleAttribute("aria-current", active);
+    if (active) item.setAttribute("aria-current", "step");
+    else item.removeAttribute("aria-current");
+    item.dataset.complete = ["selection", "analyse", "preparation", "resultat"].indexOf(item.dataset.restoreStep)
+      < ["selection", "analyse", "preparation", "resultat"].indexOf(step) ? "true" : "false";
+  }
+  if (!dialog.open) dialog.showModal();
+  restoreWizardState.view = step;
+  if (shouldFocusBody) $("restoreWizardBody").focus({ preventScroll: true });
+}
+
+function restoreWizardMessage(message, tone = "info") {
+  return `<div class="restore-wizard-message" data-tone="${esc(tone)}" role="${tone === "danger" ? "alert" : "status"}"><span aria-hidden="true">${icon(tone === "success" ? "check" : tone === "warning" ? "info" : tone === "danger" ? "close" : "info")}</span><p>${esc(message)}</p></div>`;
+}
+
+function restoreWizardSelectionBody() {
+  const file = restoreWizardState.file;
+  const formatLabel = restoreWizardState.format === "V96STRM2" ? "Streaming v2 · fichier chiffré" : "V6 · archive ZIP";
+  return `<div class="restore-wizard-file"><div class="restore-wizard-file-copy"><strong>${esc(file?.name || "Aucune archive choisie")}</strong><span>${file ? `${esc(formatBytes(file.size))} · ${formatLabel}` : "Choisissez un fichier V6 ou Streaming v2."}</span></div><button class="btn" type="button" id="restoreWizardReplaceBtn">${icon("upload")}<span>Remplacer</span></button></div>
+    ${restoreWizardState.format === "V96STRM2" ? `<label class="restore-wizard-field">Mot de passe de la sauvegarde<input class="field" id="restoreWizardPassphrase" type="password" autocomplete="new-password" spellcheck="false"><span class="profile-help">Utilisé uniquement pour vérifier cette archive; il ne sera ni conservé ni journalisé.</span></label>` : ""}
+    <fieldset class="restore-wizard-modes"><legend>Mode de restauration</legend>
+      <label class="restore-wizard-mode"><input type="radio" name="restoreWizardMode" value="selective" ${restoreWizardState.mode === "selective" ? "checked" : ""}><span><strong>Sélectif · conseillé</strong><small>Comparer, préserver les divergences et ne créer que les éléments compatibles choisis.</small></span></label>
+      <label class="restore-wizard-mode"><input type="radio" name="restoreWizardMode" value="full" ${restoreWizardState.mode === "full" ? "checked" : ""}><span><strong>Complet · espace local isolé</strong><small>Reconstruire sans écraser d’élément existant, puis vérifier et comparer.</small></span></label>
+    </fieldset>
+    ${restoreWizardMessage("Le format est détecté à partir du contenu. L’analyse précède toute écriture; l’environnement local isolé reste séparé des données réelles.")}`;
+}
+
+function restoreWizardSelectFile() {
+  $("importFile").value = "";
+  $("importFile").click();
+}
+
+async function restoreWizardDetect(file) {
+  const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (new TextDecoder().decode(header) === "V96STRM2") return { format: "V96STRM2", manifest: null };
+  if (header.length >= 4 && header[0] === 0x50 && header[1] === 0x4b
+    && [0x03, 0x05, 0x07].includes(header[2]) && [0x04, 0x06, 0x08].includes(header[3])) {
+    if (file.size > 100 * 1024 * 1024) throw new Error("Cette archive V6 dépasse le plafond actuellement qualifié de 100 Mio.");
+    const zip64 = await zip64Library();
+    const reader = new zip64.ZipReader(new zip64.BlobReader(file));
+    try {
+      const entries = await reader.getEntries();
+      const entry = entries.find(item => item.filename === "family-tree.json");
+      if (!entry || entry.uncompressedSize > 64 * 1024 * 1024) throw new Error("Cette archive ne contient pas un manifeste V6 compatible.");
+      const expandedBytes = entries.reduce((total, item) => {
+        const size = Number(item.uncompressedSize || 0);
+        if (!Number.isSafeInteger(size) || size < 0 || !Number.isSafeInteger(total + size)) {
+          throw new Error("Le volume décompressé annoncé par l’archive est invalide.");
+        }
+        return total + size;
+      }, 0);
+      const manifest = JSON.parse(await entry.getData(new zip64.TextWriter()));
+      if (manifest.version !== BACKUP_ARCHIVE_VERSION) return { format: `legacy-${manifest.version}`, manifest };
+      return { format: "V6-ZIP", manifest, expandedBytes };
+    } finally {
+      await reader.close();
+    }
+  }
+  throw new Error("Le format du fichier n’est pas reconnu. Choisissez une archive V6 ou Streaming v2.");
+}
+
+async function restoreWizardChoose(file) {
+  restoreWizardState.file = file;
+  restoreWizardState.operation = null;
+  restoreWizardState.archiveBase64 = "";
+  restoreWizardState.passphrase = "";
+  restoreWizardState.transferId = "";
+  restoreWizardState.uploadCapability = "";
+  restoreWizardState.phase = "selection";
+  try {
+    const detected = await restoreWizardDetect(file);
+    if (detected.format.startsWith("legacy-")) {
+      restoreWizardState.file = null;
+      if (detected.format === "legacy-5") {
+        const JSZip = await zipLibrary();
+        const zip = await JSZip.loadAsync(file);
+        const archive = await readBackupZip(zip);
+        showV5RestorePreview(archive);
+        return;
+      }
+      throw new Error("Cette version d’archive n’est pas exécutable par le parcours actuel.");
+    }
+    restoreWizardState.format = detected.format;
+    restoreWizardState.manifest = detected.manifest;
+    restoreWizardState.archiveMetrics = {
+      physicalBytes: file.size,
+      logicalBytes: detected.expandedBytes ?? null,
+      logicalLimitBytes: detected.format === "V96STRM2" ? 64 * 1024 * 1024 : 512 * 1024 * 1024
+    };
+    restoreWizardRender({
+      step: "selection", title: "Choisir le mode de restauration",
+      subtitle: "Vérifiez le fichier et sélectionnez une seule façon de le restaurer.",
+      body: restoreWizardSelectionBody(), footnote: "Aucune donnée modifiée",
+      primary: "Analyser l’archive", primaryDisabled: false, backHidden: true
+    });
+    $("restoreWizardBody").querySelector("#restoreWizardReplaceBtn").onclick = restoreWizardSelectFile;
+    $("restoreWizardBody").querySelectorAll('input[name="restoreWizardMode"]').forEach(input => {
+      input.onchange = () => { restoreWizardState.mode = input.value; };
+    });
+  } catch (error) {
+    restoreWizardState.file = file;
+    restoreWizardState.format = null;
+    restoreWizardRender({
+      step: "selection", title: "Impossible de lire cette archive",
+      subtitle: "Aucune donnée modifiée.",
+      body: `${restoreWizardMessage(error.message || "Le fichier est invalide.", "danger")}<button class="btn" type="button" id="restoreWizardErrorReplaceBtn">Choisir une autre archive</button>`,
+      footnote: "Échec avant préparation", primary: "Choisir une autre archive",
+      primaryDisabled: false, backHidden: true
+    });
+    $("restoreWizardBody").querySelector("#restoreWizardErrorReplaceBtn").onclick = restoreWizardSelectFile;
+  }
+}
+
+function restoreBytesBase64(bytes) {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(bytes.length, offset + 0x8000)));
+  }
+  return btoa(binary);
+}
+
+async function restoreWizardUploadStreaming(file) {
+  let transfer = null;
+  const saved = (() => {
+    try { return JSON.parse(sessionStorage.getItem("restoreLocalTransfer") || "null"); } catch { return null; }
+  })();
+  if (saved?.transferId && saved.byteLength === file.size && saved.fileName === file.name) {
+    try {
+      transfer = await requestHistoricalRestore({ action: "resume-local-upload", transferId: saved.transferId });
+      transfer.transferId = saved.transferId;
+    } catch (error) {
+      sessionStorage.removeItem("restoreLocalTransfer");
+      throw new Error(`Le transfert local ne peut plus être repris. ${error.message || ""}`);
+    }
+  } else {
+    if (saved?.transferId) {
+      try {
+        await requestHistoricalRestore({ action: "cancel-local-upload", transferId: saved.transferId });
+      } catch (error) {
+        throw new Error(`Le transfert précédent reste lié à une opération qui doit être reprise ou vérifiée. ${error.message || ""}`);
+      }
+      sessionStorage.removeItem("restoreLocalTransfer");
+    }
+    transfer = await requestHistoricalRestore({
+      action: "begin-local-upload", byteLength: file.size, formatHint: "V96STRM2"
+    });
+    sessionStorage.setItem("restoreLocalTransfer", JSON.stringify({
+      transferId: transfer.transferId, byteLength: file.size, fileName: file.name
+    }));
+  }
+  restoreWizardState.transferId = transfer.transferId;
+  restoreWizardState.uploadCapability = transfer.uploadCapability;
+  const totalBytes = transfer.totalBytes;
+  let sequence = transfer.nextSequence;
+  let offset = transfer.receivedBytes;
+  while (offset < file.size) {
+    if (restoreWizardState.cancelRequested) {
+      await requestHistoricalRestore({ action: "cancel-local-upload", transferId: transfer.transferId }).catch(() => {});
+      sessionStorage.removeItem("restoreLocalTransfer");
+      restoreWizardState.transferId = "";
+      return { cancelled: true };
+    }
+    if (restoreWizardState.pauseRequested) {
+      restoreWizardState.pauseRequested = false;
+      return { paused: true, transferId: transfer.transferId };
+    }
+    const end = Math.min(file.size, offset + transfer.chunkBytes);
+    const bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+    const chunkSha256 = await restoreArchiveDigest(bytes);
+    restoreWizardRender({
+      step: "analyse", title: "Transférer l’archive",
+      subtitle: "Copie locale protégée · aucun contenu métier n’a encore été écrit.",
+      body: `${restoreWizardMessage("Transfert en cours. Chaque bloc est contrôlé avant d’être ajouté.")}<div class="progress-head"><strong>Transfert</strong><span>${Math.floor(offset / totalBytes * 100)} %</span></div><progress class="restore-wizard-progress" value="${offset}" max="${totalBytes}" aria-label="Progression du transfert local"></progress><p>${esc(formatBytes(offset))} sur ${esc(formatBytes(totalBytes))}</p><button class="btn" type="button" id="restoreWizardPauseTransferBtn">Mettre en pause</button>`,
+      footnote: "Scellement physique après le dernier bloc", primary: "", primaryDisabled: true,
+      backHidden: true, focusBody: offset === 0,
+      allowCancelBusy: true, cancelLabel: "Annuler le transfert"
+    });
+    $("restoreWizardBody").querySelector("#restoreWizardPauseTransferBtn").onclick = () => { restoreWizardState.pauseRequested = true; };
+    const result = await requestHistoricalRestore({
+      action: "append-local-upload-chunk", transferId: transfer.transferId,
+      capability: transfer.uploadCapability, sequence, offset,
+      chunkBase64: restoreBytesBase64(bytes), chunkSha256
+    });
+    offset = result.receivedBytes;
+    sequence = result.nextSequence;
+  }
+  if (restoreWizardState.cancelRequested) {
+    await requestHistoricalRestore({ action: "cancel-local-upload", transferId: transfer.transferId }).catch(() => {});
+    sessionStorage.removeItem("restoreLocalTransfer");
+    restoreWizardState.transferId = "";
+    return { cancelled: true };
+  }
+  let sealed;
+  try {
+    sealed = await requestHistoricalRestore({
+      action: "seal-local-upload", transferId: transfer.transferId, capability: transfer.uploadCapability
+    });
+  } catch (error) {
+    await requestHistoricalRestore({ action: "cancel-local-upload", transferId: transfer.transferId }).catch(() => {});
+    sessionStorage.removeItem("restoreLocalTransfer");
+    throw error;
+  }
+  if (restoreWizardState.cancelRequested) {
+    await requestHistoricalRestore({ action: "cancel-local-upload", transferId: transfer.transferId }).catch(() => {});
+    sessionStorage.removeItem("restoreLocalTransfer");
+    restoreWizardState.transferId = "";
+    return { cancelled: true };
+  }
+  if (sealed.status !== "sealed" || sealed.formatDetected !== "V96STRM2") {
+    throw new Error("Le scellement physique n’a pas confirmé le format Streaming v2.");
+  }
+  return { sealed, transferId: transfer.transferId };
+}
+
+async function restoreWizardAnalyze() {
+  const file = restoreWizardState.file;
+  if (!file || !restoreWizardState.format) return;
+  restoreWizardState.mode = $("restoreWizardBody").querySelector('input[name="restoreWizardMode"]:checked')?.value || restoreWizardState.mode;
+  restoreWizardState.passphrase = $("restoreWizardPassphrase")?.value || "";
+  if (restoreWizardState.format === "V96STRM2" && restoreWizardState.passphrase.length < 16) {
+    $("restoreWizardPassphrase")?.setAttribute("aria-invalid", "true");
+    $("restoreWizardPassphrase")?.focus();
+    return;
+  }
+  try {
+    if (restoreWizardState.format === "V96STRM2") {
+      if (file.size > 512 * 1024 * 1024) throw new Error("Cette archive dépasse le plafond physique de 512 Mio.");
+      const upload = await restoreWizardUploadStreaming(file);
+      if (upload.cancelled || restoreWizardState.cancelRequested) {
+        restoreWizardState.cancelRequested = false;
+        restoreWizardState.passphrase = "";
+        return;
+      }
+      if (upload.paused) {
+        restoreWizardState.passphrase = "";
+        restoreWizardRender({
+          step: "selection", title: "Transfert mis en pause",
+          subtitle: "Le transfert peut reprendre avec le même fichier.",
+          body: `${restoreWizardSelectionBody()}${restoreWizardMessage("Aucune écriture métier n’a commencé. Saisissez de nouveau le mot de passe si nécessaire; le fichier temporaire protégé est conservé.", "warning")}`,
+          footnote: "Transfert local en attente de reprise", primary: "Reprendre le transfert",
+          primaryDisabled: false, backHidden: true
+        });
+        $("restoreWizardBody").querySelector("#restoreWizardReplaceBtn").onclick = restoreWizardSelectFile;
+        $("restoreWizardBody").querySelectorAll('input[name="restoreWizardMode"]').forEach(input => {
+          input.onchange = () => { restoreWizardState.mode = input.value; };
+        });
+        return;
+      }
+      restoreWizardRender({
+        step: "analyse", title: "Valider le contenu",
+        subtitle: "Le transfert est scellé physiquement; les contrôles cryptographiques et logiques commencent.",
+        body: `${restoreWizardMessage("Scellement physique confirmé. Vérification logique en cours.")}<progress class="restore-wizard-progress" aria-label="Validation logique en cours"></progress>`,
+        footnote: "Scellement physique réussi · validation logique en cours",
+        primary: "", primaryDisabled: true, backHidden: true
+      });
+      const action = restoreWizardState.mode === "selective"
+        ? "preflight-local-streaming-selective" : "preflight-local-streaming-full";
+      const plan = await requestHistoricalRestore({
+        action, transferId: upload.transferId, passphrase: restoreWizardState.passphrase
+      });
+      restoreWizardState.passphrase = "";
+      $("restoreWizardPassphrase") && ($("restoreWizardPassphrase").value = "");
+      restoreWizardState.operation = { ...plan, format: "V96STRM2", mode: restoreWizardState.mode };
+      if (restoreWizardState.mode === "selective") await restoreWizardShowSelectivePlan(plan);
+      else restoreWizardShowFullPlan(plan);
+      return;
+    }
+    if (restoreWizardState.mode === "selective") {
+      await prepareV6Restore(file, restoreWizardState.manifest);
+      return;
+    }
+    restoreWizardState.phase = "analyse";
+    await prepareV6Restore(file, restoreWizardState.manifest);
+  } catch (error) {
+    restoreWizardState.storageTask = null;
+    if (restoreWizardState.cancelRequested) {
+      restoreWizardState.cancelRequested = false;
+      return;
+    }
+    restoreWizardState.passphrase = "";
+    $("restoreWizardPassphrase") && ($("restoreWizardPassphrase").value = "");
+    restoreWizardRender({
+      step: "analyse", title: "Analyse arrêtée",
+      subtitle: "Le problème est survenu avant ou pendant la validation.",
+      body: `${restoreWizardMessage(error.message || "Impossible d’analyser cette archive.", "danger")}<p class="small-note">${restoreWizardState.operation ? "Aucune donnée modifiée." : "Si le transfert a été interrompu, la reprise reste possible pendant sa durée de conservation."}</p>`,
+      footnote: restoreWizardState.operation ? "Blocage avant écriture" : "Aucune donnée métier modifiée",
+      primary: "Choisir une autre archive", primaryDisabled: false, backHidden: true
+    });
+    restoreWizardState.view = "choose-file";
+  }
+}
+
+function restoreWizardArchiveMetricsMarkup(plan = {}) {
+  const metrics = restoreWizardState.archiveMetrics || {};
+  const numeric = value => value == null || value === "" ? NaN : Number(value);
+  const physicalBytes = numeric(plan.physicalBytes ?? metrics.physicalBytes ?? restoreWizardState.file?.size);
+  const logicalBytes = numeric(plan.logicalBytes ?? plan.integrity?.expandedBytes ?? metrics.logicalBytes);
+  const logicalLimitBytes = numeric(plan.logicalLimitBytes ?? metrics.logicalLimitBytes);
+  const shown = value => Number.isSafeInteger(value) && value >= 0 ? esc(formatBytes(value)) : "À vérifier";
+  return `<div class="restore-wizard-stats restore-wizard-measurements"><div class="restore-wizard-stat"><strong>${shown(physicalBytes)}</strong><span>Archive transmise</span></div><div class="restore-wizard-stat"><strong>${shown(logicalBytes)}</strong><span>Contenu après décompression</span></div><div class="restore-wizard-stat"><strong>${shown(logicalLimitBytes)}</strong><span>Limite du parcours</span></div></div>`;
+}
+
+const restoreWizardCollectionNames = Object.freeze({
+  "collection-scope": "Périmètre d’archive",
+  people: "Personne", families: "Famille", trees: "Arbre", documents: "Document",
+  tasks: "Recherche", sourceDocuments: "Source", sourceRevisions: "Version de source",
+  transcriptionHeads: "Transcription", transcriptionRevisions: "Version de transcription",
+  genealogyFacts: "Information généalogique", genealogyFactRevisions: "Version d’information",
+  genealogyAssertions: "Affirmation", genealogyAssertionRevisions: "Version d’affirmation",
+  genealogyProofs: "Justificatif", genealogyProofRevisions: "Version de justificatif",
+  factConclusions: "Conclusion", conclusionRevisions: "Version de conclusion",
+  genealogyEvents: "Événement", genealogyProposals: "Proposition",
+  genealogyNotifications: "Notification", documentPersonMentions: "Mention",
+  documentPersonMentionKeys: "Clé de mention", documentChunks: "Fragment de document"
+});
+
+const restoreWizardPhaseNames = Object.freeze({
+  arbres: "Arbres",
+  "personnes-et-relations": "Personnes et familles",
+  "documents-et-tâches": "Documents et recherches",
+  "révisions-officielles": "Versions conservées",
+  événements: "Événements",
+  "têtes-officielles": "Sources et informations",
+  "mentions-documentaires": "Mentions dans les documents",
+  collaboration: "Collaboration"
+});
+
+const restoreWizardReasonNames = Object.freeze({
+  dependency: "Dépend d’un élément absent, différent ou exclu",
+  "atomic-group-too-large": "Groupe lié trop important pour être traité ensemble",
+  "user-excluded": "Écarté dans la sélection actuelle",
+  "already-identical": "Déjà présent à l’identique",
+  "divergent-preserved": "Différent de la sauvegarde; conservé sans remplacement",
+  "scope-limited": "Hors du périmètre sélectionné"
+});
+
+async function restoreWizardShowSelectivePlan(plan, offset = 0) {
+  const operation = restoreWizardState.operation || plan;
+  const page = await requestHistoricalRestore({
+    action: "get-selective-plan-page", operationId: operation.operationId,
+    planSha256: operation.planSha256, offset, limit: restoreWizardState.pageSize
+  });
+  restoreWizardState.selectivePage = page;
+  restoreWizardState.pageIndex = offset;
+  const categoryLabels = [
+    ["recoverable", "À récupérer"], ["identical", "Identiques"],
+    ["preservedDivergent", "Divergents préservés"], ["blocked", "Bloqués avant écriture"],
+    ["excluded", "Exclus"]
+  ];
+  const stats = categoryLabels.map(([key, label]) =>
+    `<div class="restore-wizard-stat"><strong>${Number(page.categories?.[key]) || 0}</strong><span>${label}</span></div>`).join("");
+  const noCreates = Number(operation.counts?.create || 0) === 0;
+  const rows = page.items.map(item => {
+    const identity = item.identity || item.label || "";
+    const [collection, ...recordId] = identity.split("/");
+    const kind = restoreWizardCollectionNames[item.kind] || restoreWizardCollectionNames[collection] || item.kind || "Élément";
+    const readableIdentity = recordId.length ? recordId.join("/") : "";
+    const title = kind;
+    const reason = item.reasonText || restoreWizardReasonNames[item.reasonCode] || "Détail à vérifier";
+    const technicalDetails = readableIdentity
+      ? `<details class="restore-plan-item-details"><summary>Détails techniques</summary><code>${esc(`${collection}/${readableIdentity}`)}</code></details>`
+      : "";
+    const checkbox = item.selectable
+      ? `<input type="checkbox" data-plan-item="${esc(item.itemKey)}" ${item.selected ? "checked" : ""} aria-label="${esc(`${item.selected ? "Exclure" : "Inclure"} ${title}`)}">`
+      : "";
+    return `<label class="restore-plan-item">${checkbox}<span><strong>${esc(title)}</strong><small>${esc(reason)}${item.dependencyCount ? ` · ${item.dependencyCount} dépendance(s)` : ""}</small>${technicalDetails}</span></label>`;
+  }).join("");
+  const passwordField = restoreWizardState.format === "V96STRM2"
+    ? `<label class="restore-wizard-field">Mot de passe de la sauvegarde<input class="field" id="restoreWizardPassphrase" type="password" autocomplete="new-password" spellcheck="false"><span class="profile-help">À saisir de nouveau pour confirmer; il n’est pas mémorisé.</span></label>`
+    : "";
+  const pageNav = `<div class="restore-wizard-actions"><button class="btn" type="button" id="restoreWizardPreviousPageBtn" ${offset <= 0 ? "disabled" : ""}>Précédent</button><span class="profile-help">Éléments ${page.items.length ? offset + 1 : 0} à ${offset + page.items.length} · ${Number(page.categories?.totalAnalyzed) || 0} au total</span><button class="btn" type="button" id="restoreWizardNextPageBtn" ${page.nextOffset == null ? "disabled" : ""}>Suivant</button></div>`;
+  restoreWizardRender({
+    step: "preparation", title: "Choisir les éléments à récupérer",
+    subtitle: "Les changements de sélection recalculent les dépendances et invalident la confirmation précédente.",
+    body: `${restoreWizardMessage(noCreates ? "Aucune création compatible n’est prévue. Ce plan ne peut pas être exécuté." : "Aucun élément n’est encore écrit. Les cases ne sont proposées que pour les éléments sélectionnables.", noCreates ? "warning" : "info")}${restoreWizardArchiveMetricsMarkup(operation)}<div class="restore-wizard-stats">${stats}</div><div class="restore-plan-list">${rows || "<p>Aucun élément dans ce plan.</p>"}</div>${pageNav}${passwordField}<label class="restore-wizard-check"><input type="checkbox" id="restoreWizardConfirmCheck" ${noCreates ? "disabled" : ""}><span>J’ai vérifié et confirme ce plan et ses choix.</span></label>`,
+    footnote: "Plan paginé · aucune donnée modifiée",
+    primary: "Confirmer et restaurer", primaryDisabled: true
+  });
+  const confirm = $("restoreWizardBody").querySelector("#restoreWizardConfirmCheck");
+  confirm.onchange = () => { $("restoreWizardPrimaryBtn").disabled = !confirm.checked || noCreates; };
+  $("restoreWizardBody").querySelectorAll("[data-plan-item]").forEach(input => {
+    input.onchange = async () => {
+      input.disabled = true;
+      confirm.checked = false;
+      $("restoreWizardPrimaryBtn").disabled = true;
+      try {
+        const updated = await requestHistoricalRestore({
+          action: "update-selective-selection", operationId: operation.operationId,
+          expectedPlanSha256: operation.planSha256,
+          expectedSelectionRevision: operation.selectionRevision || 0,
+          changes: [{ itemKey: input.dataset.planItem, selected: input.checked }]
+        });
+        restoreWizardState.operation = { ...operation, ...updated };
+        await restoreWizardShowSelectivePlan(updated, offset);
+      } catch (error) {
+        restoreWizardRender({
+          step: "preparation", title: "Le plan a changé",
+          subtitle: "La destination ou une autre sélection a évolué.",
+          body: restoreWizardMessage(error.message || "Analyse requise à nouveau.", "danger"),
+          footnote: "Aucune donnée modifiée par cette sélection",
+          primary: "Choisir une autre archive", primaryDisabled: false, backHidden: true
+        });
+        restoreWizardState.view = "choose-file";
+      }
+    };
+  });
+  $("restoreWizardBody").querySelector("#restoreWizardPreviousPageBtn").onclick = () => restoreWizardShowSelectivePlan(page, Math.max(0, offset - restoreWizardState.pageSize));
+  $("restoreWizardBody").querySelector("#restoreWizardNextPageBtn").onclick = () => page.nextOffset != null && restoreWizardShowSelectivePlan(page, page.nextOffset);
+}
+
+function restoreWizardShowFullPlan(plan) {
+  restoreWizardState.operation = { ...plan, mode: "full", format: plan.archiveFormat || "V6-ZIP" };
+  const phases = (plan.phases || []).map(phase => `<div class="restore-wizard-stat"><strong>${Number(phase.count) || 0}</strong><span>${esc(restoreWizardPhaseNames[phase.name] || "Autres éléments")}</span></div>`).join("");
+  const streaming = restoreWizardState.format === "V96STRM2" || plan.archiveFormat === "V96STRM2";
+  const matched = Number(plan.destinationMatchedCount) || 0;
+  const destinationSummary = matched > 0
+    ? `La comparaison de destination a retrouvé ${matched} version(s) identique(s), qui seront préservées.`
+    : "La comparaison de destination confirme qu’aucun élément existant ne sera écrasé.";
+  const planSummary = streaming
+    ? `Validation cryptographique et logique terminée. ${destinationSummary} La capture Streaming v2 n’est pas atomique.`
+    : `Archive vérifiée par le serveur. ${destinationSummary}`;
+  const excludedScopes = Object.entries(plan.collectionScopes || {}).filter(([, scope]) => scope !== "all")
+    .map(([name, scope]) => `<li>${esc(restoreWizardCollectionNames[name] || name)} · ${esc(scope)}</li>`).join("");
+  const warnings = [...(plan.completeness?.warnings || []), ...(plan.warnings || [])]
+    .map(item => `<li>${esc(item.message || item.code || "Limite signalée dans l’archive.")}</li>`).join("");
+  restoreWizardRender({
+    step: "preparation", title: "Vérifier la restauration complète",
+    subtitle: "Reconstruction dans l’environnement local isolé; aucune donnée existante ne sera écrasée.",
+    body: `${restoreWizardMessage(planSummary)}${restoreWizardArchiveMetricsMarkup(plan)}<div class="restore-wizard-stats">${phases}</div><div class="restore-wizard-stats"><div class="restore-wizard-stat"><strong>${matched}</strong><span>Versions préservées</span></div><div class="restore-wizard-stat"><strong>Oui</strong><span>Aucune donnée modifiée</span></div></div><p><strong>${Number(plan.objectCount) || 0}</strong> éléments · <strong>${Number(plan.assetCount) || 0}</strong> fichiers</p>${excludedScopes ? `<h4 class="section-title">Exclusions</h4><ul>${excludedScopes}</ul>` : ""}${warnings ? `<h4 class="section-title">Réserves de l’archive</h4><ul>${warnings}</ul>` : ""}${streaming ? `<label class="restore-wizard-field">Mot de passe de la sauvegarde<input class="field" id="restoreWizardPassphrase" type="password" autocomplete="new-password" spellcheck="false"></label>` : ""}<label class="restore-wizard-check"><input type="checkbox" id="restoreWizardConfirmCheck"><span>Je confirme cette restauration complète dans l’environnement isolé, sans écrasement implicite.</span></label>`,
+    footnote: "Analyse terminée · rien n’a été écrit", primary: "Confirmer et restaurer"
+  });
+  $("restoreWizardBody").querySelector("#restoreWizardConfirmCheck").onchange = event => {
+    $("restoreWizardPrimaryBtn").disabled = !event.currentTarget.checked;
+  };
+}
+
+function restoreWizardShowResult(message, tone, details = "") {
+  restoreWizardState.phase = "resultat";
+  restoreWizardRender({
+    step: "resultat", title: tone === "success" ? "Résultat vérifié" : tone === "warning" ? "Restauration interrompue" : "Restauration arrêtée",
+    subtitle: tone === "success" ? "La vérification après écriture est terminée." : "L’état confirmé par le serveur est conservé.",
+    body: `${restoreWizardMessage(message, tone)}${details ? `<div class="restore-wizard-stats">${details}</div>` : ""}`,
+    footnote: tone === "success" ? "Vérification effective terminée" : "Les écritures éventuelles ne sont pas annulées",
+    primary: "Fermer", primaryDisabled: false, backHidden: true, cancelHidden: true, closeHidden: true
+  });
+  if (tone === "success") {
+    const releaseButton = document.createElement("button");
+    releaseButton.className = "btn";
+    releaseButton.type = "button";
+    releaseButton.id = "restoreWizardReleaseCheckBtn";
+    releaseButton.textContent = "Vérifier la réactivation";
+    $("restoreWizardBody").append(releaseButton);
+    releaseButton.onclick = restoreWizardCheckRelease;
+  }
+}
+
+function restoreWizardBuildResultSummary(result, operation, selective) {
+  const count = Number(result.verifiedCount ?? result.restoredCount) || 0;
+  const preservedCount = Number(operation.destinationMatchedCount) || 0;
+  const excludedCount = Number(operation.categories?.excluded) || 0;
+  const warnings = [...(operation.completeness?.warnings || []), ...(operation.warnings || [])];
+  const warningMessages = [...new Set(warnings.map(item => item.message || "Une réserve de l’archive est à examiner.").filter(Boolean))];
+  const creationSummary = selective
+    ? `<div class="restore-wizard-stat"><strong>${Number(result.executedGroups) || 0}</strong><span>Groupes exécutés</span></div>`
+    : `<div class="restore-wizard-stat"><strong>${Number(result.createdCount) || 0}</strong><span>Éléments créés</span></div>`;
+  const resultWarnings = warningMessages.length
+    ? `<section class="restore-wizard-result-notes"><h4>Réserves à garder en tête</h4><ul>${warningMessages.map(item => `<li>${esc(item)}</li>`).join("")}</ul></section>`
+    : "";
+  const details = `${creationSummary}<div class="restore-wizard-stat"><strong>${count}</strong><span>Éléments vérifiés</span></div><div class="restore-wizard-stat"><strong>${preservedCount}</strong><span>Versions déjà présentes</span></div>${excludedCount ? `<div class="restore-wizard-stat"><strong>${excludedCount}</strong><span>Éléments exclus</span></div>` : ""}<div class="restore-wizard-stat"><strong>Non</strong><span>Aucune donnée supprimée</span></div>${resultWarnings}`;
+  return {
+    count,
+    details,
+    message: `${count === 1 ? "1 élément a été relu" : `${count} éléments ont été relus`} indépendamment après écriture. Les modifications restent bloquées jusqu’à une réactivation distincte et autorisée.${excludedCount ? ` ${excludedCount === 1 ? "1 élément reste exclu" : `${excludedCount} éléments restent exclus`} du plan.` : ""}`
+  };
+}
+
+async function restoreWizardExecute() {
+  const operation = restoreWizardState.operation;
+  const check = $("restoreWizardBody").querySelector("#restoreWizardConfirmCheck");
+  if (!operation || !check?.checked) return;
+  const passphrase = $("restoreWizardPassphrase")?.value || "";
+  if (operation.format === "V96STRM2" && passphrase.length < 16) {
+    $("restoreWizardPassphrase")?.setAttribute("aria-invalid", "true");
+    $("restoreWizardPassphrase")?.focus();
+    return;
+  }
+  const selective = operation.mode === "selective";
+  const streaming = operation.format === "V96STRM2";
+  const action = selective
+    ? streaming ? "execute-local-streaming-selective" : "execute-selective"
+    : streaming ? "execute-local-streaming-full" : "execute";
+  const payload = {
+    action, operationId: operation.operationId,
+    confirmationToken: operation.confirmationToken,
+    confirmed: true,
+    ...(streaming ? { transferId: operation.transferId || restoreWizardState.transferId, passphrase }
+      : selective && !operation.storageSourceOperationId ? { archiveBase64: restoreWizardState.archiveBase64 } : {})
+  };
+  restoreWizardState.passphrase = "";
+  $("restoreWizardPassphrase") && ($("restoreWizardPassphrase").value = "");
+  restoreWizardState.executing = true;
+  restoreWizardRender({
+    step: "resultat", title: "Restauration en cours",
+    subtitle: "L’exécution et la vérification finale sont suivies séparément.",
+    body: `${restoreWizardMessage("Aucune réussite ne sera annoncée avant les contrôles du serveur.")}<p id="restoreWizardExecutionProgress" role="status" aria-live="polite">Préparation de l’exécution…</p><progress class="restore-wizard-progress" id="restoreWizardExecutionProgressBar" aria-label="Progression des écritures"></progress>`,
+    footnote: "En cours · ne pas fermer cette fenêtre", primary: "", primaryDisabled: true, backHidden: true, cancelLabel: "En cours"
+  });
+  let finished = false;
+  const readStatus = () => requestHistoricalRestore({
+    action: selective ? "status-selective" : "status", operationId: operation.operationId
+  });
+  const poll = (async () => {
+    while (!finished) {
+      await new Promise(resolve => window.setTimeout(resolve, 900));
+      if (finished) break;
+      try {
+        const status = await readStatus();
+        const progress = $("restoreWizardExecutionProgress");
+        const bar = $("restoreWizardExecutionProgressBar");
+        if (progress) {
+          const current = selective ? Number(status.nextGroup || 0) : Number(status.restoredCount || 0);
+          const total = selective ? Number(status.groupCount || 0) : Number(operation.objectCount || 0);
+          progress.textContent = selective
+            ? `Groupes confirmés : ${current} sur ${total}.`
+            : `${current} élément(s) créé(s) ou déjà identiques${status.phase ? ` · ${status.phase}` : ""}.`;
+          if (bar && total > 0) {
+            bar.max = total;
+            bar.value = Math.min(current, total);
+            bar.setAttribute("aria-valuenow", String(bar.value));
+          }
+        }
+      } catch { /* La réponse finale de la callable fait autorité. */ }
+    }
+  })();
+  try {
+    const result = await requestHistoricalRestore(payload);
+    finished = true;
+    await poll;
+    const verified = ["verified", "succeeded"].includes(result.status)
+      && Number.isFinite(Number(result.verifiedCount ?? result.restoredCount));
+    if (!verified) throw new Error("Le serveur n’a pas confirmé la vérification finale.");
+    sessionStorage.removeItem("historicalRestoreOperation");
+    sessionStorage.removeItem("restoreLocalTransfer");
+    restoreWizardState.uploadCapability = "";
+    restoreWizardState.passphrase = "";
+    const summary = restoreWizardBuildResultSummary(result, operation, selective);
+    const count = summary.count;
+    restoreWizardShowResult(summary.message, "success", summary.details);
+    restoreWizardState.executing = false;
+    toast("Restauration vérifiée.", "success");
+  } catch (error) {
+    finished = true;
+    await poll;
+    let status = null;
+    try { status = await readStatus(); } catch {}
+    const createdCount = Number(status?.createdCount || 0);
+    const knownWrites = selective ? Number(status?.nextGroup || 0) > 0 : createdCount > 0;
+    const executionStarted = selective
+      ? Number(status?.nextGroup || 0) > 0
+      : Number(status?.completedBatches || 0) > 0 || status?.status === "interrupted";
+    const writeStateUnknown = !selective && executionStarted && status?.createdCount === undefined && createdCount === 0;
+    restoreWizardShowResult(
+      `${knownWrites ? selective ? `${Number(status?.nextGroup)} groupe(s) atomique(s) confirmé(s) avant l’interruption.` : `${createdCount} élément(s) créé(s) confirmé(s) avant l’interruption.` : writeStateUnknown ? "L’exécution a commencé, mais le nombre d’écritures nouvelles n’est pas confirmé." : "Aucune écriture métier n’est confirmée."} ${error.message || "La restauration est interrompue."} Les données partielles éventuelles sont conservées; une reprise doit utiliser la même archive.`,
+      knownWrites || writeStateUnknown ? "danger" : "warning",
+      `<div class="restore-wizard-stat"><strong>${knownWrites ? selective ? Number(status?.nextGroup) : createdCount : writeStateUnknown ? "À vérifier" : "0"}</strong><span>${knownWrites ? selective ? "Groupes confirmés" : "Éléments créés confirmés" : writeStateUnknown ? "Statut d’écriture incertain" : "Aucune donnée modifiée"}</span></div>`);
+    if (status && ["prepared", "interrupted"].includes(status.status)) {
+      const resumeButton = document.createElement("button");
+      resumeButton.className = "btn primary";
+      resumeButton.type = "button";
+      resumeButton.textContent = "Reprendre cette opération";
+      $("restoreWizardBody").append(resumeButton);
+      resumeButton.onclick = restoreWizardResume;
+    }
+    restoreWizardState.executing = false;
+    toast(knownWrites || writeStateUnknown ? "Restauration interrompue; réactivation indisponible." : "Restauration arrêtée avant écriture.", "error");
+  }
+}
+
+async function restoreWizardCheckRelease() {
+  const operationId = restoreWizardState.operation?.operationId;
+  if (!operationId) return;
+  restoreWizardState.view = "release-status";
+  restoreWizardRender({
+    step: "resultat", title: "Vérifier la réactivation",
+    subtitle: "Consultation en lecture seule; aucune libération du gel n’est effectuée ici.",
+    body: `${restoreWizardMessage("Lecture du statut autoritatif…")}<progress class="restore-wizard-progress" aria-label="Vérification en cours"></progress>`,
+    footnote: "Aucune réactivation automatique", primary: "", primaryDisabled: true, backHidden: true
+  });
+  try {
+    const status = await requestHistoricalRestore({ action: "release-status", operationId });
+    restoreWizardState.releaseStatus = status;
+    const reasonText = (status.reasonCodes || []).join(" · ") || "Aucune anomalie signalée.";
+    restoreWizardRender({
+      step: "resultat", title: "Statut de réactivation",
+      subtitle: "Cette consultation ne libère pas le gel.",
+      body: `${restoreWizardMessage(status.eligible ? "La vérification en lecture seule indique que l’opération peut être soumise à une réactivation explicite." : "La réactivation est refusée par le statut actuel.", status.eligible ? "warning" : "danger")}<p>État : <strong>${esc(status.status)}</strong> · écritures observées : ${status.writesObserved ? "oui" : "non"} · anomalies ouvertes : ${Number(status.unresolvedAnomalyCount) || 0}</p><p>${esc(reasonText)}</p>${status.eligible ? `<label class="restore-wizard-check"><input type="checkbox" id="restoreWizardReleaseConfirm"><span>Je demande explicitement la réactivation de cette opération.</span></label>` : ""}`,
+      footnote: "Action distincte · nouvelle vérification serveur requise",
+      primary: status.eligible ? "Demander la réactivation" : "Fermer",
+      primaryDisabled: status.eligible, backHidden: true
+    });
+    const check = $("restoreWizardBody").querySelector("#restoreWizardReleaseConfirm");
+    if (check) check.onchange = () => { $("restoreWizardPrimaryBtn").disabled = !check.checked; };
+    restoreWizardState.view = "release-status";
+  } catch (error) {
+    restoreWizardShowResult(error.message || "Consultation refusée.", "danger");
+  }
+}
+
+async function restoreWizardRelease() {
+  const check = $("restoreWizardBody").querySelector("#restoreWizardReleaseConfirm");
+  if (!restoreWizardState.releaseStatus?.eligible || !check?.checked) return;
+  restoreWizardRender({
+    step: "resultat", title: "Demande de réactivation",
+    subtitle: "L’autorisation et l’état du gel sont vérifiés de nouveau côté serveur.",
+    body: `${restoreWizardMessage("La demande est transmise à la décision transactionnelle.")}<progress class="restore-wizard-progress" aria-label="Demande en cours"></progress>`,
+    footnote: "Aucune réactivation automatique", primary: "", primaryDisabled: true, backHidden: true
+  });
+  try {
+    const result = await requestHistoricalRestore({
+      action: "release-freeze", operationId: restoreWizardState.operation.operationId,
+      confirmed: true
+    });
+    restoreWizardState.releaseStatus = null;
+    restoreWizardRender({
+      step: "resultat", title: result.alreadyReleased ? "Aucun gel actif" : "Réactivation effectuée",
+      subtitle: "La décision transactionnelle du serveur est terminée.",
+      body: restoreWizardMessage(result.alreadyReleased
+        ? "Aucun gel actif pour cette opération."
+        : "Le gel a été libéré après nouvelle vérification des droits, du journal et du bail.", "success"),
+      footnote: "Réactivation explicite confirmée", primary: "Fermer", backHidden: true
+    });
+  } catch (error) {
+    restoreWizardShowResult(error.message || "Réactivation refusée après nouvelle vérification.", "danger");
+  }
+}
+
+async function restoreWizardResume() {
+  const operation = restoreWizardState.operation;
+  if (!operation || !restoreWizardState.file) return;
+  const selective = operation.mode === "selective";
+  const streaming = operation.format === "V96STRM2";
+  const action = selective
+    ? streaming ? "resume-local-streaming-selective" : "resume-selective"
+    : streaming ? "resume-local-streaming-full" : "resume";
+  try {
+    const resumed = await requestHistoricalRestore({ action, operationId: operation.operationId });
+    restoreWizardState.operation = { ...operation, ...resumed };
+    const count = selective ? Number(resumed.nextGroup || 0) : Number(resumed.createdCount || 0);
+    restoreWizardRender({
+      step: "preparation", title: "Reprendre la restauration",
+      subtitle: "Même opération, même archive; le serveur a relu son point de reprise.",
+      body: `${restoreWizardMessage(`${count} ${selective ? "groupe(s) atomique(s)" : "version(s) créée(s)"} confirmé(s). Les éléments déjà écrits sont conservés; aucune suppression n’a lieu.`, "warning")}${streaming ? `<label class="restore-wizard-field">Mot de passe de la sauvegarde<input class="field" id="restoreWizardPassphrase" type="password" autocomplete="new-password" spellcheck="false"></label>` : ""}<label class="restore-wizard-check"><input type="checkbox" id="restoreWizardConfirmCheck"><span>Je confirme la reprise de cette même archive et de cette opération.</span></label>`,
+      footnote: "Reprise · aucune nouvelle opération",
+      primary: "Reprendre", primaryDisabled: true, backHidden: true
+    });
+    $("restoreWizardBody").querySelector("#restoreWizardConfirmCheck").onchange = event => {
+      $("restoreWizardPrimaryBtn").disabled = !event.currentTarget.checked;
+    };
+  } catch (error) {
+    restoreWizardShowResult(error.message || "Cette opération ne peut plus être reprise.", "danger");
+  }
+}
+
 async function restoreArchiveDigest(bytes) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return [...digest].map(value => value.toString(16).padStart(2, "0")).join("");
@@ -20794,86 +21490,52 @@ async function requestHistoricalRestore(payload) {
 
 function showV6RestorePlan(plan) {
   pendingHistoricalRestore = { ...plan };
+  restoreWizardState.operation = { ...plan, format: "V6-ZIP", mode: "full" };
   sessionStorage.setItem("historicalRestoreOperation", JSON.stringify({
     operationId: plan.operationId,
-    confirmationToken: plan.confirmationToken,
     archiveSha256: plan.archiveSha256
   }));
-  const warningRows = [
-    ...(plan.completeness?.warnings || []),
-    ...(plan.warnings || [])
-  ];
-  const warnings = warningRows.map(item => `<li><strong>${esc(item.code || "AVERTISSEMENT")}</strong> · ${esc(item.message || "Limite déclarée dans l’archive.")}</li>`).join("");
-  const collections = Object.entries(plan.collectionScopes || {})
-    .filter(([, scope]) => scope !== "all")
-    .map(([name, scope]) => `<li>${esc(name)} · ${esc(scope)}</li>`).join("");
-  const phases = (plan.phases || []).map(phase => `<li>${esc(phase.name)} · ${Number(phase.count) || 0} objet(s)</li>`).join("");
-  $("restorePreviewContent").innerHTML = `<p><strong>Prévalidation serveur · archive v${esc(plan.archiveVersion)}</strong></p>
-    <p>Empreinte ZIP SHA-256 : <code>${esc(plan.archiveSha256)}</code></p>
-    <p>Objets : ${Number(plan.objectCount) || 0} · fichiers : ${Number(plan.assetCount) || 0} · provenance : ${esc(plan.sourceProvenance || "non authentifiée")}.</p>
-    <p><strong>Capture non atomique :</strong> la cohérence globale entre lectures n’est pas garantie. Les références et fichiers ont été vérifiés par le serveur ; l’empreinte ne certifie pas l’authenticité de l’origine.</p>
-    ${collections ? `<h4>Périmètre filtré</h4><ul>${collections}</ul>` : ""}
-    ${warnings ? `<h4>Réserves de capture / manifeste</h4><ul>${warnings}</ul>` : ""}
-    <h4>Étapes d’exécution</h4><ol>${phases}</ol>
-    <p>La destination est déterminée côté serveur et doit être vide. Toute collision bloque l’opération ; aucun remplacement ni fusion n’est proposé.</p>
-    <label class="restore-confirm-row"><input type="checkbox" id="restoreConfirmCheck"> Je confirme la restauration de cette archive exacte dans la destination locale isolée.</label>
-    <button class="btn primary" type="button" id="executeHistoricalRestoreBtn" disabled>Restaurer cette archive</button>
-    <p id="historicalRestoreProgress" role="status" aria-live="polite">Prévalidation terminée sans écriture métier.</p>`;
-  if (!$("restorePreviewDialog").open) $("restorePreviewDialog").showModal();
-  const check = $("restoreConfirmCheck");
-  const execute = $("executeHistoricalRestoreBtn");
-  const progress = $("historicalRestoreProgress");
-  check.onchange = () => { execute.disabled = !check.checked; };
-  execute.onclick = async () => {
-    if (!pendingHistoricalRestore || !check.checked) return;
-    execute.disabled = true;
-    execute.textContent = "Restauration en cours…";
-    progress.textContent = "Restauration en cours · vérification create-only des lots…";
-    let finished = false;
-    const execution = requestHistoricalRestore({
-      action: "execute",
-      operationId: pendingHistoricalRestore.operationId,
-      confirmationToken: pendingHistoricalRestore.confirmationToken,
-      confirmed: true
-    });
-    const poll = (async () => {
-      while (!finished) {
-        await new Promise(resolve => window.setTimeout(resolve, 1100));
-        if (finished) break;
-        try {
-          const status = await requestHistoricalRestore({ action: "status", operationId: pendingHistoricalRestore.operationId });
-          const stage = status.phase ? ` · ${status.phase}` : "";
-          progress.textContent = `${status.status === "interrupted" ? "Interrompue — reprise possible" : "Restauration en cours"} · ${Number(status.restoredCount) || 0} objet(s) vérifié(s)${stage}.`;
-        } catch { /* l’appel d’exécution fournit l’erreur autoritative */ }
-      }
-    })();
-    try {
-      const result = await execution;
-      finished = true;
-      await poll;
-      progress.textContent = `Restauration vérifiée · ${Number(result.restoredCount) || 0} objet(s) relus et identiques.`;
-      execute.textContent = "Restauration vérifiée";
-      execute.disabled = true;
-      sessionStorage.removeItem("historicalRestoreOperation");
-      pendingHistoricalRestore = null;
-      toast("Restauration terminée et vérifiée.", "success");
-    } catch (error) {
-      finished = true;
-      await poll;
-      progress.textContent = `${error.message || "Restauration interrompue."} Les données partielles sont conservées ; sélectionnez à nouveau la même archive pour reprendre.`;
-      execute.textContent = "Reprendre la restauration";
-      execute.disabled = true;
-      check.checked = false;
-      pendingHistoricalRestore = null;
-      $("restorePreviewDialog").close();
-      toast("Restauration interrompue. Sélectionnez de nouveau la même archive pour reprendre.", "error");
-    }
-  };
+  restoreWizardShowFullPlan(plan);
 }
 
 async function prepareV6Restore(file, rawManifest) {
   if (file.size > 100 * 1024 * 1024) throw new Error("Archive supérieure à la capacité actuellement qualifiée de 100 Mio.");
   const digest = await restoreArchiveDigest(new Uint8Array(await file.arrayBuffer()));
+  if (restoreWizardState.mode === "selective") {
+    const savedSelective = (() => {
+      try { return JSON.parse(sessionStorage.getItem("historicalSelectiveRestoreOperation") || "null"); } catch { return null; }
+    })();
+    if (savedSelective?.archiveSha256 === digest && savedSelective.operationId) {
+      try {
+        const status = await requestHistoricalRestore({ action: "status-selective", operationId: savedSelective.operationId });
+        if (["succeeded", "verified"].includes(status.status)) {
+          restoreWizardState.operation = { ...status, format: "V6-ZIP", mode: "selective" };
+          restoreWizardShowResult("Cette opération a déjà été vérifiée. Aucune nouvelle écriture n’est lancée.", "success");
+          return;
+        }
+        if (["prepared", "interrupted"].includes(status.status)) {
+          const resumed = await requestHistoricalRestore({ action: "resume-selective", operationId: savedSelective.operationId });
+          restoreWizardState.operation = {
+            ...status, ...resumed, format: "V6-ZIP", mode: "selective",
+            storageSourceOperationId: status.storageSourceOperationId || savedSelective.sourceOperationId
+          };
+          if (status.status === "interrupted") await restoreWizardResume();
+          else await restoreWizardShowSelectivePlan(restoreWizardState.operation);
+          return;
+        }
+      } catch {
+        // Une opération non reprenable est abandonnée ci-dessous si son transfert source est encore libre.
+      }
+    }
+    if (savedSelective?.sourceOperationId) {
+      try {
+        await requestHistoricalRestore({ action: "cancel", operationId: savedSelective.sourceOperationId });
+      } catch (error) {
+        throw new Error(`L’archive précédente reste liée à une opération qui doit être reprise ou vérifiée. ${error.message || ""}`);
+      }
+    }
+    sessionStorage.removeItem("historicalSelectiveRestoreOperation");
+  }
   const savedOperation = (() => {
     try { return JSON.parse(sessionStorage.getItem("historicalRestoreOperation") || "null"); } catch { return null; }
   })();
@@ -20887,21 +21549,38 @@ async function prepareV6Restore(file, rawManifest) {
       }
     } catch { /* Une opération expirée sera remplacée par un nouveau transfert. */ }
   }
-  const button = $("importBtn");
   if (resume) {
-    button.innerHTML = '… <span class="label">Vérification de la reprise</span>';
+    restoreWizardRender({
+      step: "analyse", title: "Reprendre la restauration V6",
+      subtitle: "L’archive et le point de reprise sont vérifiés par le serveur.",
+      body: `${restoreWizardMessage("Vérification de la reprise…")}<progress class="restore-wizard-progress" aria-label="Vérification en cours"></progress>`,
+      footnote: "Aucune nouvelle opération créée", primary: "", primaryDisabled: true, backHidden: true
+    });
     const plan = await requestHistoricalRestore({ action: "resume", operationId: savedOperation.operationId });
     showV6RestorePlan(plan);
     return;
   }
 
-  button.innerHTML = '… <span class="label">Préparation du transfert</span>';
+  restoreWizardRender({
+    step: "analyse", title: "Transférer l’archive V6",
+    subtitle: "Le transport existant est utilisé; aucune donnée métier n’a encore été écrite.",
+    body: `${restoreWizardMessage("Préparation du transfert sécurisé.")}<div class="progress-head"><strong>Transfert</strong><span id="restoreWizardTransferPercent">0 %</span></div><progress class="restore-wizard-progress" id="restoreWizardTransferProgress" value="0" max="${file.size}" aria-label="Progression du transfert V6"></progress><button class="btn" type="button" id="restoreWizardPauseV6Btn">Mettre en pause</button>`,
+    footnote: "Analyse après transfert", primary: "", primaryDisabled: true, backHidden: true,
+    allowCancelBusy: true, cancelLabel: "Annuler le transfert"
+  });
   const operation = await requestHistoricalRestore({ action: "start-upload" });
-  sessionStorage.setItem("historicalRestoreOperation", JSON.stringify({
-    operationId: operation.operationId,
-    storageObjectPath: operation.storageObjectPath,
-    archiveSha256: digest
-  }));
+  if (restoreWizardState.mode === "selective") {
+    sessionStorage.setItem("historicalSelectiveRestoreOperation", JSON.stringify({
+      sourceOperationId: operation.operationId, archiveSha256: digest
+    }));
+  }
+  if (restoreWizardState.mode !== "selective") {
+    sessionStorage.setItem("historicalRestoreOperation", JSON.stringify({
+      operationId: operation.operationId,
+      storageObjectPath: operation.storageObjectPath,
+      archiveSha256: digest
+    }));
+  }
   const task = uploadBytesResumable(
     storageRef(storage, operation.storageObjectPath),
     file,
@@ -20910,15 +21589,50 @@ async function prepareV6Restore(file, rawManifest) {
       customMetadata: { operatorUid: auth.currentUser.uid, operationId: operation.operationId }
     }
   );
+  restoreWizardState.storageTask = task;
+  $("restoreWizardBody").querySelector("#restoreWizardPauseV6Btn").onclick = event => {
+    if (task.snapshot?.state === "paused") {
+      task.resume();
+      event.currentTarget.textContent = "Mettre en pause";
+    } else {
+      task.pause();
+      event.currentTarget.textContent = "Reprendre le transfert";
+    }
+  };
   await new Promise((resolve, reject) => {
     task.on("state_changed", snapshot => {
       const percent = snapshot.totalBytes ? Math.floor(snapshot.bytesTransferred / snapshot.totalBytes * 100) : 0;
-      button.innerHTML = `… <span class="label">Transfert ${percent}%</span>`;
-      button.setAttribute("aria-valuenow", String(percent));
+      const progress = $("restoreWizardTransferProgress");
+      if (progress) {
+        progress.value = snapshot.bytesTransferred;
+        progress.setAttribute("aria-valuenow", String(percent));
+      }
+      const label = $("restoreWizardTransferPercent");
+      if (label) label.textContent = `${percent} %`;
     }, reject, resolve);
   });
-  button.removeAttribute("aria-valuenow");
-  button.innerHTML = '… <span class="label">Validation serveur</span>';
+  restoreWizardState.storageTask = null;
+  restoreWizardRender({
+    step: "analyse", title: "Vérifier l’archive V6",
+    subtitle: "Le serveur contrôle l’intégrité et le contenu avant toute écriture.",
+    body: `${restoreWizardMessage("Transfert terminé. Validation logique en cours.")}<progress class="restore-wizard-progress" aria-label="Validation logique en cours"></progress>`,
+    footnote: "Aucune donnée métier modifiée", primary: "", primaryDisabled: true, backHidden: true
+  });
+  if (restoreWizardState.mode === "selective") {
+    const plan = await requestHistoricalRestore({
+      action: "preflight-selective-upload", operationId: operation.operationId
+    });
+    restoreWizardState.operation = {
+      ...plan, format: "V6-ZIP", mode: "selective",
+      storageSourceOperationId: operation.operationId
+    };
+    sessionStorage.setItem("historicalSelectiveRestoreOperation", JSON.stringify({
+      operationId: plan.operationId, sourceOperationId: operation.operationId,
+      archiveSha256: digest
+    }));
+    await restoreWizardShowSelectivePlan(restoreWizardState.operation);
+    return;
+  }
   const plan = await requestHistoricalRestore({ action: "preflight-upload", operationId: operation.operationId });
   sessionStorage.setItem("historicalRestoreOperation", JSON.stringify({
     operationId: operation.operationId,
@@ -20929,94 +21643,12 @@ async function prepareV6Restore(file, rawManifest) {
 }
 
 async function restoreCompleteBackup(file) {
-  if (firebaseEnvironment.environment !== "local") {
-    toast("La restauration est désactivée hors de l’environnement local isolé.", "error");
+  if (!restoreAvailable) {
+    toast("La restauration n’est pas activée pour cet environnement.", "error");
     return;
   }
-  const button = $("importBtn");
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
-  button.innerHTML = '… <span class="label">Lecture</span>';
-  try {
-    const zip64 = await zip64Library();
-    const streamingReader = new zip64.ZipReader(new zip64.BlobReader(file));
-    let archiveVersion, manifestText;
-    try {
-      const entries = await streamingReader.getEntries();
-      const manifestEntry = entries.find(entry => entry.filename === "family-tree.json");
-      if (!manifestEntry) throw new Error("Cette archive ne contient pas de sauvegarde Family Tree");
-      if (manifestEntry.uncompressedSize > 64 * 1024 * 1024) throw new Error("Manifeste JSON supérieur à 64 Mio.");
-      manifestText = await manifestEntry.getData(new zip64.TextWriter());
-      archiveVersion = JSON.parse(manifestText).version;
-    } finally {
-      await streamingReader.close();
-    }
-    if (archiveVersion === BACKUP_ARCHIVE_VERSION) {
-      await prepareV6Restore(file, JSON.parse(manifestText));
-      return;
-    }
-    const JSZip = await zipLibrary();
-    const zip = await JSZip.loadAsync(file);
-    if (archiveVersion === 5) {
-      const archive = await readBackupZip(zip);
-      showV5RestorePreview(archive);
-      if (!archive.integrity.valid) toast(`Archive v${archiveVersion} ouverte avec des erreurs ou ressources manquantes ; consultez la prévisualisation.`, "error");
-      else toast(`Prévisualisation de restauration v${archiveVersion} prête ; aucune donnée n’a été modifiée.`, "info");
-      return;
-    }
-    const manifest = parseBackupManifestText(manifestText);
-    validateFamilyDataset(manifest.people, manifest.families);
-    validateTreeDataset(manifest.people, manifest.trees || []);
-    throw new Error("La restauration v4 est suspendue : la compatibilité des identifiants, fragments et historiques n’est pas garantie. Aucune donnée n’a été écrite.");
-    const liveTreesSnapshot = await getDocsFromServer(refs.trees);
-    if (liveTreesSnapshot.metadata.fromCache) throw new Error("Impossible de vérifier les arbres auprès du serveur. La restauration n’a pas commencé.");
-    const liveTreesById = new Map(liveTreesSnapshot.docs.map(snapshot => [snapshot.id, snapshot.data()]));
-    const lockedBackupTrees = (manifest.trees || []).filter(item => liveTreesById.get(item.id)?.lifecycleState === TREE_LIFECYCLE_DELETING);
-    if (lockedBackupTrees.length) throw new Error(`Restauration suspendue : ${lockedBackupTrees.map(tree => tree.name).join(", ")} est en cours de suppression. Récupérez cet arbre avant de restaurer.`);
-    const invalidLifecycleTrees = (manifest.trees || []).filter(item => {
-      const current = liveTreesById.get(item.id);
-      return current && getTreeLifecycleState(current) !== TREE_LIFECYCLE_ACTIVE;
-    });
-    if (invalidLifecycleTrees.length) throw new Error(`Restauration suspendue : état de cycle de vie invalide pour ${invalidLifecycleTrees.map(tree => tree.name).join(", ")}. Aucun arbre n’a été modifié.`);
-    const existingTreeIdsAtPreflight = new Set(liveTreesById.keys());
-    const treesToRecreate = (manifest.trees || []).filter(item => !existingTreeIdsAtPreflight.has(item.id));
-    const recreateWarning = treesToRecreate.length
-      ? `\n\nArbres absents qui seront recréés :\n${treesToRecreate.map(tree => `• ${tree.name}`).join("\n")}`
-      : "";
-    if (!confirm(`Fusionner cette sauvegarde avec les données actuelles ?\n\n${manifest.people.length} personnes · ${manifest.documents?.length || 0} documents · ${manifest.tasks?.length || 0} tâches${recreateWarning}\n\nLes éléments de même identifiant seront mis à jour. Les autres données actuelles seront conservées.`)) return;
-
-    await writeImportedTreeRecords(manifest.trees || [], existingTreeIdsAtPreflight);
-    button.innerHTML = '… <span class="label">Personnes</span>';
-    await writeImportedRecords("people", manifest.people);
-    await writeImportedRecords("families", manifest.families);
-    await writeImportedRecords("tasks", manifest.tasks || []);
-
-    for (let index = 0; index < (manifest.documents || []).length; index++) {
-      const item = manifest.documents[index];
-      if (!item?.id || item.id.includes("/")) throw new Error("Identifiant de document invalide");
-      button.innerHTML = `… <span class="label">Document ${index + 1}/${manifest.documents.length}</span>`;
-      const data = importedData(item);
-      const backupEntry = item.backupFile ? zip.file(item.backupFile) : null;
-      const existing = documents.find(value => value.id === item.id);
-      if (backupEntry) {
-        const blob = await backupEntry.async("blob");
-        const version = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-        const count = await writeFileChunks(item.id, version, blob);
-        Object.assign(data, { storageMode: "firestore-chunks", chunkVersion: version, chunkCount: count, storedSize: blob.size });
-      }
-      await setDoc(doc(db, "documents", item.id), data);
-      if (backupEntry && existing?.chunkVersion) await deleteFileChunks(existing);
-    }
-    toast("Sauvegarde restaurée avec succès");
-  } catch (error) {
-    console.error(error);
-    toast(error.message || "Restauration impossible", "error");
-  } finally {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
-    button.innerHTML = `${icon("upload")}<span class="label">Restaurer</span>`;
-    $("importFile").value = "";
-  }
+  if ($("dataDialog").open) $("dataDialog").close();
+  await restoreWizardChoose(file);
 }
 
 function documentTranscriptionPageCandidates(item, linkedSources = []) {
@@ -27459,4 +28091,168 @@ $("importBtn").onclick = () => $("importFile").click();
 $("importFile").onchange = event => {
   const file = event.target.files?.[0];
   if (file) restoreCompleteBackup(file);
+};
+$("restoreWizardPrimaryBtn").onclick = async () => {
+  if (restoreWizardState.view === "choose-file") {
+    restoreWizardSelectFile();
+    return;
+  }
+  if (restoreWizardState.view === "release-status") {
+    const check = $("restoreWizardBody").querySelector("#restoreWizardReleaseConfirm");
+    if (restoreWizardState.releaseStatus?.eligible && check?.checked) await restoreWizardRelease();
+    else $("restoreWizardDialog").close();
+    return;
+  }
+  if (restoreWizardState.view === "selection") {
+    const confirm = $("restoreWizardBody").querySelector("#restoreWizardConfirmCheck");
+    if (confirm) await restoreWizardExecute();
+    else if (restoreWizardState.format) await restoreWizardAnalyze();
+    else restoreWizardSelectFile();
+    return;
+  }
+  if (restoreWizardState.view === "preparation") {
+    await restoreWizardExecute();
+    return;
+  }
+  $("restoreWizardDialog").close();
+};
+$("restoreWizardCancelBtn").onclick = async () => {
+  const task = restoreWizardState.storageTask;
+  const activeStreamingTransfer = restoreWizardState.format === "V96STRM2"
+    && restoreWizardState.view === "analyse" && !task;
+  const savedSelective = (() => {
+    try { return JSON.parse(sessionStorage.getItem("historicalSelectiveRestoreOperation") || "null"); } catch { return null; }
+  })();
+  restoreWizardState.cancelRequested = Boolean(task || activeStreamingTransfer);
+  restoreWizardState.pauseRequested = activeStreamingTransfer;
+  if (task) {
+    task.cancel();
+    const saved = (() => {
+      try { return JSON.parse(sessionStorage.getItem("historicalRestoreOperation") || "null"); } catch { return null; }
+    })();
+    const operationId = restoreWizardState.mode === "selective"
+      ? savedSelective?.sourceOperationId : saved?.operationId;
+    if (operationId) {
+      try {
+        await requestHistoricalRestore({ action: "cancel", operationId });
+        if (restoreWizardState.mode === "selective") {
+          sessionStorage.removeItem("historicalSelectiveRestoreOperation");
+        } else {
+          sessionStorage.removeItem("historicalRestoreOperation");
+        }
+      } catch {
+        restoreWizardState.cancelRequested = false;
+      }
+    }
+  } else if (restoreWizardState.mode === "selective" && savedSelective?.sourceOperationId) {
+    try {
+      await requestHistoricalRestore({ action: "cancel", operationId: savedSelective.sourceOperationId });
+      sessionStorage.removeItem("historicalSelectiveRestoreOperation");
+      restoreWizardState.cancelRequested = false;
+    } catch (error) {
+      restoreWizardState.cancelRequested = false;
+      restoreWizardRender({
+        step: restoreWizardState.view, title: "L’opération ne peut pas être annulée",
+        subtitle: "L’archive reste liée à une opération qui doit être reprise ou vérifiée.",
+        body: restoreWizardMessage(error.message || "Les écritures éventuelles sont conservées.", "warning"),
+        footnote: "État et archivage conservés", primary: "Fermer", primaryDisabled: false
+      });
+      restoreWizardState.view = "transfer-cancelled";
+      return;
+    }
+  } else if (restoreWizardState.transferId && !activeStreamingTransfer) {
+    try {
+      await requestHistoricalRestore({ action: "cancel-local-upload", transferId: restoreWizardState.transferId });
+      sessionStorage.removeItem("restoreLocalTransfer");
+      restoreWizardState.transferId = "";
+      restoreWizardState.cancelRequested = false;
+    } catch (error) {
+      restoreWizardState.cancelRequested = false;
+      restoreWizardRender({
+        step: restoreWizardState.view, title: "Le transfert ne peut pas être annulé",
+        subtitle: "L’archive reste liée à une opération qui doit être reprise ou vérifiée.",
+        body: restoreWizardMessage(error.message || "Aucune donnée n’a été supprimée.", "warning"),
+        footnote: "État et archivage conservés", primary: "Fermer", primaryDisabled: false
+      });
+      restoreWizardState.view = "transfer-cancelled";
+      return;
+    }
+  } else if (!activeStreamingTransfer) {
+    restoreWizardState.cancelRequested = false;
+  }
+  restoreWizardState.passphrase = "";
+  const passphrase = $("restoreWizardBody").querySelector("#restoreWizardPassphrase");
+  if (passphrase) passphrase.value = "";
+  $("restoreWizardDialog").close();
+};
+$("restoreWizardCloseBtn").onclick = () => $("restoreWizardCancelBtn").click();
+$("restoreWizardDialog").addEventListener("cancel", event => {
+  if (restoreWizardState.executing) {
+    event.preventDefault();
+    return;
+  }
+  if (restoreWizardState.storageTask) {
+    event.preventDefault();
+    restoreWizardState.storageTask.pause();
+    return;
+  }
+  restoreWizardState.passphrase = "";
+  const passphrase = $("restoreWizardBody").querySelector("#restoreWizardPassphrase");
+  if (passphrase) passphrase.value = "";
+});
+$("restoreWizardDialog").addEventListener("close", () => {
+  restoreWizardState.passphrase = "";
+  const passphrase = $("restoreWizardBody").querySelector("#restoreWizardPassphrase");
+  if (passphrase) passphrase.value = "";
+});
+$("restoreWizardBackBtn").onclick = () => {
+  if (restoreWizardState.view === "preparation" && restoreWizardState.file) {
+    restoreWizardRender({
+      step: "selection", title: "Revoir le mode",
+      subtitle: "L’analyse précédente reste liée à la même archive.",
+      body: restoreWizardSelectionBody(), footnote: "Aucune donnée métier modifiée",
+      primary: "Analyser l’archive", backHidden: true
+    });
+    $("restoreWizardBody").querySelector("#restoreWizardReplaceBtn").onclick = restoreWizardSelectFile;
+  }
+};
+
+/* Réouverture humaine du gel de restauration : action privileged, opérateur
+   autorisé, liée à une opération terminée ou interrompue. Le panneau reste
+   masqué tant que l'environnement n'est pas l'émulateur local isolé. */
+function reopenInputsValid() {
+  return $("reopenOperationId").value.trim().length === 36 && $("reopenConfirmCheck").checked;
+}
+for (const element of [$("reopenOperationId"), $("reopenConfirmCheck")]) {
+  element.addEventListener("input", () => { $("releaseFreezeBtn").disabled = !reopenInputsValid(); });
+  element.addEventListener("change", () => { $("releaseFreezeBtn").disabled = !reopenInputsValid(); });
+}
+$("releaseFreezeBtn").onclick = async () => {
+  if (!reopenInputsValid()) return;
+  const button = $("releaseFreezeBtn");
+  button.disabled = true;
+  try {
+    const eligibility = await requestHistoricalRestore({
+      action: "release-status",
+      operationId: $("reopenOperationId").value.trim()
+    });
+    if (!eligibility.eligible) {
+      throw new Error(`Réactivation refusée après consultation : ${(eligibility.reasonCodes || []).join(" · ") || "opération non éligible"}.`);
+    }
+    const result = await requestHistoricalRestore({
+      action: "release-freeze",
+      operationId: $("reopenOperationId").value.trim(),
+      confirmed: true,
+      reason: $("reopenReason").value.trim() || undefined
+    });
+    toast(result.alreadyReleased ? "Aucun gel actif pour cette opération." : "Gel libéré. L’application est de nouveau accessible.", "success");
+    $("reopenOperationId").value = "";
+    $("reopenReason").value = "";
+    $("reopenConfirmCheck").checked = false;
+    button.disabled = true;
+  } catch (error) {
+    toast(error.message || "Réouverture refusée.", "error");
+  } finally {
+    button.disabled = !reopenInputsValid();
+  }
 };

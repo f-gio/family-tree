@@ -207,7 +207,14 @@ test("restauration v6 > 6 Mio via Storage Emulator : auth, tamper, lease, repris
   const interruptedState = (await operationRef.get()).data();
   assert.equal(interruptedState.status, "interrupted");
   assert.equal(interruptedState.restoredCount, 100);
-  assert.equal((await adminDb.doc("settings/maintenance").get()).exists, false, "le bail est libéré à l’interruption contrôlée");
+  const interruptedLock = (await adminDb.doc("settings/maintenance").get()).data();
+  assert.equal(interruptedLock.state, "interrupted", "le gel demeure après interruption");
+  assert.equal(interruptedLock.expiresAt, null, "le gel n’expire pas avec le bail");
+  assert.equal(interruptedLock.leaseExpiresAt, null, "le bail d’exécution est libéré");
+  await assert.rejects(
+    setDoc(doc(clientDb, "tasks", "task-apres-interruption"), { title: "écriture interdite" }),
+    error => /permission-denied|PERMISSION_DENIED/i.test(error.code || "")
+  );
   assert.equal((await adminDb.collection("people").get()).size, 100, "seul le premier lot confirmé est présent");
 
   const resumed = await callFunction("restoreHistoricalArchive", {
@@ -246,7 +253,13 @@ test("restauration v6 > 6 Mio via Storage Emulator : auth, tamper, lease, repris
     assert.equal(createHash("sha256").update(restoredDocumentBytes).digest("hex"), createHash("sha256").update(original.bytes).digest("hex"));
   }
   assert.equal((await adminStorage.bucket().file(operation.payload.storageObjectPath).exists())[0], false, "archive GCS temporaire supprimée après vérification");
-  assert.equal((await adminDb.doc("settings/maintenance").get()).exists, false, "verrou absent après succès");
+  const verifiedLock = (await adminDb.doc("settings/maintenance").get()).data();
+  assert.equal(verifiedLock.state, "verified", "le gel demeure jusqu’à réouverture humaine");
+  assert.equal(verifiedLock.expiresAt, null);
+  await assert.rejects(
+    setDoc(doc(clientDb, "tasks", "task-apres-succes"), { title: "écriture interdite" }),
+    error => /permission-denied|PERMISSION_DENIED/i.test(error.code || "")
+  );
 
 });
 

@@ -31,14 +31,35 @@ export function assertGenealogyEnvironment(env = process.env) {
 }
 
 export function assertRestoreEmulators(env = process.env) {
-  if (env.FUNCTIONS_EMULATOR !== "true") {
-    throw new Error("Garde locale : la restauration privilégiée est désactivée hors émulateur Functions.");
+  const activeProject = projectId(env);
+  if (env.FUNCTIONS_EMULATOR === "true") {
+    if (activeProject !== LOCAL_PROJECT_ID
+      || !LOCAL_HOST.test(env.FIRESTORE_EMULATOR_HOST || "")
+      || !LOCAL_HOST.test(env.FIREBASE_AUTH_EMULATOR_HOST || "")
+      || !LOCAL_HOST.test(env.STORAGE_EMULATOR_HOST || "")) {
+      throw new Error("Garde restauration : projet fictif et émulateurs Auth/Firestore/Storage locaux requis.");
+    }
+    return "local";
   }
-  if (projectId(env) !== LOCAL_PROJECT_ID
-    || !LOCAL_HOST.test(env.FIRESTORE_EMULATOR_HOST || "")
-    || !LOCAL_HOST.test(env.FIREBASE_AUTH_EMULATOR_HOST || "")
-    || !LOCAL_HOST.test(env.STORAGE_EMULATOR_HOST || "")) {
-    throw new Error("Garde locale : restauration refusée, projet/Auth/Firestore/Storage doivent cibler les émulateurs fictifs locaux.");
+
+  const hasEmulatorOverride = EMULATOR_ENV_KEYS.some(key => env[key]);
+  if (activeProject === RECETTE_PROJECT_ID && !hasEmulatorOverride) return "recette";
+  if (activeProject === PRODUCTION_PROJECT_ID) {
+    throw new Error("Garde restauration : refus impératif en production.");
   }
-  return "local";
+  throw new Error("Garde restauration : projet inconnu, environnement incohérent ou émulateur substitué.");
+}
+
+export function assertRestoreActionAllowed(environment, action, env = process.env) {
+  if (environment === "recette" && env.RESTORE_V6_RECETTE_ENABLED !== "true") {
+    throw new Error("Restauration V6 recette désactivée : préconditions opérationnelles non confirmées.");
+  }
+  if (environment === "recette"
+    && (String(action || "").includes("streaming") || String(action || "").includes("local-upload"))) {
+    throw new Error("Streaming v2 et son transport local sont interdits hors émulateurs.");
+  }
+  if (!["local", "recette"].includes(environment)) {
+    throw new Error("Garde restauration : environnement non autorisé.");
+  }
+  return true;
 }

@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertGenealogyEnvironment, assertRestoreEmulators } from "../src/environment-guard.js";
+import {
+  assertGenealogyEnvironment,
+  assertRestoreActionAllowed,
+  assertRestoreEmulators
+} from "../src/environment-guard.js";
 
 const local = {
   FUNCTIONS_EMULATOR: "true",
@@ -57,14 +61,43 @@ test("commande généalogique : refus de tout indicateur d’émulation en produ
   assert.throws(() => assertGenealogyEnvironment({ ...local, ...production }), /projet fictif/);
 });
 
-test("restauration : émulateurs locaux complets requis, jamais recette ni production", () => {
+test("restauration : émulateurs locaux complets requis; recette exacte permise sans override", () => {
   assert.equal(assertRestoreEmulators({ ...local, STORAGE_EMULATOR_HOST: "127.0.0.1:9199" }), "local");
-  assert.throws(() => assertRestoreEmulators(local), /Storage doivent cibler/);
-  assert.throws(() => assertRestoreEmulators({ GCLOUD_PROJECT: "la-nostra-storia-recette" }), /désactivée hors émulateur/);
-  assert.throws(() => assertRestoreEmulators({ GCLOUD_PROJECT: "family-tree-c2fe2" }), /désactivée hors émulateur/);
+  assert.throws(() => assertRestoreEmulators(local), /Auth\/Firestore\/Storage locaux requis/);
+  assert.equal(assertRestoreEmulators({ GCLOUD_PROJECT: "la-nostra-storia-recette" }), "recette");
+  assert.throws(() => assertRestoreEmulators({ GCLOUD_PROJECT: "family-tree-c2fe2" }), /refus impératif en production/);
+  assert.throws(() => assertRestoreEmulators({ GCLOUD_PROJECT: "autre-projet" }), /projet inconnu/);
+  assert.throws(() => assertRestoreEmulators({
+    GCLOUD_PROJECT: "la-nostra-storia-recette", FUNCTIONS_EMULATOR: "true"
+  }), /projet fictif et émulateurs Auth\/Firestore\/Storage locaux requis/);
+  for (const [key, value] of Object.entries({
+    FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+    FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080",
+    STORAGE_EMULATOR_HOST: "127.0.0.1:9199"
+  })) {
+    assert.throws(() => assertRestoreEmulators({ GCLOUD_PROJECT: "la-nostra-storia-recette", [key]: value }),
+      /projet inconnu, environnement incohérent ou émulateur substitué/);
+  }
   assert.throws(() => assertRestoreEmulators({
     ...local,
     GCLOUD_PROJECT: "family-tree-c2fe2",
     STORAGE_EMULATOR_HOST: "127.0.0.1:9199"
-  }), /émulateurs fictifs locaux/);
+  }), /Garde restauration : projet fictif et émulateurs Auth\/Firestore\/Storage locaux requis/);
+});
+
+test("restauration : V6 permise en recette mais Streaming v2 et transport local refusés", () => {
+  const enabledRecette = { RESTORE_V6_RECETTE_ENABLED: "true" };
+  assert.throws(() => assertRestoreActionAllowed("recette", "preflight-selective-upload", {}),
+    /désactivée.*préconditions opérationnelles/);
+  assert.equal(assertRestoreActionAllowed("recette", "preflight-selective-upload", enabledRecette), true);
+  assert.equal(assertRestoreActionAllowed("local", "preflight-local-streaming-full"), true);
+  for (const action of [
+    "preflight-streaming-full",
+    "execute-streaming-selective",
+    "begin-local-upload",
+    "append-local-upload-chunk"
+  ]) {
+    assert.throws(() => assertRestoreActionAllowed("recette", action, enabledRecette), /interdits hors émulateurs/);
+  }
+  assert.throws(() => assertRestoreActionAllowed("production", "preflight"), /environnement non autorisé/);
 });

@@ -587,14 +587,16 @@ test("formatBytes produit les libellés français attendus", () => {
   assert.equal(formatBytes(1.25 * 1024 * 1024), "1,3 Mo");
 });
 
-test("app.js raccorde l'export ZIP v6, la restauration serveur et conserve la prévisualisation v4/v5", () => {
+test("app.js raccorde l’export ZIP v6 et le parcours de restauration serveur; les versions historiques restent sans écriture", () => {
   const source = fs.readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
   const html = fs.readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /id="dataDialogTitle">Données<\/h3>/, "la modale conserve le titre Données");
   assert.match(html, /Sauvegardez le contenu de La Nostra Storia\./, "le sous-titre de sauvegarde est présent");
   assert.match(html, /La restauration des sauvegardes est temporairement indisponible\./,
     "la désactivation de la restauration distante est expliquée");
-  assert.match(html, /La restauration et la prévisualisation des archives sont disponibles uniquement sur l’environnement local isolé\./);
+  assert.match(html, /La restauration distante est désactivée par défaut/);
+  assert.match(html, /meta name="restore-v6-recette" content="enabled"/,
+    "l’activation recette n’est activée que sur l’artefact destiné à recette");
   assert.match(source, /from "\.\/backup-utils\.js"/);
   assert.match(source, /async function readBackupCollectionsFromServer\(\)/, "l'export lit les collections réellement accessibles");
   assert.match(source, /getDocsFromServer\(target\)/);
@@ -603,28 +605,31 @@ test("app.js raccorde l'export ZIP v6, la restauration serveur et conserve la pr
   assert.match(source, /new zip\.ZipWriter\(zipOutput, \{ bufferedWrite: false \}\)/, "l’export utilise une sortie ZIP progressive sans buffer");
   assert.match(source, /retainEntries: false[\s\S]*?onAssetEntry/, "les ressources binaires ne sont pas toutes gardées en mémoire");
   assert.match(source, /showSaveFilePicker/, "l’export peut écrire directement sur disque");
-  assert.match(source, /validateTreeDataset\(manifest\.people, manifest\.trees \|\| \[\]\)/);
-  assert.match(source, /restoreActionSection\.hidden = firebaseEnvironment\.environment !== "local"/, "la restauration n’est pas proposée hors environnement local");
+  assert.match(source, /firebaseEnvironment\.environment === "recette" && recetteRestoreEnabled/,
+    "l’environnement recette nécessite une activation explicite");
+  assert.match(source, /if \(!restoreAvailable\)/, "la garde client refuse un environnement non activé");
   const restoreBlock = source.slice(source.indexOf("async function restoreCompleteBackup("), source.indexOf("async function openStoredDocument("));
-  assert.match(restoreBlock, /if \(firebaseEnvironment\.environment !== "local"\)/, "garde d’interface avant toute prévisualisation ou restauration");
-  assert.match(restoreBlock, /if \(archiveVersion === BACKUP_ARCHIVE_VERSION\)[\s\S]*?prepareV6Restore\(file, JSON\.parse\(manifestText\)\)/, "v6 utilise le lecteur ZIP progressif et le transfert serveur");
-  assert.match(restoreBlock, /if \(archiveVersion === 5\)[\s\S]*?showV5RestorePreview\(archive\)/, "v5 reste en prévisualisation uniquement");
+  assert.match(restoreBlock, /if \(!restoreAvailable\)/, "garde d’interface avant toute prévisualisation ou restauration");
+  assert.match(restoreBlock, /await restoreWizardChoose\(file\)/, "l’import rejoint le parcours commun");
+  const wizardChoose = source.slice(source.indexOf("async function restoreWizardChoose("), source.indexOf("function restoreBytesBase64("));
+  assert.match(wizardChoose, /restoreWizardDetect\(file\)/, "le format est détecté depuis le contenu");
+  assert.match(wizardChoose, /detected\.format === "legacy-5"[\s\S]*?showV5RestorePreview\(archive\)/, "v5 reste en prévisualisation uniquement");
+  assert.match(wizardChoose, /Cette version d’archive n’est pas exécutable par le parcours actuel/,
+    "les autres formats historiques sont bloqués avant écriture");
+  assert.doesNotMatch(wizardChoose, /writeImportedRecords|writeImportedTreeRecords/,
+    "le parcours historique ne conserve aucun chemin d’écriture local");
+  assert.match(source, /if \(manifest\.version !== BACKUP_ARCHIVE_VERSION\)[\s\S]*?return \{ format: `legacy-\$\{manifest\.version\}`, manifest \}/,
+    "le format V6 est distingué des versions historiques après lecture du ZIP");
+  assert.match(source, /if \(restoreWizardState\.mode === "selective"\)[\s\S]*?preflight-selective-upload/,
+    "V6 sélectif utilise le transport Storage préexistant");
   assert.match(source, /httpsCallable\(functions, "restoreHistoricalArchive"/);
-  assert.match(source, /action: "execute"[\s\S]*?confirmed: true/);
+  assert.match(source, /const action = selective[\s\S]*?streaming \? "execute-local-streaming-full" : "execute"/,
+    "le mode et le format choisissent le moteur de restauration correspondant");
+  assert.match(source, /const payload = \{\s*action, operationId: operation\.operationId,[\s\S]*?confirmed: true/,
+    "l’exécution transmet toujours une confirmation explicite");
   assert.match(source, /uploadBytesResumable/);
   assert.match(source, /action: "preflight-upload"/);
   assert.doesNotMatch(source, /archiveBase64: pendingHistoricalRestore/);
-  assert.match(restoreBlock, /showV5RestorePreview\(archive\)/);
-  assert.match(restoreBlock, /parseBackupManifestText\(manifestText\)/, "le lecteur historique v4 est conservé");
-  const v4SuspensionIndex = restoreBlock.indexOf("La restauration v4 est suspendue");
-  assert.ok(v4SuspensionIndex > restoreBlock.indexOf("parseBackupManifestText(manifestText)"), "la restauration v4 est suspendue après analyse et avant toute écriture");
-  assert.ok(v4SuspensionIndex < restoreBlock.indexOf('await writeImportedTreeRecords(manifest.trees || [], existingTreeIdsAtPreflight)'), "le blocage v4 précède le premier chemin d’écriture");
-  assert.match(restoreBlock, /await writeImportedTreeRecords\(manifest\.trees \|\| \[\], existingTreeIdsAtPreflight\)/);
-  assert.match(restoreBlock, /Arbres absents qui seront recréés/);
-  assert.match(restoreBlock, /lifecycleState === TREE_LIFECYCLE_DELETING/);
-  const treesRestoreIndex = restoreBlock.indexOf('await writeImportedTreeRecords(manifest.trees || [], existingTreeIdsAtPreflight)');
-  const peopleRestoreIndex = restoreBlock.indexOf('await writeImportedRecords("people", manifest.people)');
-  assert.ok(treesRestoreIndex >= 0 && peopleRestoreIndex > treesRestoreIndex, "les arbres sont restaurés avant les personnes qui les référencent");
   assert.match(source, /function showV5RestorePreview\(archive\)/);
   assert.match(source, /aucune écriture réalisée/);
   assert.doesNotMatch(source, /function validateFamilyDataset/);

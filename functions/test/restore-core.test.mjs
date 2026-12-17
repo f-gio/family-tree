@@ -3,6 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import JSZip from "jszip";
+import { GeoPoint, Timestamp } from "firebase-admin/firestore";
+import { documentPersonMentionKeyId } from "../../js/document-person-mentions.js";
 import {
   BACKUP_ARCHIVE_VERSION,
   BACKUP_COLLECTION_NAMES,
@@ -12,13 +14,20 @@ import {
 } from "../../js/backup-archive.js";
 import {
   RESTORE_MAX_ARCHIVE_BYTES,
+  RESTORE_PHASE_STRATEGIES,
+  assertRestorePhaseStrategies,
   buildRestorePhases,
+  firestoreValue,
   sameFirestoreValue,
   openStoredZip,
   readStoredAsset,
   validateArchiveBytes,
   validateOperationRequest,
-  validateStoredZip
+  validateStoredZip,
+  verifyManifestDestination,
+  verifyManifestFragments,
+  verifyDestinationMentions,
+  verifyNoExtraDestination
 } from "../src/restore-core.js";
 
 test("les modules d’archive empaquetés dans Functions correspondent aux sources versionnées", () => {
@@ -34,6 +43,60 @@ test("les modules d’archive empaquetés dans Functions correspondent aux sourc
     const packaged = new URL(`../shared/js/${name}`, import.meta.url);
     assert.deepEqual(readFileSync(packaged), readFileSync(source), `${name} doit rester synchronisé avec js/`);
   }
+});
+
+test("comparaison des dates typées : Date, Timestamp et objet vide restent distincts selon leur valeur", () => {
+  const date = new Date("1969-12-31T23:59:59.123Z");
+  assert.equal(sameFirestoreValue(date, Timestamp.fromMillis(date.getTime())), true);
+  assert.equal(sameFirestoreValue(date, {}), false);
+  assert.equal(sameFirestoreValue(date, new Date("1969-12-31T23:59:59.124Z")), false);
+  assert.throws(() => sameFirestoreValue(new Date("invalide"), {}), /Date invalide/);
+});
+
+test("firestoreValue préserve Bytes, GeoPoint, références et Timestamp déjà typés", () => {
+  const bytes = Buffer.from([1, 2, 3]);
+  const point = new GeoPoint(12.5, -4);
+  const timestamp = new Timestamp(1_700_000_000, 123_000_000);
+  class DocumentReference {
+    constructor() {
+      this.path = "people/p1";
+      this.firestore = { projectId: "demo-b3b-local" };
+    }
+  }
+  const reference = new DocumentReference();
+  const converted = firestoreValue({ bytes, point, timestamp, reference });
+  assert.deepEqual(converted.bytes, bytes);
+  assert.ok(Buffer.isBuffer(converted.bytes));
+  assert.equal(converted.point, point);
+  assert.equal(converted.timestamp, timestamp);
+  assert.equal(converted.reference, reference);
+});
+
+test("comparaison typée : un objet ne peut imiter un timestamp, des octets ou un nombre spécial", () => {
+  const timestamp = new Timestamp(10, 20);
+  assert.equal(sameFirestoreValue(timestamp, { __timestamp: [10, 20] }), false);
+  assert.equal(sameFirestoreValue(Buffer.from([1, 2]), { __bytes: "AQI=" }), false);
+  assert.equal(sameFirestoreValue(NaN, null), false);
+  assert.equal(sameFirestoreValue(Infinity, null), false);
+  assert.equal(sameFirestoreValue(NaN, NaN), true);
+  assert.equal(sameFirestoreValue({ a: [1, 2] }, { a: [1, 2] }), true);
+  assert.throws(() => sameFirestoreValue({ a: undefined }, {}), /non comparable/);
+});
+
+test("types Firestore dédiés : GeoPoint et références préservés sans collision d'objet", () => {
+  const geopoint = new GeoPoint(45.75, 4.85);
+  assert.equal(sameFirestoreValue(geopoint, new GeoPoint(45.75, 4.85)), true);
+  assert.equal(sameFirestoreValue(geopoint, new GeoPoint(45.75, 4.86)), false);
+  assert.equal(sameFirestoreValue(geopoint, { latitude: 45.75, longitude: 4.85 }), false,
+    "un objet ressemblant ne remplace pas un GeoPoint");
+  const reference = { path: "people/personne-1", firestore: { projectId: "demo-b3b-local" } };
+  assert.equal(sameFirestoreValue(reference, { path: "people/personne-1", firestore: { projectId: "demo-b3b-local" } }), true);
+  assert.equal(sameFirestoreValue(reference, { path: "people/personne-2", firestore: { projectId: "demo-b3b-local" } }), false);
+  assert.equal(sameFirestoreValue(reference, { path: "people/personne-1" }), false,
+    "une référence sans base Firestore n'est pas assimilée");
+  const stored = { place: geopoint, sujet: reference };
+  const reloaded = { place: new GeoPoint(45.75, 4.85), sujet: { path: "people/personne-1", firestore: { projectId: "demo-b3b-local" } } };
+  assert.equal(sameFirestoreValue(stored, reloaded), true, "les valeurs rechargées depuis Firestore restent comparables");
 });
 
 async function validV6Zip(collectionOverrides = {}) {
@@ -167,6 +230,56 @@ test("le plan serveur ne propose que des créations explicites, en phases ordonn
   assert.ok(phases.every(phase => phase.records.every(record => record.id && !record.id.includes("/"))));
 });
 
+test("les mentions documentaires sont planifiées et toute stratégie omise ou répétée bloque", async () => {
+  const identity = { documentId: "document-fiction", personId: "fictional-person", role: "témoin", context: "acte" };
+  const keyId = documentPersonMentionKeyId(identity);
+  const validated = await validateArchiveBytes(await validV6Zip({
+    documents: [{ id: "document-fiction", title: "Acte fictif" }],
+    genealogyEvents: [{
+      id: "evenement-mention", eventType: "documentPersonMention.created",
+      objectType: "documentPersonMention", objectId: "mention-fiction", newVersionId: "evenement-mention",
+      mentionAfter: { mentionId: "mention-fiction", version: 1, status: "active" }
+    }],
+    documentPersonMentions: [{
+      id: "mention-fiction", recordType: "mention", mentionId: "mention-fiction", ...identity,
+      status: "active", version: 1, duplicateKeyId: keyId, eventId: "evenement-mention",
+      createdBy: "auteur-fictif", updatedBy: "auteur-fictif"
+    }],
+    documentPersonMentionKeys: [{
+      id: keyId, recordType: "uniqueKey", keyId, mentionId: "mention-fiction",
+      ...identity, createdBy: "auteur-fictif"
+    }]
+  }));
+  const rows = buildRestorePhases(validated).flatMap(phase => phase.records);
+  assert.equal(rows.find(row => row.collection === "documentPersonMentions").id, "mention-fiction");
+  assert.equal(rows.find(row => row.collection === "documentPersonMentionKeys").data.mentionId, "mention-fiction");
+  const destination = new Map(rows.map(row => [`${row.collection}/${row.id}`, row.data]));
+  const readRows = async (collection, ids) => ids.map(id => destination.get(`${collection}/${id}`) ?? null);
+  assert.equal(await verifyManifestDestination(validated.archive.manifest, readRows), rows.length);
+  await verifyDestinationMentions(validated.archive.manifest, readRows);
+  const listIds = async collection => [...destination.keys()]
+    .filter(key => key.startsWith(`${collection}/`)).map(key => key.slice(collection.length + 1));
+  await verifyNoExtraDestination(validated.archive.manifest, listIds);
+  destination.set("people/hors-manifeste", {});
+  await assert.rejects(verifyNoExtraDestination(validated.archive.manifest, listIds), /hors manifeste : people\/hors-manifeste/);
+  destination.delete("people/hors-manifeste");
+  destination.set("documentChunks/fragment-inattendu", {});
+  await assert.rejects(verifyNoExtraDestination(validated.archive.manifest, listIds), /hors manifeste : documentChunks\/fragment-inattendu/);
+  destination.delete("documentChunks/fragment-inattendu");
+  const savedDocument = destination.get("documents/document-fiction");
+  destination.delete("documents/document-fiction");
+  await assert.rejects(verifyDestinationMentions(validated.archive.manifest, readRows), /Références de mention divergentes/);
+  destination.set("documents/document-fiction", savedDocument);
+  destination.delete("documentPersonMentions/mention-fiction");
+  await assert.rejects(verifyManifestDestination(validated.archive.manifest, readRows), /Vérification indépendante divergente : documentPersonMentions\/mention-fiction/);
+  destination.set("documentPersonMentions/mention-fiction", { ...rows.find(row => row.id === "mention-fiction").data, role: "autre" });
+  await assert.rejects(verifyManifestDestination(validated.archive.manifest, readRows), /Vérification indépendante divergente : documentPersonMentions\/mention-fiction/);
+  assert.deepEqual(RESTORE_PHASE_STRATEGIES.flatMap(([, names]) => names).sort(), [...BACKUP_COLLECTION_NAMES].sort());
+  assert.throws(() => assertRestorePhaseStrategies(RESTORE_PHASE_STRATEGIES.filter(([name]) => name !== "mentions-documentaires")), /absentes=documentPersonMentions,documentPersonMentionKeys/);
+  assert.throws(() => assertRestorePhaseStrategies([...RESTORE_PHASE_STRATEGIES, ["doublon", ["people"]]]), /dupliquées=people/);
+  assert.throws(() => assertRestorePhaseStrategies([...RESTORE_PHASE_STRATEGIES, ["inconnue", ["inconnue"]]]), /inconnues=inconnue/);
+});
+
 test("les documents multi-chunks conservent le fichier et valident les références photo sans substituer l’original", async () => {
   const originalBytes = Buffer.from("contenu original fictif PDF");
   const collections = Object.fromEntries(BACKUP_COLLECTION_NAMES.map(name => [name, []]));
@@ -207,6 +320,21 @@ test("les documents multi-chunks conservent le fichier et valident les référen
   assert.equal(restoredDocument.data.chunkVersion, "v-source");
   assert.equal(restoredDocument.data.chunkCount, 1);
   assert.equal(validated.archive.manifest.collections.documents[0].pages[0].photographs[0].original.resourceRef, "legacy-document:document-original");
+  const destination = new Map([
+    ["documents/document-original", restoredDocument.data],
+    ["documentChunks/document-original_v-source_0000", { documentId: "document-original", version: "v-source", index: 0, data: originalBytes }]
+  ]);
+  const readRows = async (collection, ids) => ids.map(id => destination.get(`${collection}/${id}`) ?? null);
+  assert.equal(await verifyManifestFragments(validated.archive.manifest, readRows), 1);
+  const changedReference = structuredClone(validated.archive.manifest);
+  changedReference.assets.find(asset => asset.rendition === "original").sha256 = "0".repeat(64);
+  await assert.rejects(verifyManifestFragments(changedReference, readRows), /Ressource référencée non vérifiable/);
+  changedReference.assets.find(asset => asset.rendition === "original").resourceRef = "legacy-document:absent";
+  await assert.rejects(verifyManifestFragments(changedReference, readRows), /Ressource référencée non vérifiable/);
+  destination.set("documentChunks/document-original_v-source_0000", { documentId: "document-original", version: "v-source", index: 0, data: Buffer.alloc(originalBytes.length) });
+  await assert.rejects(verifyManifestFragments(validated.archive.manifest, readRows), /SHA-256 documentaire divergent/);
+  destination.delete("documentChunks/document-original_v-source_0000");
+  await assert.rejects(verifyManifestFragments(validated.archive.manifest, readRows), /Fragment documentaire divergent/);
 });
 
 test("lecture Storage ZIP par plages : un actif >6 Mio est vérifié/extrait sans charger l’archive entière", async () => {
@@ -265,6 +393,50 @@ test("la requête refuse collections/chemins choisis par le client et confirmati
     action: "execute", operationId: "00000000-0000-4000-8000-000000000000",
     archiveBase64: "AAAA", confirmed: false
   }), /Confirmation explicite requise/);
+});
+
+test("les actions Streaming v2 imposent leurs paramètres et une confirmation unique sans exposer la phrase", () => {
+  const operationId = "00000000-0000-4000-8000-000000000000";
+  assert.doesNotThrow(() => validateOperationRequest({
+    action: "preflight-streaming-selective", archiveFilePath: "C:/outside/archive.v96s",
+    passphrase: "phrase-de-test-valide"
+  }));
+  assert.throws(() => validateOperationRequest({
+    action: "preflight-streaming-selective", archiveFilePath: "C:/local/archive.v96s",
+    passphrase: "court"
+  }), /Phrase|invalide/i);
+  assert.throws(() => validateOperationRequest({
+    action: "execute-streaming-selective", operationId, archiveFilePath: "C:/local/archive.v96s",
+    passphrase: "phrase-de-test-valide", confirmed: false
+  }), /Confirmation explicite requise/);
+  assert.doesNotThrow(() => validateOperationRequest({
+    action: "resume-streaming-selective", operationId
+  }));
+  assert.doesNotThrow(() => validateOperationRequest({
+    action: "preflight-streaming-full", archiveFilePath: "C:/local/archive.v96s",
+    passphrase: "phrase-de-test-valide"
+  }));
+  assert.throws(() => validateOperationRequest({
+    action: "execute-streaming-full", operationId, archiveFilePath: "C:/local/archive.v96s",
+    passphrase: "phrase-de-test-valide", confirmed: false
+  }), /Confirmation explicite requise/);
+  assert.throws(() => validateOperationRequest({
+    action: "execute", operationId, archiveFilePath: "C:/local/archive.v96s",
+    passphrase: "phrase-de-test-valide", confirmed: true, confirmationToken: "token"
+  }), /invalide/);
+});
+
+test("le préflight sélectif V6 réutilise le transfert Storage existant et exige son opération", () => {
+  const operationId = "00000000-0000-4000-8000-000000000000";
+  assert.doesNotThrow(() => validateOperationRequest({
+    action: "preflight-selective-upload", operationId
+  }));
+  assert.throws(() => validateOperationRequest({
+    action: "preflight-selective-upload"
+  }), /Identifiant d’opération invalide/);
+  assert.doesNotThrow(() => validateOperationRequest({
+    action: "execute-selective", operationId, confirmed: true, confirmationToken: "token"
+  }));
 });
 
 test("une archive au-dessus du plafond compressé est refusée avant lecture ZIP", async () => {

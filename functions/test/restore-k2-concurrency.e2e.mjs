@@ -180,6 +180,23 @@ async function run() {
     await callRestore({ data: { action: "preflight", archiveBase64 } }, memberToken),
     /PERMISSION_DENIED/, "administrateur hors allowlist de restauration");
 
+  const unknownBeforeFreeze = await callBusiness({
+    data: { name: "restore.execute", requestId: "k2-unknown-before", payload: { archiveBase64 } }
+  }, ownerToken);
+  expectRefusal(unknownBeforeFreeze, /inconnue/i, "commande métier hors registre avant gel");
+
+  const missingPersonWrite = await callBusiness({
+    data: {
+      name: "profession.legacy-edit", requestId: "k2-absent-before-restore",
+      payload: {
+        action: "add", personId: "person-000", eventId: "event-k2-before-restore",
+        entry: { id: "profession-k2", label: "Typographe" },
+        reason: "Vérification d'une personne absente"
+      }
+    }
+  }, ownerToken);
+  expectRefusal(missingPersonWrite, /n’existe plus/i, "personne absente avant restauration");
+
   step("3. prévalidation");
   const preflight = await callRestore({ data: { action: "preflight", archiveBase64 } }, ownerToken);
   assert.equal(preflight.response.ok, true, `prévalidation acceptée : ${JSON.stringify(preflight.payload)}`);
@@ -213,7 +230,10 @@ async function run() {
     await callRestore({ data: { action: "resume", operationId: prepared.operationId, archiveBase64 } }, otherToken),
     /appartient à une autre identité/i, "second opérateur apprové");
 
-  step("6. écriture ordinaire intercalée sur la frontière");
+  step("6. écriture administrateur synthétique intercalée malgré le gel");
+  const frozenLock = (await db.doc("settings/maintenance").get()).data();
+  assert.equal(frozenLock.state, "interrupted");
+  assert.equal(frozenLock.expiresAt, null);
   const ordinaryRef = db.doc("people/person-ordinary-k2");
   await ordinaryRef.set({ firstName: "Écriture", lastName: "Ordinaire", professions: [], treeId: null, k2: true });
   const ordinarySnapshot = await ordinaryRef.get();
@@ -233,7 +253,7 @@ async function run() {
   const unknownCommand = await callBusiness({
     data: { name: "restore.execute", requestId: "k2-unknown-command", payload: { archiveBase64 } }
   }, ownerToken);
-  expectRefusal(unknownCommand, /inconnue/i, "commande métier hors registre");
+  expectRefusal(unknownCommand, /maintenance/i, "commande métier bloquée pendant le gel");
   // Une fiche officielle réelle et sa révision : seule l'association au verrou
   // exactement acquise pourrait autoriser la suppression.
   const proofRef = db.doc("genealogyProofs/proof-k2");
@@ -243,7 +263,7 @@ async function run() {
   const forgedDelete = await callBusiness({
     data: { name: "official.delete", requestId: "k2-forged-delete", payload: { type: "proof", id: "proof-k2", lockToken: "forged-token" } }
   }, ownerToken);
-  expectRefusal(forgedDelete, /verrou de suppression/i, "suppression officielle sans verrou");
+  expectRefusal(forgedDelete, /maintenance/i, "suppression officielle bloquée par le gel");
   assert.equal((await proofRef.get()).exists, true, "la fiche officielle est intacte après le refus");
   assert.equal((await proofRevisionRef.get()).exists, true, "sa révision est intacte après le refus");
   await proofRevisionRef.delete();
@@ -258,7 +278,7 @@ async function run() {
       }
     }
   }, ownerToken);
-  expectRefusal(outOfBandWrite, /n’existe plus/i, "écriture métier hors restauration");
+  expectRefusal(outOfBandWrite, /maintenance/i, "écriture métier bloquée pendant le gel");
   assert.equal((await db.doc("people/person-000").get()).exists, false, "la commande n’a pas fabriqué la destination");
   assert.equal((await db.doc("genealogyEvents/event-k2-during-restore").get()).exists, false,
     "aucun événement métier créé pendant l’interruption");
@@ -289,10 +309,11 @@ async function run() {
   assert.equal(finished.response.ok, true, `restauration terminée : ${JSON.stringify(finished.payload)}`);
   assert.equal(finished.payload.result.status, "succeeded", "état final réussi");
 
-  step("12. vérification exacte, verrou libéré, aucune duplication");
+  step("12. vérification exacte, gel maintenu, aucune duplication");
   operation = (await db.doc(`${RESTORE_OPERATION_COLLECTION}/${prepared.operationId}`).get()).data();
   assert.equal(operation.status, "succeeded", "état serveur final");
   assert.equal(operation.confirmationToken, undefined, "jeton de verrou consommé et libéré");
+  assert.equal((await db.doc("settings/maintenance").get()).data().state, "verified", "gel maintenu après vérification");
   const { buildRestorePhases } = await import("../src/restore-core.js");
   const { validateArchiveBytes } = await import("../src/restore-core.js");
   const validated = await validateArchiveBytes(archiveBytes);
@@ -323,6 +344,19 @@ async function run() {
   assert.equal((await db.collection("people").get()).size, 3, "l’écriture post-restauration n’est pas écrasée");
   await ordinaryRef.delete();
 
+  step("12 bis. réouverture humaine simulée et suppression falsifiée toujours refusée");
+  await db.doc("settings/maintenance").delete();
+  await proofRevisionRef.set({ objectId: "proof-k2", authorUid: accounts.owner.uid });
+  await proofRef.set({ revisionId: "proof-revision-k2", factRevisionId: null, createdBy: accounts.owner.uid });
+  const forgedDeleteAfterReopen = await callBusiness({
+    data: { name: "official.delete", requestId: "k2-forged-delete-after", payload: { type: "proof", id: "proof-k2", lockToken: "forged-token" } }
+  }, ownerToken);
+  expectRefusal(forgedDeleteAfterReopen, /verrou de suppression/i, "suppression sans verrou après réouverture");
+  assert.equal((await proofRef.get()).exists, true);
+  assert.equal((await proofRevisionRef.get()).exists, true);
+  await proofRevisionRef.delete();
+  await proofRef.delete();
+
   step("13. opérations légitimes après restauration");
   const afterRestore = await callBusiness({
     data: {
@@ -346,8 +380,8 @@ async function run() {
     project: PROJECT_ID,
     operationId: prepared.operationId,
     interruptedBatches: 1,
-    interleave: "ordinary write preserved, resume refused, destination restored exactly",
-    lockLifecycle: "issued → rotated on interruption → consumed on success",
+    interleave: "privileged synthetic write preserved, resume refused, destination restored exactly",
+    lockLifecycle: "persistent freeze → interruption → verified → simulated human release",
     archiveBytes: archiveBytes.length
   }, null, 2));
 }

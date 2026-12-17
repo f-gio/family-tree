@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import JSZip from "jszip";
-import { Timestamp } from "firebase-admin/firestore";
+import { GeoPoint, Timestamp } from "firebase-admin/firestore";
 import { Reader, TextWriter, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js";
 import {
   BACKUP_ARCHIVE_VERSION,
@@ -9,7 +9,8 @@ import {
   BACKUP_COLLECTION_NAMES,
   parseBackupArchiveManifestText,
   readBackupZip,
-  validateBackupAuxiliaryFiles
+  validateBackupAuxiliaryFiles,
+  verifyBackupArchive
 } from "../shared/js/backup-archive.js";
 import { FILE_CHUNK_BYTES, MAX_FILE_BYTES } from "../shared/js/backup-utils.js";
 
@@ -87,6 +88,11 @@ function safeZipDirectory(buffer) {
 export function firestoreValue(value) {
   if (Array.isArray(value)) return value.map(firestoreValue);
   if (!value || typeof value !== "object") return value;
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
+  if (value instanceof Uint8Array) return new Uint8Array(value);
+  if (value instanceof Timestamp || value instanceof GeoPoint) return value;
+  if (value.constructor?.name === "DocumentReference"
+    && typeof value.path === "string" && value.firestore?.projectId) return value;
   if (Number.isInteger(value.seconds) && Number.isInteger(value.nanoseconds)
     && Object.keys(value).every(key => ["seconds", "nanoseconds", "type"].includes(key))) {
     return new Timestamp(value.seconds, value.nanoseconds);
@@ -95,21 +101,47 @@ export function firestoreValue(value) {
 }
 
 export function comparableValue(value) {
-  if (value instanceof Timestamp) return { __timestamp: [value.seconds, value.nanoseconds] };
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array) return { __bytes: Buffer.from(value).toString("base64") };
-  if (Array.isArray(value)) return value.map(comparableValue);
-  if (!value || typeof value !== "object") return value;
-  if (typeof value.toDate === "function" && Number.isFinite(value.seconds)) {
-    return { __timestamp: [value.seconds, value.nanoseconds] };
+  if (value instanceof Timestamp) return ["timestamp", value.seconds, value.nanoseconds];
+  if (value instanceof Date) {
+    const millis = value.getTime();
+    if (!Number.isFinite(millis)) throw new Error("Date invalide dans une valeur Firestore.");
+    const seconds = Math.floor(millis / 1000);
+    return ["timestamp", seconds, (millis - seconds * 1000) * 1_000_000];
   }
-  return Object.fromEntries(Object.keys(value).sort().map(key => [key, comparableValue(value[key])]));
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) return ["bytes", Buffer.from(value).toString("base64")];
+  if (Array.isArray(value)) return ["array", value.map(comparableValue)];
+  if (value === null) return ["null"];
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return ["number", "NaN"];
+    if (value === Infinity) return ["number", "+Infinity"];
+    if (value === -Infinity) return ["number", "-Infinity"];
+    if (Object.is(value, -0)) return ["number", "-0"];
+    return ["number", value];
+  }
+  if (["string", "boolean"].includes(typeof value)) return [typeof value, value];
+  if (typeof value === "bigint") return ["bigint", value.toString()];
+  if (typeof value !== "object") throw new Error("Valeur Firestore non comparable.");
+  if (typeof value.toDate === "function" && Number.isFinite(value.seconds)) {
+    return ["timestamp", value.seconds, value.nanoseconds];
+  }
+  // Types Firestore dédiés : un objet métier ne peut pas imiter un GeoPoint
+  // ni une référence par simple ressemblance de champs. Les références sont
+  // comparées par chemin complet, sémantique préservée.
+  if (typeof value.latitude === "number" && typeof value.longitude === "number"
+    && typeof value.constructor?.name === "string" && value.constructor.name === "GeoPoint") {
+    return ["geopoint", value.latitude, value.longitude];
+  }
+  if (typeof value.path === "string" && value.path.includes("/") && value.firestore?.projectId) {
+    return ["reference", value.path];
+  }
+  return ["object", Object.keys(value).sort().map(key => [key, comparableValue(value[key])])];
 }
 
 export function sameFirestoreValue(left, right) {
   return JSON.stringify(comparableValue(left)) === JSON.stringify(comparableValue(right));
 }
 
-function assertAllowedCollections(manifest) {
+export function assertAllowedCollections(manifest) {
   const collections = manifest?.collections;
   if (!collections || typeof collections !== "object" || Array.isArray(collections)) throw new Error("Manifeste sans collections.");
   const omitted = BACKUP_COLLECTION_NAMES.filter(name => !Object.hasOwn(collections, name));
@@ -141,7 +173,7 @@ function assertAllowedCollections(manifest) {
   return recordCount;
 }
 
-function validateJsonShape(value) {
+export function validateJsonShape(value) {
   const pending = [{ value, depth: 0 }];
   let nodes = 0;
   while (pending.length) {
@@ -157,7 +189,7 @@ function validateJsonShape(value) {
   }
 }
 
-function validateOfficialHistory(manifest) {
+export function validateOfficialHistory(manifest) {
   const collections = manifest.collections;
   const events = new Map((collections.genealogyEvents || []).map(record => [record.id, record]));
   const groups = [
@@ -446,21 +478,265 @@ function recordsInCollection(manifest, name) {
   }));
 }
 
+export const RESTORE_PHASE_STRATEGIES = Object.freeze([
+  ["arbres", ["trees"]],
+  ["personnes-et-relations", ["people", "families"]],
+  ["documents-et-tâches", ["documents", "tasks"]],
+  ["révisions-officielles", ["sourceRevisions", "transcriptionRevisions", "genealogyProofRevisions", "conclusionRevisions", "genealogyAssertionRevisions", "genealogyFactRevisions"]],
+  ["événements", ["genealogyEvents"]],
+  ["têtes-officielles", ["sourceDocuments", "transcriptionHeads", "genealogyProofs", "factConclusions", "genealogyAssertions", "genealogyFacts"]],
+  ["mentions-documentaires", ["documentPersonMentions", "documentPersonMentionKeys"]],
+  ["collaboration", ["genealogyProposals", "genealogyNotifications"]]
+].map(([name, collections]) => Object.freeze([name, Object.freeze(collections)])));
+
+export function assertRestorePhaseStrategies(strategies) {
+  const collections = strategies.flatMap(([, names]) => names);
+  const missing = BACKUP_COLLECTION_NAMES.filter(name => !collections.includes(name));
+  const unexpected = collections.filter(name => !BACKUP_COLLECTION_NAMES.includes(name));
+  const duplicate = collections.filter((name, index) => collections.indexOf(name) !== index);
+  if (missing.length || unexpected.length || duplicate.length) {
+    throw new Error(`Stratégies de restauration incohérentes : absentes=${missing.join(",")}; inconnues=${unexpected.join(",")}; dupliquées=${duplicate.join(",")}.`);
+  }
+}
+
+// Ce contrôle parcourt le manifeste lui-même, jamais les phases d'écriture.
+// Les métadonnées de stockage historiques sont vérifiées séparément avec les
+// fragments ; les autres champs documentaires restent comparés au manifeste.
+export async function verifyManifestDestination(manifest, readRows) {
+  assertAllowedCollections(manifest);
+  const documentStorageFields = new Set([
+    "storageMode", "chunkVersion", "chunkCount", "storedSize", "fileSize",
+    "fileName", "mimeType", "compressed"
+  ]);
+  const documentsWithAssets = new Set((manifest.assets || [])
+    .filter(asset => ["legacy-file", "legacy-optimized"].includes(asset.rendition))
+    .map(asset => asset.documentId));
+  let verifiedCount = 0;
+  for (const collection of BACKUP_COLLECTION_NAMES) {
+    const records = recordsInCollection(manifest, collection);
+    for (let offset = 0; offset < records.length; offset += RESTORE_BATCH_SIZE) {
+      const batch = records.slice(offset, offset + RESTORE_BATCH_SIZE);
+      const snapshots = await readRows(collection, batch.map(row => row.id));
+      if (!Array.isArray(snapshots) || snapshots.length !== batch.length) {
+        throw new Error(`Lecture indépendante incomplète : ${collection}.`);
+      }
+      batch.forEach((row, index) => {
+        const actual = snapshots[index];
+        const stripStorage = data => Object.fromEntries(Object.entries(data)
+          .filter(([key]) => !documentStorageFields.has(key)));
+        const strip = collection === "documents" && documentsWithAssets.has(row.id);
+        if (actual == null || !sameFirestoreValue(strip ? stripStorage(actual) : actual, strip ? stripStorage(row.data) : row.data)) {
+          throw new Error(`Vérification indépendante divergente : ${collection}/${row.id}.`);
+        }
+      });
+      verifiedCount += batch.length;
+    }
+  }
+  return verifiedCount;
+}
+
+export async function verifyDestinationMentions(manifest, readRows) {
+  for (const mention of manifest.collections.documentPersonMentions) {
+    const [mentions, documents, people, events] = await Promise.all([
+      readRows("documentPersonMentions", [mention.id]),
+      readRows("documents", [mention.documentId]),
+      readRows("people", [mention.personId]),
+      readRows("genealogyEvents", [mention.eventId])
+    ]);
+    const actual = mentions?.[0];
+    const event = events?.[0];
+    if (!actual || !documents?.[0] || !people?.[0] || !event
+      || event.objectType !== "documentPersonMention" || event.objectId !== mention.id
+      || event.newVersionId !== mention.eventId || event.mentionAfter?.mentionId !== mention.id
+      || event.mentionAfter?.version !== actual.version || event.mentionAfter?.status !== actual.status) {
+      throw new Error(`Références de mention divergentes : ${mention.id}.`);
+    }
+    if (actual.status === "active") {
+      const keys = await readRows("documentPersonMentionKeys", [actual.duplicateKeyId]);
+      const key = keys?.[0];
+      if (!key || key.mentionId !== mention.id || key.documentId !== actual.documentId
+        || key.personId !== actual.personId || key.role !== actual.role || key.context !== actual.context) {
+        throw new Error(`Clé de mention divergente : ${mention.id}.`);
+      }
+    }
+  }
+}
+
+export async function verifyNoExtraDestination(manifest, listIds) {
+  assertAllowedCollections(manifest);
+  const expected = new Map(BACKUP_COLLECTION_NAMES.map(name => [
+    name, new Set(manifest.collections[name].map(row => row.id))
+  ]));
+  const chunks = new Set();
+  for (const asset of (manifest.assets || []).filter(item => ["legacy-file", "legacy-optimized"].includes(item.rendition))) {
+    let version;
+    if (asset.resourceRef?.startsWith("firestore-chunks:")) {
+      const parts = asset.resourceRef.slice("firestore-chunks:".length).split(":");
+      version = parts.pop();
+      if (!version || parts.join(":") !== asset.documentId) throw new Error(`Référence documentaire invalide : ${asset.resourceRef}.`);
+    } else if (["embedded:", "legacy-document:"].some(prefix => asset.resourceRef === `${prefix}${asset.documentId}`) && SHA256.test(asset.sha256 || "")) {
+      version = `restore-${asset.sha256.slice(0, 20)}`;
+    } else {
+      throw new Error(`Référence documentaire non vérifiable : ${asset.resourceRef}.`);
+    }
+    if (!Number.isSafeInteger(asset.sizeBytes) || asset.sizeBytes < 0 || asset.sizeBytes > MAX_FILE_BYTES) {
+      throw new Error(`Taille documentaire invalide : ${asset.resourceRef}.`);
+    }
+    for (let index = 0; index < Math.ceil(asset.sizeBytes / FILE_CHUNK_BYTES); index++) {
+      chunks.add(documentChunkId(asset.documentId, version, index));
+    }
+  }
+  expected.set("documentChunks", chunks);
+  for (const [collection, allowed] of expected) {
+    const ids = await listIds(collection);
+    if (!Array.isArray(ids)) throw new Error(`Inventaire destination illisible : ${collection}.`);
+    for (const id of ids) {
+      if (!allowed.has(id)) throw new Error(`Élément destination hors manifeste : ${collection}/${id}.`);
+    }
+  }
+}
+
+export async function verifyManifestFragments(manifest, readRows) {
+  let verifiedCount = 0;
+  const verifiedFiles = new Map();
+  for (const asset of (manifest.assets || []).filter(item => ["legacy-file", "legacy-optimized"].includes(item.rendition))) {
+    if (!SHA256.test(asset.sha256 || "") || !Number.isSafeInteger(asset.sizeBytes)
+      || asset.sizeBytes < 0 || asset.sizeBytes > MAX_FILE_BYTES || !asset.documentId) {
+      throw new Error(`Ressource documentaire non vérifiable : ${asset.resourceRef}.`);
+    }
+    const prefix = "firestore-chunks:";
+    let version;
+    if (asset.resourceRef.startsWith(prefix)) {
+      const parts = asset.resourceRef.slice(prefix.length).split(":");
+      version = parts.pop();
+      if (!version || parts.join(":") !== asset.documentId) throw new Error(`Référence documentaire invalide : ${asset.resourceRef}.`);
+    } else if (["embedded:", "legacy-document:"].some(value => asset.resourceRef === `${value}${asset.documentId}`)) {
+      version = `restore-${asset.sha256.slice(0, 20)}`;
+    } else {
+      throw new Error(`Référence documentaire non vérifiable : ${asset.resourceRef}.`);
+    }
+    const count = Math.ceil(asset.sizeBytes / FILE_CHUNK_BYTES);
+    const documents = await readRows("documents", [asset.documentId]);
+    const document = documents?.[0];
+    if (!document || document.storageMode !== "firestore-chunks" || document.chunkVersion !== version
+      || document.chunkCount !== count || document.storedSize !== asset.sizeBytes) {
+      throw new Error(`Métadonnées documentaires divergentes : ${asset.documentId}.`);
+    }
+    const hash = createHash("sha256");
+    let size = 0;
+    for (let start = 0; start < count; start += RESTORE_BATCH_SIZE) {
+      const ids = Array.from({ length: Math.min(RESTORE_BATCH_SIZE, count - start) },
+        (_, offset) => documentChunkId(asset.documentId, version, start + offset));
+      const chunks = await readRows("documentChunks", ids);
+      if (!Array.isArray(chunks) || chunks.length !== ids.length) throw new Error(`Lecture des fragments incomplète : ${asset.documentId}.`);
+      chunks.forEach((chunk, offset) => {
+        const index = start + offset;
+        const bytes = chunk?.data;
+        const expectedSize = Math.min(FILE_CHUNK_BYTES, asset.sizeBytes - index * FILE_CHUNK_BYTES);
+        if (chunk?.documentId !== asset.documentId || chunk.version !== version || chunk.index !== index
+          || !(bytes instanceof Uint8Array) || bytes.byteLength !== expectedSize) {
+          throw new Error(`Fragment documentaire divergent : ${asset.documentId}/${index}.`);
+        }
+        hash.update(bytes);
+        size += bytes.byteLength;
+      });
+      verifiedCount += chunks.length;
+    }
+    if (size !== asset.sizeBytes || hash.digest("hex") !== asset.sha256) {
+      throw new Error(`SHA-256 documentaire divergent : ${asset.documentId}.`);
+    }
+    const previous = verifiedFiles.get(asset.documentId);
+    if (previous && (previous.version !== version || previous.sha256 !== asset.sha256
+      || previous.sizeBytes !== asset.sizeBytes || previous.rendition !== asset.rendition)) {
+      throw new Error(`Ressources documentaires incompatibles : ${asset.documentId}.`);
+    }
+    verifiedFiles.set(asset.documentId, { version, sha256: asset.sha256, sizeBytes: asset.sizeBytes, rendition: asset.rendition });
+  }
+  for (const asset of (manifest.assets || []).filter(item => !["legacy-file", "legacy-optimized"].includes(item.rendition))) {
+    let target;
+    let version = null;
+    if (typeof asset.resourceRef === "string" && asset.resourceRef.startsWith("firestore-chunks:")) {
+      const parts = asset.resourceRef.slice("firestore-chunks:".length).split(":");
+      version = parts.pop();
+      target = parts.join(":");
+    } else if (typeof asset.resourceRef === "string") {
+      const prefix = ["legacy-document:", "embedded:"].find(value => asset.resourceRef.startsWith(value));
+      if (prefix) target = asset.resourceRef.slice(prefix.length);
+    }
+    const verified = verifiedFiles.get(target);
+    if (!verified || !SHA256.test(asset.sha256 || "") || (version !== null && verified.version !== version)
+      || verified.sha256 !== asset.sha256 || verified.sizeBytes !== asset.sizeBytes
+      || (asset.rendition === "original" && verified.rendition === "legacy-optimized")) {
+      throw new Error(`Ressource référencée non vérifiable : ${asset.resourceRef}.`);
+    }
+  }
+  return verifiedCount;
+}
+
+// Réutilise les règles de références V6 sur les enregistrements et les octets
+// relus en destination, indépendamment des phases. Les fichiers auxiliaires
+// ne sont pas des données restaurées et restent vérifiés lors de la lecture ZIP.
+export async function verifyDestinationReferences(manifest, readRows) {
+  const collections = {};
+  for (const name of BACKUP_COLLECTION_NAMES) {
+    collections[name] = [];
+    const ids = (manifest.collections[name] || []).map(row => row.id);
+    for (let offset = 0; offset < ids.length; offset += RESTORE_BATCH_SIZE) {
+      const batch = ids.slice(offset, offset + RESTORE_BATCH_SIZE);
+      const values = await readRows(name, batch);
+      if (!Array.isArray(values) || values.length !== batch.length || values.some(value => value == null)) {
+        throw new Error(`Références : lecture destination incomplète pour ${name}.`);
+      }
+      collections[name].push(...values.map((value, index) => ({ ...value, id: batch[index] })));
+    }
+  }
+  const entries = new Map();
+  for (const asset of manifest.assets || []) {
+    const reference = asset.resourceRef || "";
+    let target;
+    if (reference.startsWith("firestore-chunks:")) {
+      const parts = reference.slice("firestore-chunks:".length).split(":");
+      parts.pop();
+      target = parts.join(":");
+    } else {
+      const prefix = ["legacy-document:", "embedded:"].find(value => reference.startsWith(value));
+      target = prefix ? reference.slice(prefix.length) : null;
+    }
+    if (!target || !asset.archivePath) throw new Error(`Référence documentaire non vérifiable : ${reference}.`);
+    const docs = await readRows("documents", [target]);
+    const doc = docs?.[0];
+    if (!doc || typeof doc.chunkVersion !== "string" || !Number.isSafeInteger(doc.chunkCount) || doc.chunkCount < 0
+      || doc.chunkCount > Math.ceil(MAX_FILE_BYTES / FILE_CHUNK_BYTES)) {
+      throw new Error(`Métadonnées documentaires non vérifiables : ${target}.`);
+    }
+    const parts = [];
+    for (let start = 0; start < doc.chunkCount; start += RESTORE_BATCH_SIZE) {
+      const ids = Array.from({ length: Math.min(RESTORE_BATCH_SIZE, doc.chunkCount - start) },
+        (_, index) => documentChunkId(target, doc.chunkVersion, start + index));
+      const chunks = await readRows("documentChunks", ids);
+      if (!Array.isArray(chunks) || chunks.length !== ids.length
+        || chunks.some(chunk => !(chunk?.data instanceof Uint8Array))) {
+        throw new Error(`Fragments absents pour les références : ${target}.`);
+      }
+      parts.push(...chunks.map(chunk => Buffer.from(chunk.data)));
+    }
+    entries.set(asset.archivePath, Buffer.concat(parts));
+  }
+  const { auxiliaryFiles: _archiveOnlyAuxiliaryFiles, ...destinationManifest } = manifest;
+  const report = await verifyBackupArchive({ ...destinationManifest, collections }, entries);
+  if (!report.valid) throw new Error(`Références ou ressources destination invalides : ${report.errors.map(item => item.code).join(", ")}.`);
+  return { warnings: report.warnings };
+}
+
 export function buildRestorePhases(validated) {
   const { manifest } = validated.archive;
+  assertRestorePhaseStrategies(RESTORE_PHASE_STRATEGIES);
   const phase = (name, collections) => ({
     name,
     records: collections.flatMap(collectionName => recordsInCollection(manifest, collectionName).map(record => ({ collection: collectionName, ...record })))
   });
-  const phases = [
-    phase("arbres", ["trees"]),
-    phase("personnes-et-relations", ["people", "families"]),
-    phase("documents-et-tâches", ["documents", "tasks"]),
-    phase("révisions-officielles", ["sourceRevisions", "transcriptionRevisions", "genealogyProofRevisions", "conclusionRevisions", "genealogyAssertionRevisions", "genealogyFactRevisions"]),
-    phase("événements", ["genealogyEvents"]),
-    phase("têtes-officielles", ["sourceDocuments", "transcriptionHeads", "genealogyProofs", "factConclusions", "genealogyAssertions", "genealogyFacts"]),
-    phase("collaboration", ["genealogyProposals", "genealogyNotifications"])
-  ].filter(item => item.records.length);
+  const phases = RESTORE_PHASE_STRATEGIES.map(([name, collections]) => phase(name, collections))
+    .filter(item => item.records.length);
   const documentFiles = new Map();
   const documentRows = new Map(phases.flatMap(item => item.records)
     .filter(item => item.collection === "documents").map(item => [item.id, item]));
@@ -554,17 +830,136 @@ export function operationId() {
 
 export function validateOperationRequest(data) {
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Requête invalide.");
-  const allowed = new Set(["action", "archiveBase64", "operationId", "confirmationToken", "confirmed"]);
+  const allowed = new Set([
+    "action", "archiveBase64", "archiveFilePath", "passphrase", "operationId",
+    "confirmationToken", "confirmed", "reason", "transferId", "formatHint",
+    "byteLength", "capability", "sequence", "offset", "chunkBase64", "chunkSha256",
+    "planSha256", "expectedPlanSha256", "expectedSelectionRevision", "selectionRevision",
+    "changes", "limit"
+  ]);
   if (Object.keys(data).some(key => !allowed.has(key))) throw new Error("Champ de requête non autorisé.");
-  if (!["start-upload", "preflight", "preflight-upload", "resume", "execute", "status", "cancel"].includes(data.action)) throw new Error("Action de restauration inconnue.");
-  const requiresOperationId = !["start-upload", "preflight"].includes(data.action);
+  if ("reason" in data && data.action !== "release-freeze") throw new Error("Champ de requête non autorisé.");
+  const streamingActions = new Set([
+    "preflight-streaming-selective", "execute-streaming-selective", "resume-streaming-selective",
+    "preflight-streaming-full", "execute-streaming-full", "resume-streaming-full"
+  ]);
+  const localStreamingActions = new Set([
+    "preflight-local-streaming-selective", "execute-local-streaming-selective", "resume-local-streaming-selective",
+    "preflight-local-streaming-full", "execute-local-streaming-full", "resume-local-streaming-full"
+  ]);
+  const legacyPathStreamingActions = new Set([
+    "preflight-streaming-selective", "execute-streaming-selective",
+    "preflight-streaming-full", "execute-streaming-full"
+  ]);
+  const streamingArchiveActions = new Set([
+    "preflight-streaming-selective", "execute-streaming-selective",
+    "preflight-streaming-full", "execute-streaming-full"
+  ]);
+  if ((("archiveFilePath" in data || "passphrase" in data) && !streamingActions.has(data.action))
+    && !localStreamingActions.has(data.action)) throw new Error("Fichier local ou phrase secrète Streaming v2 invalide.");
+  if (("archiveFilePath" in data && !legacyPathStreamingActions.has(data.action))
+    || ("archiveBase64" in data && (streamingActions.has(data.action) || localStreamingActions.has(data.action)))
+    || (streamingArchiveActions.has(data.action)
+      && (typeof data.archiveFilePath !== "string" || data.archiveFilePath.length > 2048
+        || typeof data.passphrase !== "string" || data.passphrase.length < 16 || data.passphrase.length > 4096))) {
+    throw new Error("Fichier local ou phrase secrète Streaming v2 invalide.");
+  }
+  if (!["start-upload", "preflight", "preflight-upload", "resume", "execute", "status", "cancel",
+    "preflight-selective", "preflight-selective-upload", "execute-selective", "resume-selective", "status-selective", "cancel-selective",
+    ...streamingActions,
+    ...localStreamingActions,
+    "begin-local-upload", "append-local-upload-chunk", "resume-local-upload",
+    "seal-local-upload", "cancel-local-upload", "get-selective-plan-page",
+    "update-selective-selection", "release-status",
+    "release-freeze"].includes(data.action)) {
+    throw new Error("Action de restauration inconnue.");
+  }
+  const requiresOperationId = ![
+    "start-upload", "preflight", "preflight-selective", "preflight-streaming-selective",
+    "preflight-streaming-full", "begin-local-upload", "append-local-upload-chunk",
+    "resume-local-upload", "seal-local-upload", "cancel-local-upload",
+    "preflight-local-streaming-selective", "preflight-local-streaming-full"
+  ].includes(data.action);
   if (requiresOperationId && (typeof data.operationId !== "string" || !/^[0-9a-f-]{36}$/.test(data.operationId))) {
     throw new Error("Identifiant d’opération invalide.");
   }
   if (data.action === "preflight" && typeof data.archiveBase64 !== "string") throw new Error("Archive manquante.");
+  if (data.action === "preflight-selective" && typeof data.archiveBase64 !== "string") throw new Error("Archive manquante.");
   if (data.action === "preflight-upload" && typeof data.operationId !== "string") throw new Error("Identifiant d’opération invalide.");
   if (data.action === "execute" && (data.confirmed !== true || typeof data.confirmationToken !== "string")) {
     throw new Error("Confirmation explicite requise.");
+  }
+  if (data.action === "execute-selective" && (data.confirmed !== true || typeof data.confirmationToken !== "string")) {
+    throw new Error("Confirmation explicite requise.");
+  }
+  if (data.action === "execute-streaming-selective"
+    && (data.confirmed !== true || typeof data.confirmationToken !== "string")) {
+    throw new Error("Confirmation explicite requise.");
+  }
+  if (data.action === "execute-streaming-full"
+    && (data.confirmed !== true || typeof data.confirmationToken !== "string")) {
+    throw new Error("Confirmation explicite requise.");
+  }
+  if (["execute-local-streaming-full", "execute-local-streaming-selective"].includes(data.action)
+    && (data.confirmed !== true || typeof data.confirmationToken !== "string")) {
+    throw new Error("Confirmation explicite requise.");
+  }
+  if (data.action === "release-freeze" && (data.confirmed !== true
+    || (data.reason !== undefined && (typeof data.reason !== "string" || data.reason.length > 200)))) {
+    throw new Error("Confirmation explicite requise.");
+  }
+  const localTransferActions = new Set([
+    "append-local-upload-chunk", "resume-local-upload", "seal-local-upload",
+    "cancel-local-upload", "preflight-local-streaming-full",
+    "preflight-local-streaming-selective"
+  ]);
+  if (localTransferActions.has(data.action)
+    && (typeof data.transferId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.transferId))) {
+    throw new Error("Identifiant de transfert invalide.");
+  }
+  if (data.action === "begin-local-upload"
+    && (data.formatHint !== "V96STRM2" || !Number.isSafeInteger(data.byteLength)
+      || data.byteLength <= 0 || data.byteLength > 512 * 1024 * 1024)) {
+    throw new Error("Taille ou format de transfert invalide.");
+  }
+  if (["append-local-upload-chunk", "seal-local-upload"].includes(data.action)
+    && (typeof data.capability !== "string" || !/^[A-Za-z0-9_-]{40,64}$/.test(data.capability))) {
+    throw new Error("Capability de transfert invalide.");
+  }
+  if (data.action === "append-local-upload-chunk"
+    && (!Number.isSafeInteger(data.sequence) || data.sequence < 0
+      || !Number.isSafeInteger(data.offset) || data.offset < 0
+      || typeof data.chunkBase64 !== "string" || data.chunkBase64.length > 700_000
+      || !/^[a-f0-9]{64}$/.test(data.chunkSha256 || ""))) {
+    throw new Error("Bloc de transfert invalide.");
+  }
+  const localStreamingPreflight = ["preflight-local-streaming-full", "preflight-local-streaming-selective"];
+  const localStreamingExecution = ["execute-local-streaming-full", "execute-local-streaming-selective"];
+  if (localStreamingPreflight.includes(data.action)
+    && (typeof data.transferId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.transferId)
+      || typeof data.passphrase !== "string" || data.passphrase.length < 16 || data.passphrase.length > 4096)) {
+    throw new Error("Transfert local ou phrase secrète Streaming v2 invalide.");
+  }
+  if (localStreamingExecution.includes(data.action)
+    && (typeof data.passphrase !== "string" || data.passphrase.length < 16 || data.passphrase.length > 4096)) {
+    throw new Error("Transfert local ou phrase secrète Streaming v2 invalide.");
+  }
+  if (["get-selective-plan-page", "update-selective-selection"].includes(data.action)
+    && !/^[a-f0-9]{64}$/.test((data.action === "get-selective-plan-page" ? data.planSha256 : data.expectedPlanSha256) || "")) {
+    throw new Error("Empreinte de plan sélectif invalide.");
+  }
+  if (data.action === "get-selective-plan-page"
+    && (!Number.isSafeInteger(data.offset) || data.offset < 0
+      || !Number.isSafeInteger(data.limit) || data.limit < 1 || data.limit > 50)) {
+    throw new Error("Pagination du plan sélectif invalide.");
+  }
+  if (data.action === "update-selective-selection"
+    && (!Number.isSafeInteger(data.expectedSelectionRevision) || data.expectedSelectionRevision < 0
+      || !Array.isArray(data.changes) || data.changes.length < 1 || data.changes.length > 50
+      || data.changes.some(change => !change || typeof change.itemKey !== "string"
+        || !/^[a-f0-9]{64}$/.test(change.itemKey)
+        || typeof change.selected !== "boolean"))) {
+    throw new Error("Modification de sélection invalide.");
   }
 }
 
