@@ -5,7 +5,7 @@ import { getStorage } from "firebase-admin/storage";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import {
   RESTORE_COLLECTIONS,
-  RESTORE_MAX_ARCHIVE_BYTES,
+  RESTORE_MAX_ARCHIVE_BYTES, RESTORE_MAX_STORAGE_ARCHIVE_BYTES,
   RESTORE_OPERATION_COLLECTION,
   RESTORE_BATCH_SIZE,
   RESTORE_CHUNK_BATCH_SIZE,
@@ -184,7 +184,7 @@ async function validateStoredArchive(operation, legacyBase64 = null) {
     const [metadata] = await file.getMetadata();
     if (metadata.metadata?.operatorUid !== operation.operatorUid
       || metadata.metadata?.operationId !== operation.id
-      || Number(metadata.size) > RESTORE_MAX_ARCHIVE_BYTES
+      || Number(metadata.size) > RESTORE_MAX_STORAGE_ARCHIVE_BYTES
       || (operation.storageObjectGeneration && String(metadata.generation) !== String(operation.storageObjectGeneration))) {
       throw new HttpsError("failed-precondition", "Archive temporaire absente, expirée ou incompatible avec l’opération.");
     }
@@ -547,7 +547,7 @@ async function startArchiveUpload(operator) {
     restoredCount: 0,
     anomalies: []
   });
-  return { operationId: id, storageObjectPath: objectPath, expiresAt: expiresAt.toISOString(), maxBytes: RESTORE_MAX_ARCHIVE_BYTES };
+  return { operationId: id, storageObjectPath: objectPath, expiresAt: expiresAt.toISOString(), maxBytes: RESTORE_MAX_STORAGE_ARCHIVE_BYTES };
 }
 
 async function prepareUploadedArchive(request, operator) {
@@ -569,7 +569,7 @@ async function prepareUploadedArchive(request, operator) {
     || metadata.metadata?.operationId !== operation.id
     || metadata.contentType !== "application/zip"
     || Number(metadata.size) <= 0
-    || Number(metadata.size) > RESTORE_MAX_ARCHIVE_BYTES) {
+    || Number(metadata.size) > RESTORE_MAX_STORAGE_ARCHIVE_BYTES) {
     throw new HttpsError("failed-precondition", "Archive absente ou hors des limites autorisées.");
   }
   const opened = await openStoredZip(file, Number(metadata.size));
@@ -638,7 +638,7 @@ async function prepareUploadedSelectiveArchive(request, operator) {
   }
   const [metadata] = await restoreStorage().file(source.storageObjectPath).getMetadata();
   if (metadata.contentType !== "application/zip" || Number(metadata.size) <= 0
-    || Number(metadata.size) > RESTORE_MAX_ARCHIVE_BYTES
+    || Number(metadata.size) > RESTORE_MAX_STORAGE_ARCHIVE_BYTES
     || metadata.metadata?.operatorUid !== operator.uid
     || metadata.metadata?.operationId !== source.id) {
     throw new HttpsError("failed-precondition", "Archive V6 absente ou hors des limites autorisées.");
@@ -731,6 +731,20 @@ export const restoreHistoricalArchive = onCall({
         expectedSelectionRevision: request.data.expectedSelectionRevision,
         changes: request.data.changes, operatorUid: operator.uid, operatorEmail: operator.email
       });
+    }
+    if (request.data.action === "active-release-status") {
+      const before = await MAINTENANCE_LOCK_REF.get();
+      if (!before.exists) return { active: false };
+      const lock = before.data();
+      if (lock.kind !== "backup-restore" || !/^[0-9a-f-]{36}$/.test(lock.operationId || "")) {
+        throw new HttpsError("failed-precondition", "L’état de maintenance doit être vérifié.");
+      }
+      const status = await readReleaseStatus({ operationId: lock.operationId, operator });
+      const after = await MAINTENANCE_LOCK_REF.get();
+      if (!after.exists || !after.updateTime.isEqual(before.updateTime)) {
+        throw new HttpsError("aborted", "L’état de maintenance a changé ; vérifiez à nouveau.");
+      }
+      return { active: true, ...status };
     }
     if (request.data.action === "release-status") {
       return await readReleaseStatus({ operationId: request.data.operationId, operator });

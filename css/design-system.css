@@ -8976,9 +8976,38 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   #executeHistoricalRestoreBtn { width: 100%; }
 }
 
+/* Données : quatre indicateurs et deux actions, sans modifier les autres modales.
+   DS-06 : la bottom sheet ≤760 px validée en V64 est préservée ; la largeur type L
+   ne s'applique qu'aux familles desktop/tablette. */
+@media (min-width: 761px) {
+  dialog#dataDialog[open] {
+    width: min(60rem, calc(100vw - 3rem));
+    max-width: 60rem;
+    max-height: calc(100dvh - 3rem);
+  }
+}
+#dataDialog .data-overview { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
+#dataDialog .data-actions-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+#dataDialog .data-actions-grid .data-action {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: var(--border-default);
+  border-radius: var(--radius-md);
+}
+#dataDialog .data-actions-grid .btn { min-height: var(--control-touch); }
+@media (max-width: 760px) {
+  #dataDialog .data-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #dataDialog .data-overview .data-stat:last-child { grid-column: auto; }
+  #dataDialog .data-actions-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* R76-C3b.3 — parcours de restauration aligné sur les maquettes C3a.
    L’en-tête/les étapes/le pied restent fixes; seul le corps défile. */
-.restore-wizard {
+.restore-wizard[open] {
   display: flex;
   flex-direction: column;
   width: min(60rem, calc(100vw - 2rem));
@@ -9043,7 +9072,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
 .restore-wizard-field .field { width: 100%; min-width: 0; background: var(--color-surface-raised); }
 .restore-wizard [hidden] { display: none !important; }
 @media (max-width: 760px) {
-  .restore-wizard { width: calc(100vw - 1rem); height: auto; max-height: calc(100dvh - 1rem); }
+  .restore-wizard[open] { width: calc(100vw - 1rem); height: auto; max-height: calc(100dvh - 1rem); }
   .restore-wizard-head { padding: var(--space-3); }
   .restore-wizard-head #restoreWizardCloseBtn { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
   .restore-wizard-body { padding: var(--space-3); }
@@ -9066,7 +9095,7 @@ body:has(#personDetailView:not([hidden])) .person-page-mobile-actions .source-de
   .restore-wizard-steps span { padding-inline: 1px; font-size: 0.6875rem; }
 }
 @media (max-height: 540px) {
-  .restore-wizard { max-height: calc(100dvh - 1rem); }
+  .restore-wizard[open] { max-height: calc(100dvh - 1rem); }
   .restore-wizard-head { padding-block: var(--space-2); }
   .restore-wizard-steps { margin-top: var(--space-2); }
   .restore-wizard-foot { padding-block: var(--space-2); }

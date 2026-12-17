@@ -20,6 +20,7 @@ export function documentChunkId(documentId, version, index) {
 }
 
 export const RESTORE_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024;
+export const RESTORE_MAX_STORAGE_ARCHIVE_BYTES = 250 * 1024 * 1024;
 export const RESTORE_MAX_EXPANDED_BYTES = 512 * 1024 * 1024;
 export const RESTORE_MAX_ZIP_ENTRIES = 10_000;
 export const RESTORE_MAX_RECORDS = 20_000;
@@ -287,7 +288,7 @@ export async function validateArchiveBytes(bytes) {
  * at a time.
  */
 export async function openStoredZip(file, size) {
-  if (!Number.isSafeInteger(size) || size <= 0 || size > RESTORE_MAX_ARCHIVE_BYTES) {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > RESTORE_MAX_STORAGE_ARCHIVE_BYTES) {
     throw new Error("Taille ZIP invalide.");
   }
   const source = new Reader(null);
@@ -870,7 +871,7 @@ export function validateOperationRequest(data) {
     ...localStreamingActions,
     "begin-local-upload", "append-local-upload-chunk", "resume-local-upload",
     "seal-local-upload", "cancel-local-upload", "get-selective-plan-page",
-    "update-selective-selection", "release-status",
+    "update-selective-selection", "release-status", "active-release-status",
     "release-freeze"].includes(data.action)) {
     throw new Error("Action de restauration inconnue.");
   }
@@ -878,7 +879,7 @@ export function validateOperationRequest(data) {
     "start-upload", "preflight", "preflight-selective", "preflight-streaming-selective",
     "preflight-streaming-full", "begin-local-upload", "append-local-upload-chunk",
     "resume-local-upload", "seal-local-upload", "cancel-local-upload",
-    "preflight-local-streaming-selective", "preflight-local-streaming-full"
+    "preflight-local-streaming-selective", "preflight-local-streaming-full", "active-release-status"
   ].includes(data.action);
   if (requiresOperationId && (typeof data.operationId !== "string" || !/^[0-9a-f-]{36}$/.test(data.operationId))) {
     throw new Error("Identifiant d’opération invalide.");

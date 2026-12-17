@@ -37,7 +37,48 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
         const response = await route.fetch();
         const source = await response.text();
         const hooks = `
+          const detectRestoreArchiveForTest = restoreWizardDetect;
           window.__restoreWizardHarness = {
+            detectStreaming: async () => (await detectRestoreArchiveForTest(new File(["V96STRM2"], "synthetique.strm"))).format,
+            backupMessage: size => backupCompletionMessage(size, true),
+            showSyntheticData: () => {
+              genealogyRecords.transcriptionHeads = [{ id: "page-1", revisionId: "r2" }, { id: "page-2", data: { currentRevisionId: "r3" } }];
+              genealogyRecords.transcriptionRevisions = [
+                { id: "r1", data: { passages: [{ translationFr: "ancienne traduction" }] } },
+                { id: "r2", data: { passages: [{ translationFr: "   " }] } },
+                { id: "r3", data: { data: { passages: [{ translationFr: "traduction courante" }, { translationFr: "autre passage" }] } } }
+              ];
+              genealogyCollectionsLoaded.add("transcriptionHeads");
+              genealogyCollectionsLoaded.add("transcriptionRevisions");
+              genealogyCollectionErrors.delete("transcriptionHeads");
+              genealogyCollectionErrors.delete("transcriptionRevisions");
+              requestHistoricalRestore = async () => ({ active: false });
+              openDataManagement();
+            },
+            showDataWithMissingRevision: () => {
+              genealogyRecords.transcriptionRevisions = genealogyRecords.transcriptionRevisions.filter(revision => revision.id !== "r3");
+              openDataManagement();
+            },
+            detectInvalid: async bytes => {
+              try {
+                await detectRestoreArchiveForTest(new File([new Uint8Array(bytes)], "synthetique.zip"));
+                return "accepté";
+              } catch (error) {
+                return error.message;
+              }
+            },
+            showActiveStatus: async status => {
+              requestHistoricalRestore = async payload => {
+                if (payload.action === "active-release-status") return status;
+                if (payload.action === "release-status") {
+                  window.__activeStatusOperation = payload.operationId;
+                  return { ...status, status: status.status || "verified", reasonCodes: [] };
+                }
+                throw new Error("Action synthétique inattendue.");
+              };
+              if (!document.getElementById("dataDialog").open) document.getElementById("dataDialog").showModal();
+              await refreshActiveRestoreStatus();
+            },
             choose: async format => {
               restoreWizardDetect = async () => ({ format, manifest: format === "V6-ZIP" ? { version: 6 } : null });
               await restoreWizardChoose(new File(["synthetic"], "archive-familiale-synthetique-exemple-long.v96s"));
@@ -87,6 +128,18 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
               );
               restoreWizardShowResult(summary.message, "success", summary.details);
             },
+            showEligibleRelease: async () => {
+              restoreWizardState.operation = { operationId: "operation-synthetique" };
+              requestHistoricalRestore = async payload => {
+                if (payload.action === "release-status") return { eligible: true, status: "verified", reasonCodes: [] };
+                if (payload.action === "release-freeze") {
+                  window.__releaseRequest = payload;
+                  return { status: "released" };
+                }
+                throw new Error("Action synthétique inattendue.");
+              };
+              await restoreWizardCheckRelease();
+            },
             showReleaseRefusal: async message => {
               restoreWizardState.operation = { operationId: "operation-synthetique" };
               restoreWizardState.releaseStatus = { eligible: true };
@@ -115,12 +168,78 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
   const page = await context.newPage();
   try {
     await page.goto(server.baseURL, { waitUntil: "load" });
+    const closedWizard = page.locator("#restoreWizardDialog");
+    await assert.equal(await closedWizard.evaluate(dialog => dialog.open), false);
+    await assert.equal(await closedWizard.isVisible(), false, "la modale fermée reste invisible au démarrage");
+    await page.reload({ waitUntil: "load" });
+    await assert.equal(await closedWizard.evaluate(dialog => dialog.open), false);
+    await assert.equal(await closedWizard.isVisible(), false, "la modale fermée reste invisible après actualisation");
     await page.evaluate(() => {
       document.getElementById("authScreen").hidden = true;
       document.getElementById("topbar").hidden = false;
       document.getElementById("appMain").hidden = false;
       window.__ignoreAuthBootstrap = true;
     });
+    assert.equal(await page.evaluate(() => window.__restoreWizardHarness.detectStreaming()), "V96STRM2",
+      "la détection Streaming v2 reste disponible en environnement local");
+    const boundary = 250 * 1024 * 1024;
+    assert.doesNotMatch(await page.evaluate(size => window.__restoreWizardHarness.backupMessage(size), boundary), /dépasse/);
+    assert.match(await page.evaluate(size => window.__restoreWizardHarness.backupMessage(size), boundary + 1), /dépasse.*250 Mio.*conservez/i);
+    assert.match(await page.evaluate(() => window.__restoreWizardHarness.detectInvalid([1, 2, 3])), /format.*reconnu/i);
+    assert.match(await page.evaluate(() => window.__restoreWizardHarness.detectInvalid([80, 75, 3, 4, 0, 0, 0, 0])), /endommagée ou incomplète/i);
+    await page.evaluate(() => window.__restoreWizardHarness.showSyntheticData());
+    assert.equal(await page.locator("#dataTranscriptionCount").innerText(), "2",
+      "les révisions ne sont pas comptées comme transcriptions supplémentaires");
+    assert.equal(await page.locator("#dataTranslationCount").innerText(), "1",
+      "une traduction par tête courante, sans historique ni passages multiples");
+    assert.equal(await page.locator("#dataDialog .data-stat").count(), 4);
+    assert.equal(await page.locator("#dataDialog .data-actions-grid .data-action").count(), 2);
+    for (const [width, height] of viewports) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.locator("#dataDialog").evaluate(dialog => {
+        const rect = dialog.getBoundingClientRect();
+        const actions = [...dialog.querySelectorAll(".data-actions-grid .data-action")]
+          .map(element => element.getBoundingClientRect().toJSON());
+        return { rect: rect.toJSON(), actions, width: innerWidth, height: innerHeight };
+      });
+      assert.ok(layout.rect.width <= Math.min(960, layout.width) + 1);
+      assert.ok(layout.rect.height <= layout.height + 1);
+      assert.ok(layout.rect.left >= -1 && layout.rect.top >= -1
+        && layout.rect.right <= layout.width + 1 && layout.rect.bottom <= layout.height + 1,
+        `modale Données intégralement visible à ${width}×${height}: ${JSON.stringify(layout.rect)}`);
+      if (width <= 760) {
+        assert.ok(Math.abs(layout.rect.bottom - layout.height) <= 2,
+          `feuille Données ancrée en bas à ${width}×${height}: ${JSON.stringify(layout.rect)}`);
+      } else {
+        const dataCenter = (layout.rect.left + layout.rect.right) / 2;
+        assert.ok(Math.abs(dataCenter - layout.width / 2) <= 2, `modale Données centrée à ${width}×${height}`);
+      }
+      if (width <= 760) assert.ok(layout.actions[1].top >= layout.actions[0].bottom - 1);
+      else assert.ok(Math.abs(layout.actions[1].top - layout.actions[0].top) < 2);
+    }
+    await page.evaluate(() => document.getElementById("dataDialog").close());
+    await page.evaluate(() => window.__restoreWizardHarness.showDataWithMissingRevision());
+    assert.equal(await page.locator("#dataTranslationCount").innerText(), "—",
+      "une révision courante manquante ne produit pas de faux total");
+    await page.evaluate(() => document.getElementById("dataDialog").close());
+    await page.evaluate(() => window.__restoreWizardHarness.showActiveStatus({ active: false }));
+    assert.equal(await page.locator("#reopenActionSection").isVisible(), false, "aucune réouverture en fonctionnement normal");
+    await page.evaluate(() => window.__restoreWizardHarness.showActiveStatus({
+      active: true, eligible: true, operationId: "operation-active-synthetique"
+    }));
+    assert.equal(await page.locator("#reopenActionSection").isVisible(), true);
+    await page.locator("#releaseFreezeBtn").click();
+    assert.equal(await page.evaluate(() => window.__activeStatusOperation), "operation-active-synthetique",
+      "l'opération est relue depuis le statut serveur avant confirmation");
+    assert.equal(await page.getByRole("button", { name: "Réactiver les modifications" }).isDisabled(), true);
+    await page.evaluate(() => document.getElementById("restoreWizardDialog").close());
+    await page.evaluate(() => window.__restoreWizardHarness.showActiveStatus({
+      active: true, eligible: false, status: "interrupted", operationId: "operation-interrompue"
+    }));
+    assert.match(await page.locator("#reopenActionMessage").innerText(), /reprise avant toute réactivation/);
+    await page.locator("#releaseFreezeBtn").click();
+    assert.equal(await page.getByRole("button", { name: "Réactiver les modifications" }).count(), 0);
+    await page.evaluate(() => document.getElementById("restoreWizardDialog").close());
     await mkdir(captures, { recursive: true });
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
@@ -176,6 +295,16 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
       });
       assert.equal(metrics.scrollWidth, metrics.viewport.width, `pas de débordement horizontal à ${width}×${height}`);
       assert.ok(metrics.dialog.width <= width, `dialogue contenu à ${width} px`);
+      assert.ok(metrics.dialog.x >= -1 && metrics.dialog.y >= -1
+        && metrics.dialog.right <= width + 1 && metrics.dialog.bottom <= height + 1,
+        `dialogue intégralement visible à ${width}×${height}: ${JSON.stringify(metrics.dialog)}`);
+      if (width <= 760) {
+        assert.ok(Math.abs(metrics.dialog.bottom - height) <= 2,
+          `feuille mobile ancrée en bas à ${width}×${height}: ${JSON.stringify(metrics.dialog)}`);
+      } else {
+        const wizardCenter = (metrics.dialog.x + metrics.dialog.right) / 2;
+        assert.ok(Math.abs(wizardCenter - width / 2) <= 1, `dialogue centré horizontalement à ${width}×${height}`);
+      }
       assert.ok(metrics.file.width <= metrics.dialog.width, `fichier contenu à ${width} px`);
       if (metrics.secret) {
         assert.ok(metrics.secret.width <= metrics.dialog.width, `champ secret contenu à ${width} px`);
@@ -261,6 +390,16 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
       });
       assert.equal(layout.scrollWidth, layout.viewportWidth, `plan sans débordement à ${width}×${height}`);
       assert.ok(layout.dialog.width <= width, `plan contenu à ${width} px`);
+      assert.ok(layout.dialog.x >= -1 && layout.dialog.y >= -1
+        && layout.dialog.right <= width + 1 && layout.dialog.bottom <= height + 1,
+        `plan intégralement visible à ${width}×${height}: ${JSON.stringify(layout.dialog)}`);
+      if (width <= 760) {
+        assert.ok(Math.abs(layout.dialog.bottom - height) <= 2,
+          `feuille de plan ancrée en bas à ${width}×${height}: ${JSON.stringify(layout.dialog)}`);
+      } else {
+        const planCenter = (layout.dialog.x + layout.dialog.right) / 2;
+        assert.ok(Math.abs(planCenter - width / 2) <= 1, `plan centré horizontalement à ${width}×${height}`);
+      }
       assert.equal(layout.head.y, layout.afterHead.y, "en-tête stable pendant le défilement du corps");
       assert.equal(layout.foot.y, layout.afterFoot.y, "pied stable pendant le défilement du corps");
       if (width <= 760) {
@@ -314,6 +453,17 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
       assert.equal(await page.getByRole("button", { name: "Demander la réactivation" }).count(), 0,
         "un refus ne laisse pas l’action d’exécution disponible");
       await page.screenshot({ path: join(captures, "refus-bail-320x480.png"), fullPage: false });
+      await page.evaluate(() => window.__restoreWizardHarness.showEligibleRelease());
+      const release = page.getByRole("button", { name: "Réactiver les modifications" });
+      assert.equal(await release.isDisabled(), true, "la confirmation explicite est requise");
+      await page.locator("#restoreWizardBody summary").click();
+      await page.locator("#restoreWizardReleaseReason").fill("Motif synthétique");
+      await page.locator("#restoreWizardReleaseConfirm").check();
+      await release.click();
+      assert.deepEqual(await page.evaluate(() => window.__releaseRequest), {
+        action: "release-freeze", operationId: "operation-synthetique",
+        confirmed: true, reason: "Motif synthétique"
+      }, "l’opération et le motif sont transmis à la réévaluation serveur");
    } finally {
     await context.close();
     await browser.close();

@@ -43,6 +43,12 @@ test("release-status read-only et release-freeze transactionnel : course anomali
   const invoke = (data, token = auth) => restoreHistoricalArchive.run({ data, auth: token });
   const otherAuth = { uid: otherUid, token: { email: otherEmail, email_verified: true } };
 
+  const activeStatus = await invoke({ action: "active-release-status" });
+  assert.equal(activeStatus.active, true);
+  assert.equal(activeStatus.operationId, operationId);
+  assert.equal(activeStatus.eligible, true);
+  await assert.rejects(invoke({ action: "active-release-status" }, otherAuth), /inconnue/i,
+    "le verrou d'un autre opérateur ne révèle pas son identifiant");
   const statusBefore = await invoke({ action: "release-status", operationId });
   assert.equal(statusBefore.eligible, true);
   assert.equal(statusBefore.writesObserved, true);
@@ -90,6 +96,7 @@ test("release-status read-only et release-freeze transactionnel : course anomali
   const released = await invoke({ action: "release-freeze", operationId, confirmed: true });
   assert.equal(released.status, "released");
   assert.equal((await lockRef.get()).exists, false);
+  assert.deepEqual(await invoke({ action: "active-release-status" }), { active: false });
   assert.equal((await operationRef.get()).data().maintenanceRelease.releasedBy, uid);
 
   // Deux réactivations simultanées : la transaction doit produire un seul

@@ -100,6 +100,37 @@ test("v6 décrit inventaire, IDs, binaires distincts, SHA-256 et auteurs sans dr
   assert.equal((await verifyBackupArchive(manifest, entries, { cryptoProvider: webcrypto, requireComplete: true })).valid, true);
 });
 
+test("v6 conserve transcription, traduction et révisions officielles sans inclure les brouillons privés", async () => {
+  const input = completeCollections();
+  input.collections.transcriptionHeads[0].revisionId = "trans-rev-2";
+  input.collections.transcriptionRevisions[0].data.passages[0].translationFr = "Né";
+  input.collections.transcriptionRevisions.push({
+    id: "trans-rev-2", objectId: "transcription-1", previousRevisionId: "trans-rev-1",
+    data: { passages: [{ id: "passage-1", textIt: "Nato a Torino", translationFr: "Né à Turin" }] }
+  });
+  const archive = await createBackupArchiveManifest({
+    ...input, capture: { consistent: true, strategy: "qualification-synthétique" }, cryptoProvider: webcrypto
+  });
+  assert.equal(archive.manifest.collections.transcriptionHeads.length, 1);
+  assert.equal(archive.manifest.collections.transcriptionHeads[0].revisionId, "trans-rev-2");
+  assert.equal(archive.manifest.collections.transcriptionRevisions.length, 2);
+  assert.deepEqual(archive.manifest.collections.transcriptionRevisions.map(revision => ({
+    id: revision.id, previousRevisionId: revision.previousRevisionId,
+    textIt: revision.data.passages[0].textIt, translationFr: revision.data.passages[0].translationFr
+  })), [
+    { id: "trans-rev-1", previousRevisionId: null, textIt: "Nato", translationFr: "Né" },
+    { id: "trans-rev-2", previousRevisionId: "trans-rev-1", textIt: "Nato a Torino", translationFr: "Né à Turin" }
+  ]);
+  assert.equal(archive.manifest.collections.transcriptionDrafts, undefined);
+  assert.equal((await verifyBackupArchive(archive.manifest, archive.entries, {
+    cryptoProvider: webcrypto, requireComplete: true
+  })).valid, true);
+  await assert.rejects(createBackupArchiveManifest({
+    ...input, collections: { ...input.collections, transcriptionDrafts: [{ id: "brouillon-prive" }] },
+    cryptoProvider: webcrypto
+  }), /Collection d.archive inconnue.*transcriptionDrafts/);
+});
+
 test("v6 vérifie les références, l’événement courant et la clé des mentions", async () => {
   const input = completeCollections();
   input.collections.documentPersonMentions[0].personId = "personne-absente";

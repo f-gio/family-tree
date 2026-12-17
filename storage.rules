@@ -18,7 +18,7 @@ service firebase.storage {
         && request.auth.uid == uid
         && operationId.matches('^[0-9a-f-]{36}$')
         && isApprovedAdministrator()
-        && request.resource.size <= 104857600
+        && request.resource.size <= 262144000
         && request.resource.contentType == 'application/zip';
       allow delete: if false;
     }

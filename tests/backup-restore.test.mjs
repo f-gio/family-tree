@@ -594,7 +594,8 @@ test("app.js raccorde l’export ZIP v6 et le parcours de restauration serveur; 
   assert.match(html, /Sauvegardez le contenu de La Nostra Storia\./, "le sous-titre de sauvegarde est présent");
   assert.match(html, /La restauration des sauvegardes est temporairement indisponible\./,
     "la désactivation de la restauration distante est expliquée");
-  assert.match(html, /La restauration distante est désactivée par défaut/);
+  assert.doesNotMatch(html, /La restauration distante est désactivée par défaut/);
+  assert.doesNotMatch(html, /Disponible en local isolé; recette uniquement/);
   assert.match(html, /meta name="restore-v6-recette" content="enabled"/,
     "l’activation recette n’est activée que sur l’artefact destiné à recette");
   assert.match(source, /from "\.\/backup-utils\.js"/);
@@ -605,6 +606,11 @@ test("app.js raccorde l’export ZIP v6 et le parcours de restauration serveur; 
   assert.match(source, /new zip\.ZipWriter\(zipOutput, \{ bufferedWrite: false \}\)/, "l’export utilise une sortie ZIP progressive sans buffer");
   assert.match(source, /retainEntries: false[\s\S]*?onAssetEntry/, "les ressources binaires ne sont pas toutes gardées en mémoire");
   assert.match(source, /showSaveFilePicker/, "l’export peut écrire directement sur disque");
+  const exportBlock = source.slice(source.indexOf("async function exportCompleteBackup("), source.indexOf("async function writeImportedRecords("));
+  assert.match(exportBlock, /await zipWriter\.close\(\);[\s\S]*?fileHandle\.getFile\(\)[\s\S]*?backupCompletionMessage\(result\.size/,
+    "l'avertissement utilise la taille réelle après fermeture du fichier");
+  assert.match(exportBlock, /link\.click\(\);[\s\S]*?backupCompletionMessage\(archiveBlob\.size/,
+    "le téléchargement est déclenché avant l'avertissement de capacité");
   assert.match(source, /firebaseEnvironment\.environment === "recette" && recetteRestoreEnabled/,
     "l’environnement recette nécessite une activation explicite");
   assert.match(source, /if \(!restoreAvailable\)/, "la garde client refuse un environnement non activé");
