@@ -11,6 +11,9 @@ const DOCUMENT_REFERENCE_KEYS = Object.freeze(new Set([
 
 function collectDocumentReferences(value, out, seen = new Set()) {
   if (!value || typeof value !== "object" || seen.has(value)) return;
+  // Les blobs Firestore (notamment documentChunks) ne contiennent pas de
+  // références métier à parcourir octet par octet.
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) return;
   seen.add(value);
   if (Array.isArray(value)) {
     for (const item of value) collectDocumentReferences(item, out, seen);

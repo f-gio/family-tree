@@ -7,8 +7,32 @@ import {
 } from "../src/restore-selective-plan.js";
 import {
   SELECTIVE_JOURNAL_COLLECTION, SELECTIVE_MAX_PRECONDITIONS, assertPlanCapacity,
-  deserializePlan, getSelectivePlanPage, prepareSelectiveJournal, serializePlan
+  assertSelectiveEnvironment, deserializePlan, getSelectivePlanPage, prepareSelectiveJournal, serializePlan
 } from "../src/restore-selective-run.js";
+
+test("garde sélectif : local complet, préparation V6 recette seulement, exécution recette refusée", () => {
+  const v6 = { archive: { manifest: { version: 6 } } };
+  const streaming = { ...v6, streaming: true };
+  const recetteDb = { projectId: "la-nostra-storia-recette" };
+  assert.equal(assertSelectiveEnvironment({
+    GCLOUD_PROJECT: "la-nostra-storia-recette"
+  }, { db: recetteDb, validated: v6, purpose: "prepare-v6" }), "la-nostra-storia-recette");
+
+  for (const [env, options] of [
+    [{ GCLOUD_PROJECT: "la-nostra-storia-recette" }, { db: recetteDb, validated: v6 }],
+    [{ GCLOUD_PROJECT: "la-nostra-storia-recette" }, { db: recetteDb, validated: streaming, purpose: "prepare-v6" }],
+    [{ GCLOUD_PROJECT: "la-nostra-storia-recette", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080" },
+      { db: recetteDb, validated: v6, purpose: "prepare-v6" }],
+    [{ GCLOUD_PROJECT: "family-tree-c2fe2" }, { db: { projectId: "family-tree-c2fe2" }, validated: v6, purpose: "prepare-v6" }],
+    [{ GCLOUD_PROJECT: "autre-projet" }, { db: { projectId: "autre-projet" }, validated: v6, purpose: "prepare-v6" }]
+  ]) {
+    assert.throws(() => assertSelectiveEnvironment(env, options));
+  }
+  assert.equal(assertSelectiveEnvironment({
+    GCLOUD_PROJECT: "demo-b3b-local", FUNCTIONS_EMULATOR: "true",
+    FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080"
+  }), "demo-b3b-local");
+});
 
 test("sélection réversible : fermeture des dépendances, hash/révision et catégories exclusives", () => {
   const records = [
@@ -117,6 +141,7 @@ test("une référence source historique externe bloque localement sa fermeture e
   const requestedPaths = [];
   const journals = new Map();
   const db = {
+    projectId: "la-nostra-storia-recette",
     doc: path => ({
       path,
       get: async () => ({ exists: false })
@@ -142,11 +167,15 @@ test("une référence source historique externe bloque localement sa fermeture e
   const previousEnvironment = {
     project: process.env.GCLOUD_PROJECT,
     functions: process.env.FUNCTIONS_EMULATOR,
-    firestore: process.env.FIRESTORE_EMULATOR_HOST
+    firestore: process.env.FIRESTORE_EMULATOR_HOST,
+    auth: process.env.FIREBASE_AUTH_EMULATOR_HOST,
+    storage: process.env.STORAGE_EMULATOR_HOST
   };
-  process.env.GCLOUD_PROJECT = "demo-b3b-local";
-  process.env.FUNCTIONS_EMULATOR = "true";
-  process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+  process.env.GCLOUD_PROJECT = "la-nostra-storia-recette";
+  delete process.env.FUNCTIONS_EMULATOR;
+  delete process.env.FIRESTORE_EMULATOR_HOST;
+  delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  delete process.env.STORAGE_EMULATOR_HOST;
   try {
     const collections = Object.fromEntries([
       "sourceDocuments", "sourceRevisions", "genealogyEvents", "people"
@@ -165,6 +194,10 @@ test("une référence source historique externe bloque localement sa fermeture e
     assert.equal(prepared.counts.create, 1, "l'élément sans dépendance reste préparé");
     assert.equal(prepared.categories.blocked, 10);
     assert.equal(journals.size, 1, "le journal n'existe que dans le faux adaptateur mémoire du test");
+    const journal = [...journals.values()][0];
+    assert.equal(journal.destination, "la-nostra-storia-recette");
+    assert.equal(journal.counts.blocked, 10);
+    assert.ok(journal.planGzip.byteLength > 0);
 
     const page = await getSelectivePlanPage(db, {
       operationId: prepared.operationId, planSha256: prepared.planSha256,
@@ -184,7 +217,9 @@ test("une référence source historique externe bloque localement sa fermeture e
     for (const [key, value] of Object.entries({
       GCLOUD_PROJECT: previousEnvironment.project,
       FUNCTIONS_EMULATOR: previousEnvironment.functions,
-      FIRESTORE_EMULATOR_HOST: previousEnvironment.firestore
+      FIRESTORE_EMULATOR_HOST: previousEnvironment.firestore,
+      FIREBASE_AUTH_EMULATOR_HOST: previousEnvironment.auth,
+      STORAGE_EMULATOR_HOST: previousEnvironment.storage
     })) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

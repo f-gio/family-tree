@@ -74,6 +74,15 @@ test("inventaire indicatif : mentions, clés et historiques, sans prétendre une
     "une conclusion historique sans fait autonome reste compatible, comme le permet le validateur V6");
 });
 
+test("l'inventaire des dépendances ignore les octets binaires des chunks", () => {
+  const rows = [{
+    collection: "documentChunks", id: "chunk",
+    data: { documentId: "document", data: Buffer.alloc(8 * 1024 * 1024, 1) }
+  }];
+  const result = inventoryKnownRestoreDependencies(rows);
+  assert.deepEqual(result.dependencies.get("documentChunks/chunk"), ["documents/document"]);
+});
+
 test("dépendances d'une relation : foyer explicite ou identité historique, jamais ignorée", () => {
   const family = { collection: "families", id: "f", data: {
     partnerIds: ["p"], childIds: ["c"], parentChildLinks: [{ id: "lien", parentId: "p", childId: "c" }]

@@ -36,12 +36,28 @@ const planBody = plan => ({
   preconditions: plan.preconditions, operations: plan.operations, atomicGroups: plan.atomicGroups
 });
 
-export function assertSelectiveEnvironment(env = process.env) {
-  if (env.GCLOUD_PROJECT !== "demo-b3b-local"
-    || env.FUNCTIONS_EMULATOR !== "true"
-    || !/^127\.0\.0\.1:\d+$/.test(env.FIRESTORE_EMULATOR_HOST || "")) {
-    throw new Error("Mode sélectif : callable, projet fictif demo-b3b-local et émulateur Firestore local requis.");
-  }
+export function assertSelectiveEnvironment(env = process.env, {
+  db, validated, purpose = "execute"
+} = {}) {
+  const projectId = env.GCLOUD_PROJECT || env.GOOGLE_CLOUD_PROJECT || "";
+  const local = projectId === "demo-b3b-local"
+    && env.FUNCTIONS_EMULATOR === "true"
+    && /^127\.0\.0\.1:\d+$/.test(env.FIRESTORE_EMULATOR_HOST || "")
+    && (!db?.projectId || db.projectId === "demo-b3b-local");
+  if (local) return "demo-b3b-local";
+
+  const recettePreparation = projectId === "la-nostra-storia-recette"
+    && !env.FUNCTIONS_EMULATOR
+    && !env.FIRESTORE_EMULATOR_HOST
+    && !env.FIREBASE_AUTH_EMULATOR_HOST
+    && !env.STORAGE_EMULATOR_HOST
+    && purpose === "prepare-v6"
+    && validated?.streaming !== true
+    && validated?.archive?.manifest?.version === 6
+    && db?.projectId === "la-nostra-storia-recette";
+  if (recettePreparation) return "la-nostra-storia-recette";
+
+  throw new Error("Mode sélectif : exécution réservée aux émulateurs locaux; préparation recette limitée à V6.");
 }
 
 export function assertPlanCapacity(plan) {
@@ -329,7 +345,9 @@ export async function openLocalSelectiveArchive(filePath) {
 export async function prepareSelectiveJournal({
   db, validated, records, operatorUid, operatorEmail, transferId
 }) {
-  assertSelectiveEnvironment();
+  const destinationId = assertSelectiveEnvironment(process.env, {
+    db, validated, purpose: "prepare-v6"
+  });
   const destination = new Map();
   for (let offset = 0; offset < records.length; offset += 100) {
     const batch = records.slice(offset, offset + 100);
@@ -343,7 +361,7 @@ export async function prepareSelectiveJournal({
     // Garder le garde central : seules les dépendances historiques explicitement
     // classées ci-dessus peuvent passer en blocage local.
     prepareQualifiedSelectiveRestorePlan({
-      archiveSha256: validated.sha256, destinationId: "demo-b3b-local", records, destination
+      archiveSha256: validated.sha256, destinationId, records, destination
     });
   }
   const externalPaths = [...new Set([...inventory.externalDependencies.values()].flat())];
@@ -355,7 +373,7 @@ export async function prepareSelectiveJournal({
     });
   }
   const plan = prepareQualifiedSelectiveRestorePlan({
-    archiveSha256: validated.sha256, destinationId: "demo-b3b-local", records, destination
+    archiveSha256: validated.sha256, destinationId, records, destination
   });
   assertPlanCapacity(plan);
   plan.forcedExclusions = forcedArchiveExclusions(validated);
@@ -367,7 +385,7 @@ export async function prepareSelectiveJournal({
   assertSerializedPlanCapacity({ planGzip });
   const id = operationId();
   const confirmationToken = randomBytes(32).toString("base64url");
-  const audit = makeRestoreAuditRecord({ uid: operatorUid, email: operatorEmail, destination: "demo-b3b-local", validated });
+  const audit = makeRestoreAuditRecord({ uid: operatorUid, email: operatorEmail, destination: destinationId, validated });
   if (validated.streaming === true) {
     audit.streaming = true;
     audit.archiveFormat = "V96STRM2";
@@ -386,7 +404,7 @@ export async function prepareSelectiveJournal({
     storageSource: validated.storageSource || "unknown", updatedAt: new Date()
   });
   return {
-    operationId: id, confirmationToken, archiveSha256: validated.sha256, destinationId: "demo-b3b-local",
+    operationId: id, confirmationToken, archiveSha256: validated.sha256, destinationId,
     planSha256, selectionRevision: 0, counts,
     categories: selectivePlanCategoryCounts(plan, plan.forcedExclusions),
     blocked, groupCount: plan.atomicGroups.length, preconditionCount: plan.preconditions.length,

@@ -21013,7 +21013,7 @@ async function restoreWizardUploadStreaming(file) {
     restoreWizardRender({
       step: "analyse", title: "Transférer l’archive",
       subtitle: "Copie locale protégée · aucun contenu métier n’a encore été écrit.",
-      body: `${restoreWizardMessage("Transfert en cours. Chaque bloc est contrôlé avant d’être ajouté.")}<div class="progress-head"><strong>Transfert</strong><span>${Math.floor(offset / totalBytes * 100)} %</span></div><progress class="restore-wizard-progress" value="${offset}" max="${totalBytes}" aria-label="Progression du transfert local"></progress><p>${esc(formatBytes(offset))} sur ${esc(formatBytes(totalBytes))}</p><button class="btn" type="button" id="restoreWizardPauseTransferBtn">Mettre en pause</button>`,
+      body: `${restoreWizardMessage("Transfert en cours. Chaque bloc est contrôlé avant d’être ajouté.")}<div class="progress-head"><strong>Transfert </strong><span>${Math.floor(offset / totalBytes * 100)}%</span></div><progress class="restore-wizard-progress" value="${offset}" max="${totalBytes}" aria-label="Progression du transfert local"></progress><p>${esc(formatBytes(offset))} sur ${esc(formatBytes(totalBytes))}</p><button class="btn" type="button" id="restoreWizardPauseTransferBtn">Mettre en pause</button>`,
       footnote: "Scellement physique après le dernier bloc", primary: "", primaryDisabled: true,
       backHidden: true, focusBody: offset === 0,
       allowCancelBusy: true, cancelLabel: "Annuler le transfert"
@@ -21685,7 +21685,7 @@ async function prepareV6Restore(file, rawManifest) {
   restoreWizardRender({
     step: "analyse", title: "Transférer l’archive V6",
     subtitle: "Le transfert sécurisé est utilisé; aucune donnée n’a encore été écrite.",
-    body: `${restoreWizardMessage("Préparation du transfert sécurisé.")}<div class="progress-head"><strong>Transfert</strong><span id="restoreWizardTransferPercent">0 %</span></div><progress class="restore-wizard-progress" id="restoreWizardTransferProgress" value="0" max="${file.size}" aria-label="Progression du transfert V6"></progress><button class="btn" type="button" id="restoreWizardPauseV6Btn">Mettre en pause</button>`,
+    body: `${restoreWizardMessage("Préparation du transfert sécurisé.")}<div class="progress-head"><strong>Transfert </strong><span id="restoreWizardTransferPercent">0%</span></div><progress class="restore-wizard-progress" id="restoreWizardTransferProgress" value="0" max="${file.size}" aria-label="Progression du transfert V6"></progress><button class="btn" type="button" id="restoreWizardPauseV6Btn">Mettre en pause</button>`,
     footnote: "Analyse après transfert", primary: "", primaryDisabled: true, backHidden: true,
     allowCancelBusy: true, cancelLabel: "Annuler le transfert"
   });
@@ -21729,7 +21729,7 @@ async function prepareV6Restore(file, rawManifest) {
         progress.setAttribute("aria-valuenow", String(percent));
       }
       const label = $("restoreWizardTransferPercent");
-      if (label) label.textContent = `${percent} %`;
+      if (label) label.textContent = `${percent}%`;
     }, reject, resolve);
   });
   restoreWizardState.storageTask = null;
