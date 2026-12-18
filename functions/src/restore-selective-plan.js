@@ -79,7 +79,8 @@ export function groupSelectiveCreates(operations) {
 }
 
 // Inventaire indicatif, non exhaustif : il ne doit pas armer une écriture.
-// Les formats historiques et champs inconnus exigent encore une qualification.
+// Seules les références documentaires historiques des révisions source peuvent
+// être externes; elles restent bloquantes dans le plan sélectif.
 export function inventoryKnownRestoreDependencies(records) {
   if (!Array.isArray(records)) throw new Error("Liste d'enregistrements requise.");
   const dependencies = new Map();
@@ -99,6 +100,7 @@ export function inventoryKnownRestoreDependencies(records) {
     fact: ["genealogyFacts", "genealogyFactRevisions"]
   };
   const knownPaths = new Set(records.map(row => `${row.collection}/${row.id}`));
+  const externalDependencies = new Map();
   const relationshipFamilies = new Map();
   for (const row of records.filter(item => item.collection === "families")) {
     for (const link of row.data?.parentChildLinks || []) {
@@ -173,6 +175,7 @@ export function inventoryKnownRestoreDependencies(records) {
       }
     }
     if (row.collection === "tasks") add("people", data.personId);
+    if (row.collection === "documentChunks") add("documents", data.documentId);
     if (headRevisions[row.collection]) {
       add(headRevisions[row.collection], data.revisionId);
       add("genealogyEvents", data.eventId);
@@ -194,7 +197,9 @@ export function inventoryKnownRestoreDependencies(records) {
       add("people", data.personId);
     }
     if (row.collection === "genealogyEvents") {
-      if (eventTargets[data.objectType]) {
+      if (data.objectType === "person") {
+        add("people", data.objectId);
+      } else if (eventTargets[data.objectType]) {
         const [head, revision] = eventTargets[data.objectType];
         add(head, data.objectId);
         add(revision, data.newVersionId);
@@ -280,7 +285,13 @@ export function inventoryKnownRestoreDependencies(records) {
       for (const item of payload.excludedProofs || []) add("genealogyProofs", item.proofId);
     }
     if (row.collection === "sourceDocuments" || row.collection === "sourceRevisions") {
-      for (const id of data.data?.documentIds || []) add("documents", id);
+      for (const id of data.data?.documentIds || []) {
+        add("documents", id);
+        if (row.collection === "sourceRevisions" && !knownPaths.has(`documents/${id}`)) {
+          if (!externalDependencies.has(path)) externalDependencies.set(path, new Set());
+          externalDependencies.get(path).add(`documents/${id}`);
+        }
+      }
     }
     if (row.collection === "sourceDocuments") {
       const source = data.data ?? data;
@@ -327,18 +338,21 @@ export function inventoryKnownRestoreDependencies(records) {
       for (const documentId of documentRefs) {
         if (documentId === row.id) continue;
         if (knownPaths.has(`documents/${documentId}`)) add("documents", documentId);
+        else if (externalDependencies.get(path)?.has(`documents/${documentId}`)) {
+          // Une révision historique de source peut garder une référence dont
+          // le document n'est pas dans l'archive : elle restera bloquée.
+        }
         else unresolvedReferences.push({ path, type: "document", id: documentId });
       }
     }
-    // Un enregistrement est qualifié dès que toutes ses références calculées
-    // sont résolues : les 22 collections ont une stratégie explicite et les
-    // deux contrats existants (validateur V6, garde de suppression) croisés
-    // couvrent les références connues. Les chemins à référence non résolue
-    // restent interdits à l'entrée qualifiée.
+    // Les chemins externes explicitement classés sont des dépendances bloquantes,
+    // pas des références résolues. Toute autre référence inconnue reste refusée.
     dependencies.set(path, [...found].sort());
   }
   return {
     dependencies,
+    externalDependencies: new Map([...externalDependencies]
+      .map(([path, targets]) => [path, [...targets].sort()])),
     unqualified: [...new Set(unresolvedReferences.map(item => item.path))],
     unresolvedReferences
   };
@@ -356,6 +370,16 @@ export function prepareQualifiedSelectiveRestorePlan({ records, ...input }) {
     throw new Error(`Restauration refusée : ${inventory.unqualified.length} enregistrement(s) sans couverture de dépendances qualifiée.`);
   }
   return prepareSelectiveRestorePlan({ ...input, records, dependencies: inventory.dependencies });
+}
+
+// Une restauration complète n'a pas le droit de laisser une dépendance
+// historique externe en attente, même si le plan sélectif sait la bloquer.
+export function assertCompleteRestoreDependencies(records) {
+  const inventory = inventoryKnownRestoreDependencies(records);
+  if (inventory.unresolvedReferences.length || inventory.externalDependencies.size) {
+    throw new Error("Restauration complète refusée : une dépendance nécessaire est absente ou non résolue.");
+  }
+  return true;
 }
 
 export async function revalidateSelectivePlan(plan, { archiveSha256, destinationId, readRows }) {
@@ -549,7 +573,8 @@ export function prepareSelectiveRestorePlan({ archiveSha256, destinationId, reco
       if (blocked.length) {
         if (operation.action === "create") operation.action = "blocked";
         operation.blockedBy = blocked;
-        operation.blockReason = "dependency";
+        operation.blockReason = blocked.some(path => !byPath.has(path))
+          ? "external-document-history" : "dependency";
         changed = true;
       }
     }
@@ -640,7 +665,8 @@ export function recalculateSelectiveSelection(plan, selectedPaths, selectionRevi
         if (blocked.length) {
           operation.action = "blocked";
           operation.blockedBy = blocked;
-          operation.blockReason = "dependency";
+          operation.blockReason = blocked.some(path => !byPath.has(path))
+            ? "external-document-history" : "dependency";
           changed = true;
         }
       }

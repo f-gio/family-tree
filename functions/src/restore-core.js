@@ -627,7 +627,23 @@ export async function verifyNoExtraDestination(manifest, listIds) {
 export async function verifyManifestFragments(manifest, readRows) {
   let verifiedCount = 0;
   const verifiedFiles = new Map();
-  for (const asset of (manifest.assets || []).filter(item => ["legacy-file", "legacy-optimized"].includes(item.rendition))) {
+  const baseAssets = (manifest.assets || []).filter(item => ["legacy-file", "legacy-optimized"].includes(item.rendition));
+  const versionsByDocument = new Map();
+  for (const asset of baseAssets) {
+    const prefix = "firestore-chunks:";
+    const version = asset.resourceRef.startsWith(prefix)
+      ? asset.resourceRef.slice(prefix.length).split(":").at(-1)
+      : `restore-${asset.sha256?.slice(0, 20)}`;
+    const versions = versionsByDocument.get(asset.documentId) || new Map();
+    const prior = [...versions.values()][0];
+    if (prior && (prior.sha256 !== asset.sha256 || prior.sizeBytes !== asset.sizeBytes
+      || prior.rendition !== asset.rendition)) {
+      throw new Error(`Ressources documentaires incompatibles : ${asset.documentId}.`);
+    }
+    versions.set(version, { version, sha256: asset.sha256, sizeBytes: asset.sizeBytes, rendition: asset.rendition });
+    versionsByDocument.set(asset.documentId, versions);
+  }
+  for (const asset of baseAssets) {
     if (!SHA256.test(asset.sha256 || "") || !Number.isSafeInteger(asset.sizeBytes)
       || asset.sizeBytes < 0 || asset.sizeBytes > MAX_FILE_BYTES || !asset.documentId) {
       throw new Error(`Ressource documentaire non vérifiable : ${asset.resourceRef}.`);
@@ -646,7 +662,8 @@ export async function verifyManifestFragments(manifest, readRows) {
     const count = Math.ceil(asset.sizeBytes / FILE_CHUNK_BYTES);
     const documents = await readRows("documents", [asset.documentId]);
     const document = documents?.[0];
-    if (!document || document.storageMode !== "firestore-chunks" || document.chunkVersion !== version
+    const allowedVersions = versionsByDocument.get(asset.documentId);
+    if (!document || document.storageMode !== "firestore-chunks" || !allowedVersions?.has(document.chunkVersion)
       || document.chunkCount !== count || document.storedSize !== asset.sizeBytes) {
       throw new Error(`Métadonnées documentaires divergentes : ${asset.documentId}.`);
     }
@@ -674,7 +691,7 @@ export async function verifyManifestFragments(manifest, readRows) {
       throw new Error(`SHA-256 documentaire divergent : ${asset.documentId}.`);
     }
     const previous = verifiedFiles.get(asset.documentId);
-    if (previous && (previous.version !== version || previous.sha256 !== asset.sha256
+    if (previous && (previous.sha256 !== asset.sha256
       || previous.sizeBytes !== asset.sizeBytes || previous.rendition !== asset.rendition)) {
       throw new Error(`Ressources documentaires incompatibles : ${asset.documentId}.`);
     }
@@ -766,6 +783,8 @@ export function buildRestorePhases(validated) {
   const phases = RESTORE_PHASE_STRATEGIES.map(([name, collections]) => phase(name, collections))
     .filter(item => item.records.length);
   const documentFiles = new Map();
+  const documentFileVersions = new Map();
+  const scheduledAssetVersions = new Set();
   const documentRows = new Map(phases.flatMap(item => item.records)
     .filter(item => item.collection === "documents").map(item => [item.id, item]));
   const baseAssets = (manifest.assets || []).filter(asset => ["legacy-file", "legacy-optimized"].includes(asset.rendition));
@@ -796,22 +815,34 @@ export function buildRestorePhases(validated) {
     }
     const version = originalVersion || `restore-${info.sha256.slice(0, 20)}`;
     const prior = documentFiles.get(asset.documentId);
-    if (prior && (prior.version !== version || prior.sha256 !== info.sha256 || prior.sizeBytes !== info.sizeBytes)) {
-      throw new Error(`Plusieurs fichiers incompatibles ciblent le document ${asset.documentId}.`);
+    if (prior && (prior.sha256 !== info.sha256 || prior.sizeBytes !== info.sizeBytes
+      || prior.asset.rendition !== asset.rendition)) {
+      const error = new Error(`Plusieurs contenus incompatibles ciblent le document ${asset.documentId}.`);
+      error.code = "restore-plan-document-assets-conflict";
+      throw error;
     }
-    documentFiles.set(asset.documentId, { version, sha256: info.sha256, sizeBytes: info.sizeBytes, asset });
+    const versions = documentFileVersions.get(asset.documentId) || new Map();
+    const stored = versions.get(version) || { version, sha256: info.sha256, sizeBytes: info.sizeBytes, asset };
+    versions.set(version, stored);
+    documentFileVersions.set(asset.documentId, versions);
+    if (!prior || version.localeCompare(prior.version) < 0) {
+      documentFiles.set(asset.documentId, stored);
+      const document = documentRows.get(asset.documentId);
+      Object.assign(document.data, {
+        storageMode: "firestore-chunks",
+        chunkVersion: version,
+        chunkCount: Math.ceil(info.sizeBytes / FILE_CHUNK_BYTES),
+        storedSize: info.sizeBytes,
+        fileSize: document.data.fileSize || asset.sizeBytes,
+        fileName: asset.fileName || document.data.fileName || asset.documentId,
+        mimeType: asset.mimeType || document.data.mimeType || "application/octet-stream",
+        compressed: asset.rendition === "legacy-optimized"
+      });
+    }
+    const versionKey = `${asset.documentId}\u0000${version}`;
+    if (scheduledAssetVersions.has(versionKey)) continue;
+    scheduledAssetVersions.add(versionKey);
     const chunkCount = Math.ceil(info.sizeBytes / FILE_CHUNK_BYTES);
-    const document = documentRows.get(asset.documentId);
-    Object.assign(document.data, {
-      storageMode: "firestore-chunks",
-      chunkVersion: version,
-      chunkCount,
-      storedSize: info.sizeBytes,
-      fileSize: document.data.fileSize || asset.sizeBytes,
-      fileName: asset.fileName || document.data.fileName || asset.documentId,
-      mimeType: asset.mimeType || document.data.mimeType || "application/octet-stream",
-      compressed: asset.rendition === "legacy-optimized"
-    });
     assetJobs.push({ archivePath: info.archivePath || asset.archivePath, documentId: asset.documentId, version, sizeBytes: info.sizeBytes, sha256: info.sha256, chunkCount });
   }
   for (const asset of referenceAssets) {
@@ -833,9 +864,11 @@ export function buildRestorePhases(validated) {
     } else if (asset.resourceRef.startsWith("embedded:")) {
       targetDocumentId = asset.resourceRef.slice("embedded:".length);
     }
-    const stored = targetDocumentId && documentFiles.get(targetDocumentId);
-    if (!stored || (targetVersion && stored.version !== targetVersion)
-      || stored.sha256 !== info.sha256 || stored.sizeBytes !== info.sizeBytes) {
+    const storedVersions = targetDocumentId && documentFileVersions.get(targetDocumentId);
+    const stored = storedVersions && [...storedVersions.values()].find(candidate =>
+      (!targetVersion || candidate.version === targetVersion)
+      && candidate.sha256 === info.sha256 && candidate.sizeBytes === info.sizeBytes);
+    if (!stored) {
       throw new Error(`La rendition ${asset.rendition} (${asset.resourceRef}) n’a pas de fichier documentaire exact restaurable ; elle n’est pas ignorée.`);
     }
     if (asset.rendition === "original" && stored.asset.rendition === "legacy-optimized") {

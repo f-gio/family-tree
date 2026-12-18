@@ -4,7 +4,10 @@ import JSZip from "jszip";
 import { BACKUP_COLLECTION_NAMES, createBackupArchiveManifest, addBackupEntriesToZip, verifyBackupArchive } from "../../js/backup-archive.js";
 import { ETAT_A, ETAT_B, DIFFERENCES_ATTENDUES, ORIGINAL_BYTES, archiveInput } from "../../tests/fixtures/r76-c1/corpus.mjs";
 import { buildRestorePhases, validateArchiveBytes } from "../src/restore-core.js";
-import { inventoryKnownRestoreDependencies, prepareQualifiedSelectiveRestorePlan, prepareSelectiveRestorePlan } from "../src/restore-selective-plan.js";
+import {
+  assertCompleteRestoreDependencies, inventoryKnownRestoreDependencies,
+  prepareQualifiedSelectiveRestorePlan, prepareSelectiveRestorePlan
+} from "../src/restore-selective-plan.js";
 
 test("corpus synthétique A/B : 22 collections non vides, ZIP v6 vérifié et différences connues", async () => {
   assert.equal(BACKUP_COLLECTION_NAMES.length, 22);
@@ -91,6 +94,67 @@ test("couverture croisée : l'inventaire couvre le validateur V6 et reste plus s
   assert.ok(transcriptionInventory.unresolvedReferences.some(item =>
     item.path === "transcriptionHeads/transcription" && item.type === "document" && item.id === "absent"),
     "l'inventaire est plus couvrant que le validateur sur les transcriptions");
+});
+
+test("l'export V6 et le résolveur sélectif reconnaissent un événement historique Personne", async () => {
+  const input = archiveInput();
+  input.collections.genealogyEvents.push({
+    id: "person-session-event",
+    eventType: "person.edit-session",
+    objectType: "person",
+    objectId: "p1",
+    newVersionId: "person-session-event"
+  });
+  const archive = await createBackupArchiveManifest(input);
+  const zip = new JSZip();
+  addBackupEntriesToZip(zip, archive);
+  const validated = await validateArchiveBytes(Buffer.from(await zip.generateAsync({ type: "nodebuffer" })));
+  const rows = buildRestorePhases(validated).flatMap(phase => phase.records);
+  const inventory = inventoryKnownRestoreDependencies(rows);
+  assert.deepEqual(inventory.dependencies.get("genealogyEvents/person-session-event"), ["people/p1"],
+    "l'événement V6 dépend de sa personne, pas d'une collection de révisions");
+  assert.deepEqual(inventory.unresolvedReferences, []);
+});
+
+test("une référence documentaire historique absente devient une dépendance externe bloquante", () => {
+  const rows = [{
+    collection: "sourceRevisions",
+    id: "revision-historique-synthetique",
+    data: { data: { documentIds: ["document-absent-synthetique"] } }
+  }];
+  const inventory = inventoryKnownRestoreDependencies(rows);
+  assert.deepEqual(inventory.unresolvedReferences, []);
+  assert.deepEqual(inventory.unqualified, []);
+  assert.throws(() => assertCompleteRestoreDependencies(rows), /Restauration complète refusée/);
+  assert.deepEqual(inventory.externalDependencies.get("sourceRevisions/revision-historique-synthetique"), [
+    "documents/document-absent-synthetique"
+  ]);
+  const plan = prepareQualifiedSelectiveRestorePlan({
+    archiveSha256: "c".repeat(64),
+    destinationId: "destination-synthetique",
+    records: rows,
+    destination: new Map([
+      ["sourceRevisions/revision-historique-synthetique", null],
+      ["documents/document-absent-synthetique", { id: "synthetique" }]
+    ])
+  });
+  assert.equal(plan.operations[0].action, "blocked");
+  assert.equal(plan.operations[0].blockReason, "external-document-history");
+  assert.deepEqual(plan.operations[0].blockedBy, ["documents/document-absent-synthetique"]);
+  assert.ok(plan.preconditions.some(item => item.path === "documents/document-absent-synthetique"),
+    "la référence destination est incluse dans les préconditions de lecture");
+  const absentPlan = prepareQualifiedSelectiveRestorePlan({
+    archiveSha256: "c".repeat(64),
+    destinationId: "destination-synthetique",
+    records: rows,
+    destination: new Map([
+      ["sourceRevisions/revision-historique-synthetique", null],
+      ["documents/document-absent-synthetique", null]
+    ])
+  });
+  assert.equal(absentPlan.operations[0].action, "blocked");
+  assert.equal(absentPlan.operations[0].blockReason, "external-document-history",
+    "l'absence destination ne transforme pas la dépendance en référence ignorée");
 });
 
 test("corpus A vers B : divergences conservées et création dépendante bloquée", async () => {

@@ -10,6 +10,7 @@ test("les erreurs de préflight sont classées sans journaliser leur contenu", (
   assert.equal(classifyPreflightError(new Error("Empreinte SHA-256 divergente pour documents/personne-secrete")), "integrity-invalid");
   assert.equal(classifyPreflightError(new Error("L’archive transférée diffère du fichier sélectionné.")), "integrity-invalid");
   assert.equal(classifyPreflightError(new Error("Manifeste V7 incompatible")), "archive-incompatible");
+  assert.equal(classifyPreflightError({ code: "restore-plan-document-assets-conflict" }, "selective-plan"), "archive-incompatible");
   assert.equal(classifyPreflightError(new Error("Archive supérieure à la limite autorisée")), "limit-exceeded");
   assert.equal(classifyPreflightError(new Error("opaque backend error")), "unexpected");
   assert.doesNotMatch(Object.values(PREFLIGHT_MESSAGES).join(" "), /personne-secrete|documents\//);

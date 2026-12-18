@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import {
-  prepareSelectiveRestorePlan, recalculateSelectiveSelection, selectivePlanCategoryCounts
+  inventoryKnownRestoreDependencies, prepareSelectiveRestorePlan,
+  recalculateSelectiveSelection, selectivePlanCategoryCounts
 } from "../src/restore-selective-plan.js";
 import {
-  SELECTIVE_MAX_PRECONDITIONS, assertPlanCapacity, prepareSelectiveJournal,
-  serializePlan, deserializePlan
+  SELECTIVE_JOURNAL_COLLECTION, SELECTIVE_MAX_PRECONDITIONS, assertPlanCapacity,
+  deserializePlan, getSelectivePlanPage, prepareSelectiveJournal, serializePlan
 } from "../src/restore-selective-run.js";
 
 test("sélection réversible : fermeture des dépendances, hash/révision et catégories exclusives", () => {
@@ -75,6 +76,120 @@ test("clés de sélection déterministes et seules les créations sont modifiabl
   assert.deepEqual(first.operations.map(item => item.selectionKey), second.operations.map(item => item.selectionKey));
   assert.throws(() => recalculateSelectiveSelection(first, new Set(["people/same"]), 1), /non sélectionnable/);
   assert.throws(() => recalculateSelectiveSelection(first, new Set(["people/absent"]), 1), /non sélectionnable/);
+});
+
+test("une référence source historique externe bloque localement sa fermeture et s'affiche dans la comparaison", async () => {
+  const records = [{ collection: "people", id: "independant-synthetique", data: { firstName: "Synthétique" } }];
+  for (const suffix of ["a", "b"]) {
+    const sourceId = `source-synthetique-${suffix}`;
+    const historicalRevisionId = `revision-historique-${suffix}`;
+    const currentRevisionId = `revision-courante-${suffix}`;
+    const historicalEventId = `event-historique-${suffix}`;
+    const currentEventId = `event-courant-${suffix}`;
+    records.push(
+      { collection: "sourceDocuments", id: sourceId, data: {
+        revisionId: currentRevisionId, eventId: currentEventId
+      } },
+      { collection: "sourceRevisions", id: historicalRevisionId, data: {
+        objectId: sourceId, previousRevisionId: null, eventId: historicalEventId,
+        data: { documentIds: ["document-externe-synthetique"] }
+      } },
+      { collection: "sourceRevisions", id: currentRevisionId, data: {
+        objectId: sourceId, previousRevisionId: historicalRevisionId, eventId: currentEventId,
+        data: { documentIds: [] }
+      } },
+      { collection: "genealogyEvents", id: historicalEventId, data: {
+        objectType: "source", objectId: sourceId, newVersionId: historicalRevisionId
+      } },
+      { collection: "genealogyEvents", id: currentEventId, data: {
+        objectType: "source", objectId: sourceId,
+        newVersionId: currentRevisionId, previousVersionId: historicalRevisionId
+      } }
+    );
+  }
+  const inventory = inventoryKnownRestoreDependencies(records);
+  assert.deepEqual(inventory.unresolvedReferences, []);
+  assert.equal(inventory.externalDependencies.get("sourceRevisions/revision-historique-a").length, 1);
+  assert.equal(inventory.externalDependencies.get("sourceRevisions/revision-historique-b").length, 1);
+
+  const destinationValues = new Map(records.map(row => [`${row.collection}/${row.id}`, null]));
+  destinationValues.set("documents/document-externe-synthetique", { title: "Valeur synthétique en destination" });
+  const requestedPaths = [];
+  const journals = new Map();
+  const db = {
+    doc: path => ({
+      path,
+      get: async () => ({ exists: false })
+    }),
+    getAll: async (...refs) => refs.map(ref => {
+      requestedPaths.push(ref.path);
+      const value = destinationValues.get(ref.path);
+      return { exists: value !== null && value !== undefined, data: () => value };
+    }),
+    collection: name => ({
+      doc: id => ({
+        create: async value => {
+          assert.equal(name, SELECTIVE_JOURNAL_COLLECTION);
+          journals.set(id, value);
+        },
+        get: async () => ({
+          exists: journals.has(id),
+          data: () => journals.get(id)
+        })
+      })
+    })
+  };
+  const previousEnvironment = {
+    project: process.env.GCLOUD_PROJECT,
+    functions: process.env.FUNCTIONS_EMULATOR,
+    firestore: process.env.FIRESTORE_EMULATOR_HOST
+  };
+  process.env.GCLOUD_PROJECT = "demo-b3b-local";
+  process.env.FUNCTIONS_EMULATOR = "true";
+  process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:8080";
+  try {
+    const collections = Object.fromEntries([
+      "sourceDocuments", "sourceRevisions", "genealogyEvents", "people"
+    ].map(collection => [collection, []]));
+    const prepared = await prepareSelectiveJournal({
+      db,
+      validated: {
+        sha256: "d".repeat(64), manifestDigest: "e".repeat(64), objectCount: records.length,
+        archive: { manifest: { version: 6, sourceProvenance: "synthetic", collections, assets: [] } }
+      },
+      records, operatorUid: "synthetic-operator", operatorEmail: "synthetic@example.test"
+    });
+    assert.ok(requestedPaths.includes("documents/document-externe-synthetique"),
+      "le chemin externe est lu dans la destination, sans supposer sa compatibilité");
+    assert.equal(prepared.counts.blocked, 10);
+    assert.equal(prepared.counts.create, 1, "l'élément sans dépendance reste préparé");
+    assert.equal(prepared.categories.blocked, 10);
+    assert.equal(journals.size, 1, "le journal n'existe que dans le faux adaptateur mémoire du test");
+
+    const page = await getSelectivePlanPage(db, {
+      operationId: prepared.operationId, planSha256: prepared.planSha256,
+      operatorUid: "synthetic-operator", operatorEmail: "synthetic@example.test"
+    });
+    const blocked = page.items.filter(item => item.category === "blocked");
+    assert.equal(blocked.length, 10);
+    assert.ok(blocked.every(item => item.selectable === false));
+    const direct = blocked.find(item => item.identity === "sourceRevisions/revision-historique-a");
+    assert.equal(direct.reasonCode, "external-document-history");
+    assert.match(direct.reasonText, /document cité.*révision historique.*absent de l’archive/i);
+    assert.equal(blocked.filter(item => item.reasonCode === "dependency"
+      && /dépendance bloquée/i.test(item.reasonText)).length,
+    8, "les huit éléments transitivement bloqués exposent aussi leur motif");
+    assert.equal(page.items.find(item => item.identity === "people/independant-synthetique").category, "recoverable");
+  } finally {
+    for (const [key, value] of Object.entries({
+      GCLOUD_PROJECT: previousEnvironment.project,
+      FUNCTIONS_EMULATOR: previousEnvironment.functions,
+      FIRESTORE_EMULATOR_HOST: previousEnvironment.firestore
+    })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test("les capacités 10 000 préconditions et 700 Kio sont refusées avant journalisation", async () => {

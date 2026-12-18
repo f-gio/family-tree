@@ -12,6 +12,7 @@ export const PREFLIGHT_MESSAGES = Object.freeze({
 export function classifyPreflightError(error, stage = "") {
   const code = String(error?.code || "").replace(/^functions\//, "").toLowerCase();
   const message = String(error?.message || "").toLowerCase();
+  if (code === "restore-plan-document-assets-conflict") return "archive-incompatible";
   if (["unavailable", "resource-exhausted", "deadline-exceeded", "aborted"].includes(code)
     || ["econnreset", "etimedout", "eai_again"].includes(code)) return "temporary-unavailable";
   if (["permission-denied", "unauthenticated"].includes(code)) return "access-denied";

@@ -19,7 +19,7 @@ import {
   readStoredAsset, validateStoredZip, verifyManifestFragments
 } from "./restore-core.js";
 import {
-  prepareQualifiedSelectiveRestorePlan, recalculateSelectiveSelection,
+  inventoryKnownRestoreDependencies, prepareQualifiedSelectiveRestorePlan, recalculateSelectiveSelection,
   selectivePlanCategoryCounts
 } from "./restore-selective-plan.js";
 
@@ -109,7 +109,9 @@ function projectOperation(operation) {
       && ["create", "excluded-user"].includes(operation.action)
       && operation.blockReason !== "atomic-group-too-large",
     reasonCode,
-    reasonText: reasonCode === "dependency" ? "Dépendance absente, divergente ou exclue."
+    reasonText: reasonCode === "external-document-history"
+      ? "Document cité dans une révision historique absent de l’archive; compatibilité non démontrable, élément bloqué."
+      : reasonCode === "dependency" ? "Dépendance bloquée, absente, divergente ou exclue; aucune écriture pour cet élément."
       : reasonCode === "atomic-group-too-large" ? "Groupe atomique supérieur à la limite."
         : reasonCode === "user-excluded" ? "Exclu par le choix courant."
           : reasonCode === "already-identical" ? "Déjà identique; aucune écriture."
@@ -334,6 +336,22 @@ export async function prepareSelectiveJournal({
     const snapshots = await db.getAll(...batch.map(row => db.doc(`${row.collection}/${row.id}`)));
     snapshots.forEach((snapshot, index) => {
       destination.set(`${batch[index].collection}/${batch[index].id}`, snapshot.exists ? snapshot.data() : null);
+    });
+  }
+  const inventory = inventoryKnownRestoreDependencies(records);
+  if (inventory.unresolvedReferences.length || inventory.unqualified.length) {
+    // Garder le garde central : seules les dépendances historiques explicitement
+    // classées ci-dessus peuvent passer en blocage local.
+    prepareQualifiedSelectiveRestorePlan({
+      archiveSha256: validated.sha256, destinationId: "demo-b3b-local", records, destination
+    });
+  }
+  const externalPaths = [...new Set([...inventory.externalDependencies.values()].flat())];
+  for (let offset = 0; offset < externalPaths.length; offset += 100) {
+    const batch = externalPaths.slice(offset, offset + 100);
+    const snapshots = await db.getAll(...batch.map(path => db.doc(path)));
+    snapshots.forEach((snapshot, index) => {
+      destination.set(batch[index], snapshot.exists ? snapshot.data() : null);
     });
   }
   const plan = prepareQualifiedSelectiveRestorePlan({

@@ -51,7 +51,9 @@ import {
   verifySelectiveDestination,
   verifySelectiveFragments
 } from "./restore-selective-run.js";
-import { prepareQualifiedSelectiveRestorePlan } from "./restore-selective-plan.js";
+import {
+  assertCompleteRestoreDependencies, prepareQualifiedSelectiveRestorePlan
+} from "./restore-selective-plan.js";
 import {
   prepareStreamingFullInput,
   executeStreamingSelectiveJournal,
@@ -136,6 +138,7 @@ function bytesFromBase64(value) {
 }
 
 async function assertEmptyOrExactDestination(phases, operationRef = null) {
+  assertCompleteRestoreDependencies(phases.flatMap(phase => phase.records));
   const incoming = new Map();
   for (const phase of phases) for (const row of phase.records) incoming.set(`${row.collection}/${row.id}`, row);
   const expectedChunkIds = new Set((phases.assetJobs || []).flatMap(job =>
@@ -201,9 +204,12 @@ async function preflightStage(context, stage, callback) {
     return result;
   } catch (error) {
     const category = classifyPreflightError(error, stage);
+    const failureCode = /^[a-z0-9._-]{1,64}$/i.test(String(error?.code || ""))
+      ? String(error.code) : null;
     preflightLog("warn", context, "stage_failed", {
       durationMs: Date.now() - startedAt,
       category,
+      ...(failureCode ? { failureCode } : {}),
       errorName: typeof error?.name === "string" ? error.name.slice(0, 40) : "Error"
     });
     throw error;
@@ -225,9 +231,12 @@ async function runUploadedPreflight(request, operator, selective) {
     return { ...result, diagnosticReference: context.referenceId };
   } catch (error) {
     const category = classifyPreflightError(error, context.stage);
+    const failureCode = /^[a-z0-9._-]{1,64}$/i.test(String(error?.code || ""))
+      ? String(error.code) : null;
     preflightLog("error", context, "preflight_failed", {
       durationMs: Date.now() - startedAt,
       category,
+      ...(failureCode ? { failureCode } : {}),
       errorName: typeof error?.name === "string" ? error.name.slice(0, 40) : "Error"
     });
     const code = preflightCodeForFailure(category, error instanceof HttpsError ? error.code : null);

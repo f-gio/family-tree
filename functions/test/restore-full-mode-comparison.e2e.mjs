@@ -46,6 +46,20 @@ test("mode complet : A reconstruit dans la destination isolée, comparaison avec
   const { restoreHistoricalArchive } = await import("../src/index.js");
   const invoke = data => restoreHistoricalArchive.run({ data, auth: { uid, token: { email, email_verified: true } } });
 
+  const withMissingHistoricalDocument = structuredClone(ETAT_A);
+  withMissingHistoricalDocument.sourceRevisions[0].data.documentIds = ["document-historique-absent-synthetique"];
+  const incompleteArchive = await createBackupArchiveManifest(archiveInput(withMissingHistoricalDocument));
+  const incompleteZip = new JSZip();
+  addBackupEntriesToZip(incompleteZip, incompleteArchive);
+  const incompleteArchiveBase64 = await incompleteZip.generateAsync({ type: "base64" });
+  await assert.rejects(
+    invoke({ action: "preflight", archiveBase64: incompleteArchiveBase64 }),
+    /dépendance nécessaire est absente ou non résolue/i,
+    "la restauration complète refuse globalement une référence historique absente"
+  );
+  assert.equal((await db.collection("backupRestoreOperations").get()).size, 0,
+    "le refus complet précède la création du journal et toute écriture métier");
+
   // Reconstruction complète de A : destination vide, moteur create-only.
   const archiveA = await createBackupArchiveManifest(archiveInput(ETAT_A));
   const zipA = new JSZip();

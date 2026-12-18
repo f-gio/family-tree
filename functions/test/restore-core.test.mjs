@@ -29,6 +29,8 @@ import {
   verifyDestinationMentions,
   verifyNoExtraDestination
 } from "../src/restore-core.js";
+import { selectiveChunkRecordsAsync } from "../src/restore-selective-run.js";
+import { inventoryKnownRestoreDependencies, prepareQualifiedSelectiveRestorePlan } from "../src/restore-selective-plan.js";
 
 test("les modules d’archive empaquetés dans Functions correspondent aux sources versionnées", () => {
   for (const name of [
@@ -335,6 +337,71 @@ test("les documents multi-chunks conservent le fichier et valident les référen
   await assert.rejects(verifyManifestFragments(validated.archive.manifest, readRows), /SHA-256 documentaire divergent/);
   destination.delete("documentChunks/document-original_v-source_0000");
   await assert.rejects(verifyManifestFragments(validated.archive.manifest, readRows), /Fragment documentaire divergent/);
+});
+
+test("les versions historiques optimisées identiques d’un document restent planifiables et vérifiables", async () => {
+  const bytes = Buffer.from("contenu synthétique identique, versions distinctes");
+  const collections = Object.fromEntries(BACKUP_COLLECTION_NAMES.map(name => [name, []]));
+  collections.documents = [{ id: "document-multi-version", fileName: "fictif.webp", mimeType: "image/webp" }];
+  const refs = ["v-ancien", "v-courant"].map(version => `firestore-chunks:document-multi-version:${version}`);
+  const archive = await createBackupArchiveManifest({
+    collections,
+    assets: refs.map((resourceRef, index) => ({
+      documentId: "document-multi-version", pageId: `page-${index}`, photographId: `photo-${index}`,
+      rendition: "legacy-optimized", resourceRef, sizeBytes: bytes.length,
+      fileName: "fictif.webp", mimeType: "image/webp"
+    })),
+    assetBytes: new Map(refs.map(resourceRef => [resourceRef, bytes])),
+    collectionScopes: Object.fromEntries(BACKUP_COLLECTION_NAMES.map(name => [name, "all"])),
+    capture: { consistent: false, changeDetected: false, strategy: "synthetic-multi-version" },
+    createdAt: "2026-12-18T00:00:00.000Z"
+  });
+  const zip = new JSZip();
+  addBackupEntriesToZip(zip, archive);
+  const validated = await validateArchiveBytes(Buffer.from(await zip.generateAsync({ type: "nodebuffer" })));
+  const assets = validated.archive.manifest.assets;
+  assert.equal(assets.length, 2);
+  assert.equal(new Set(assets.map(asset => asset.sha256)).size, 1);
+  assert.equal(new Set(assets.map(asset => asset.resourceRef.split(":").at(-1))).size, 2);
+  assert.equal(
+    assets.every(asset => asset.sha256 === assets[0].sha256 && asset.sizeBytes === assets[0].sizeBytes)
+      && new Set(assets.map(asset => asset.resourceRef.split(":").at(-1))).size === assets.length,
+    true,
+    "le scénario représente des versions différentes du même contenu vérifié"
+  );
+
+  const phases = buildRestorePhases(validated);
+  const document = phases.flatMap(phase => phase.records)
+    .find(row => row.collection === "documents" && row.id === "document-multi-version");
+  assert.equal(document.data.chunkVersion, "v-ancien",
+    "la version primaire est stable et déterministe");
+  assert.equal(phases.assetJobs.length, 2, "les deux versions physiques sont conservées");
+  assert.deepEqual(phases.assetJobs.map(job => job.version).sort(), ["v-ancien", "v-courant"]);
+
+  const chunkRecords = await selectiveChunkRecordsAsync(validated);
+  assert.deepEqual(chunkRecords.map(row => row.id).sort(), [
+    "document-multi-version_v-ancien_0000", "document-multi-version_v-courant_0000"
+  ]);
+  const records = [...phases.flatMap(phase => phase.records), ...chunkRecords];
+  const inventory = inventoryKnownRestoreDependencies(records);
+  assert.deepEqual(inventory.unresolvedReferences, []);
+  for (const row of chunkRecords) {
+    assert.deepEqual(inventory.dependencies.get(`documentChunks/${row.id}`), ["documents/document-multi-version"]);
+  }
+  const destination = new Map(records.map(row => [`${row.collection}/${row.id}`, null]));
+  const plan = prepareQualifiedSelectiveRestorePlan({
+    archiveSha256: validated.sha256, destinationId: "synthetic-destination", records, destination,
+    dependencies: inventory.dependencies
+  });
+  assert.deepEqual(plan.operations.filter(item => item.path.startsWith("documentChunks/"))
+    .map(item => item.action), ["create", "create"]);
+  assert.equal(plan.atomicGroups.length, 1,
+    "document et ses deux versions de fragments restent un groupe atomique");
+
+  const destinationAfter = new Map(records.map(row => [`${row.collection}/${row.id}`, row.data]));
+  const readRows = async (collection, ids) => ids.map(id => destinationAfter.get(`${collection}/${id}`) ?? null);
+  assert.equal(await verifyManifestFragments(validated.archive.manifest, readRows), 2,
+    "la vérification retrouve chaque version par sa référence exacte");
 });
 
 test("lecture Storage ZIP par plages : un actif >6 Mio est vérifié/extrait sans charger l’archive entière", async () => {

@@ -21231,6 +21231,7 @@ const restoreWizardPhaseNames = Object.freeze({
 
 const restoreWizardReasonNames = Object.freeze({
   dependency: "Dépend d’un élément absent, différent ou exclu",
+  "external-document-history": "Document d’une ancienne révision absent de l’archive; élément bloqué",
   "atomic-group-too-large": "Groupe lié trop important pour être traité ensemble",
   "user-excluded": "Écarté dans la sélection actuelle",
   "already-identical": "Déjà présent à l’identique",

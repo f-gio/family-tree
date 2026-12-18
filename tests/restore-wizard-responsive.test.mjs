@@ -102,7 +102,10 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
                 if (payload.action === "get-selective-plan-page") return {
                   ...payload, nextOffset: null,
                   categories: { recoverable: 1, identical: 1, preservedDivergent: 1, blocked: 1, excluded: 1, totalAnalyzed: 5 },
-                   items: [{ itemKey: "b".repeat(64), kind: "Personne", identity: "people/person-id-synthetique", reasonCode: "dependency", dependencyCount: 2, selectable: true, selected: true }]
+                    items: [
+                      { itemKey: "b".repeat(64), kind: "Personne", identity: "people/person-id-synthetique", category: "recoverable", reasonCode: "recoverable", reasonText: "Création compatible.", dependencyCount: 0, selectable: true, selected: true },
+                      { itemKey: "c".repeat(64), kind: "Révision de source", identity: "sourceRevisions/revision-id-synthetique", category: "blocked", reasonCode: "external-document-history", reasonText: "Document cité dans une révision historique absent de l’archive; compatibilité non démontrable, élément bloqué.", dependencyCount: 1, selectable: false, selected: false }
+                    ]
                 };
                 if (payload.action === "update-selective-selection") {
                   window.__restoreLastUpdate = payload;
@@ -341,9 +344,12 @@ test(`R76-D — rendu réel du dialogue, plan et captures responsive (${browserN
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.evaluate(() => window.__restoreWizardHarness.showPlan("selective"));
     const confirm = page.locator("#restoreWizardConfirmCheck");
-     assert.equal(await page.locator(".restore-plan-item strong").first().innerText(), "Personne");
-     assert.match(await page.locator(".restore-plan-item").first().innerText(), /Dépend d’un élément absent, différent ou exclu/);
-     assert.match(await page.locator(".restore-plan-item-details summary").first().innerText(), /Détails techniques/);
+      assert.equal(await page.locator(".restore-plan-item strong").first().innerText(), "Personne");
+      assert.match(await page.locator(".restore-plan-item").nth(1).innerText(), /Document cité dans une révision historique absent de l’archive/);
+      assert.doesNotMatch(await page.locator(".restore-plan-item").nth(1).innerText(), /documents\/document-id/);
+      assert.equal(await page.locator(".restore-plan-item").nth(1).locator("[data-plan-item]").count(), 0,
+        "un élément bloqué n'est pas sélectionnable");
+      assert.match(await page.locator(".restore-plan-item-details summary").first().innerText(), /Détails techniques/);
      assert.doesNotMatch(await page.locator(".restore-plan-item").first().innerText(), /people\/person-id/);
     assert.equal(await confirm.isChecked(), false, "confirmation sélective non présélectionnée");
     assert.equal(await page.locator("#restoreWizardPrimaryBtn").isDisabled(), true);
