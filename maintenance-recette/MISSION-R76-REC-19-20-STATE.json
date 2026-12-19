@@ -5,15 +5,20 @@
   "baseline": "d0e8de83bcf56a74731bb2f6c800717b85e01f7a",
   "asset_release": "105-restore-recovery-20261218-1",
   "arbitrage_livraison": "R76-ARB-28 : commit ciblé, push fast-forward origin/recette et déploiement Hosting + functions:restoreHistoricalArchive explicitement autorisés sur la-nostra-storia-recette uniquement.",
+  "commit_livraison": "aca88d9c12a70164258071cc937c38d43ac71694",
+  "push_recette": "origin/recette = aca88d9c12a70164258071cc937c38d43ac71694, fast-forward depuis d0e8de83bcf56a74731bb2f6c800717b85e01f7a.",
+  "hosting_recette": "Déploiement réussi; GET https://la-nostra-storia-recette.web.app/ = HTTP 200; asset-release servi = 105-restore-recovery-20261218-1.",
+  "function_recette": "firebase deploy a confirmé Successful update pour restoreHistoricalArchive(us-central1); functions:list après déploiement montre v2 callable, Node.js 22, 4096 MiB. Aucun numéro de révision Cloud Run distinct n’a été obtenu.",
   "function_revision_incident": "restorehistoricalarchive-00005-xex",
   "projet": "la-nostra-storia-recette",
   "incident_reference": "6a507139-ea6b-4648-b1fd-56be45ae39c2",
-  "avancement": "Corrections REC-19/20 et correctif du marqueur V6 résiduel sont qualifiés localement. Tests unitaires 751/751. Recovery-only: 1/1, 105,9 s; erreur temporaire HTTP 429, réponse perdue après 61 s, plan retrouvé, un seul journal, aucun retransfert ni écriture métier avant confirmation. Campagne complète navigateur/emulateurs après correctif: 1/1, 150,7 s; parcours V6 sélectif/complet et Streaming sélectif/complet passent, le premier append est intercepté, puis transfert repris, plan affiché et exécutions abouties. Réserve SEC-11 résolue par actualisation de cinq libellés exacts dans le test seulement; garde et code Functions inchangés. Tests Functions ciblés 36/36.",
+  "avancement": "R76-ARB-28 livrée sur Recette au commit aca88d9c12a70164258071cc937c38d43ac71694. Hosting HTTP 200 sert le jeton 105-restore-recovery-20261218-1; mise à jour restoreHistoricalArchive(us-central1) réussie et fonction listée v2 callable Node.js 22, 4096 MiB. Corrections REC-19/20 et correctif du marqueur V6 résiduel qualifiés localement. Tests unitaires 751/751; Functions ciblés 36/36; assets/cache 10/10; 284/284 ressources HTTP locales. Recovery-only: 1/1, 105,9 s; HTTP 429 temporaire, réponse perdue après 61 s, plan retrouvé, un seul journal, aucun retransfert ni écriture métier avant confirmation. Campagne complète navigateur/émulateurs: 1/1, 150,7 s; séquence V6 puis Streaming réussie. Réserve SEC-11 résolue par cinq assertions exactes, sans changement du garde Functions.",
   "decisions": [
     "Ne pas réouvrir les investigations historiques, ne pas demander d'autres captures, ne pas répéter les lectures distantes.",
     "Aucune écriture métier distante, restauration, modification ou suppression de journal/transfert, Rules/IAM/API, scaling, Production ou intervention sur main.",
     "Commit ciblé, push fast-forward origin/recette et déploiement Hosting + restoreHistoricalArchive autorisés par R76-ARB-28 exclusivement pour la-nostra-storia-recette.",
     "Préserver l'ancien worktree Documents/family-tree et ses changements étrangers; isoler la livraison dans un worktree propre dérivé de origin/recette.",
+    "Après livraison, ne pas lancer de restauration; attendre la validation humaine jusqu'à l'écran de comparaison.",
     "Préflight callable côté client configuré à 540000 ms; SDK Firebase JS 12.2.1. Le client de récupération a timeout 15000 ms, puis retries bornés; aucune preuve que ce comportement explique le CORS historique.",
     "Ne pas attribuer automatiquement les erreurs CORS à la racine; Cloud Run 429 peut être visible comme erreur CORS si la réponse infrastructure n'a pas ACAO, hypothèse uniquement.",
     "Conserver REC-01 à REC-18 et leurs protections; REC-20 doit réutiliser l'opération source persistée, inspect-upload, journal et liaison."
@@ -25,10 +30,15 @@
     "Reprise SEC-11 : test ciblé 36/36; cinq comparaisons exactes alignées sur les messages du garde présents depuis d1c68b3; `functions/src/environment-guard.js` inchangé.",
     "REC-20 déjà qualifié : après perte de réponse à 61 s, un journal préparé, deux transferts au total (aucun de reprise), zéro écriture métier; chemin `inspect-upload`/plan dans `js/app.js:21663-21687` sans nouvel appel préflight dans le catch.",
     "Correctif V6 : reset du seul état client au choix d'une nouvelle archive (`js/app.js:20909-20918`) et après récupération sélective réussie (`js/app.js:21639-21647`); test séquentiel du marqueur nul `tests/restore-wizard-emulator.test.mjs:647-650`."
+    ,"Concordance build : 281/284 fichiers exacts; 2 fichiers texte égaux après normalisation CRLF/LF et identiques au blob Git; résolveur Firebase transformé selon build Recette; test environnement 3/3; `check:assets` vert; aucun rebuild."
+    ,"Déploiement : `firebase deploy --only functions:restoreHistoricalArchive,hosting --project la-nostra-storia-recette` terminé avec succès; `firebase functions:list --project la-nostra-storia-recette` montre restoreHistoricalArchive v2 callable Node.js 22/4096 MiB; GET Hosting HTTP 200 et jeton 105 servi."
+    ,"Écart de livraison à surveiller : CLI a affiché l’assurance des APIs requises et la génération des service identities Pub/Sub/Eventarc. Aucun changement manuel IAM/API ni de configuration ressources n’a été fait; l’existence préalable des service identities/API n’est pas prouvée et aucune opération de nettoyage n’a été tentée."
+    ,"Premier deploy interrompu avant analyse/déploiement faute de firebase-functions local; `npm ci --prefix functions --ignore-scripts` a préparé uniquement les dépendances locales; seconde tentative réussie. npm a signalé un engine local Node 24 vs 22, firebase-functions outdated et une vulnérabilité high; aucun audit/upgrade ni changement lockfile."
   ],
   "blocages": [
-    "Livraison autorisée mais non encore effectuée; vérifier l’isolation de l’artefact et publier uniquement depuis le worktree candidat propre.",
-    "Validation humaine du parcours réel sur Recette requise après livraison; les causes historiques CORS/429 restent non démontrées."
+    "Validation humaine du parcours réel sur Recette requise jusqu'à l'écran de comparaison; ne pas cocher/confirmer ni exécuter la restauration.",
+    "Les causes historiques CORS/429 demeurent non démontrées; aucun compteur runtime dédié ne prouve l'absence de préflight rejoué, même si le chemin de récupération testé inspecte le transfert et ne rappelle pas le préflight.",
+    "La CLI de déploiement a annoncé l'assurance d'APIs requises et la génération d'identités Pub/Sub/Eventarc; tout effet de service identity non préexistant est un écart potentiel aux interdictions IAM/API de R76-ARB-28. Ne pas supprimer ni modifier ces ressources sans arbitrage."
   ],
-  "prochaine_action": "Isoler les seuls fichiers R76 dans un worktree propre depuis origin/recette; contrôler la concordance sources/build; commit ciblé, push fast-forward, déploiement Hosting + restoreHistoricalArchive vers la-nostra-storia-recette, vérifications et consignation; ensuite attendre validation humaine jusqu’au plan sans confirmation."
+  "prochaine_action": "Présenter la livraison, la procédure de récupération de l’opération existante et les réserves. Attendre la validation humaine sur Recette jusqu'à l’écran de comparaison, sans confirmer ni exécuter la restauration; garder R76 ouverte."
 }
