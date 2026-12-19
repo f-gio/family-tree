@@ -192,6 +192,8 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
   const context = await browser.newContext({ locale: "fr-FR", viewport: { width: 1280, height: 900 } });
   let holdNextAppend = false;
   let failNextSelectivePreflight = true;
+  let failNextUploadInspection = false;
+  let loseNextSuccessfulSelectivePreflightResponse = false;
   let appendStartedResolve;
   let releaseAppendResolve;
   const appendStarted = new Promise(resolve => { appendStartedResolve = resolve; });
@@ -203,7 +205,9 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
     try { body = route.request().postDataJSON(); } catch {}
     const action = body?.data?.action || body?.data?.data?.action || body?.action
       || rawBody.match(/"action"\s*:\s*"([^"]+)"/)?.[1];
-    if (url.includes(":5001/") && action) process.stdout.write(`[émulateur callable] ${action}\n`);
+    if (url.includes(":5001/") && route.request().method() === "POST") {
+      process.stdout.write(`[émulateur callable POST] ${action || "action absente"}\n`);
+    }
     if (failNextSelectivePreflight && action === "preflight-selective-upload") {
       try {
         body.data.expectedArchiveSha256 = "0".repeat(64);
@@ -213,6 +217,23 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
       } catch (error) {
         throw new Error(`Impossible de simuler le refus d’empreinte : ${error.message}`);
       }
+    }
+    if (failNextUploadInspection && action === "inspect-upload") {
+      failNextUploadInspection = false;
+      process.stdout.write("[banc] inspection temporairement indisponible (HTTP 429)\n");
+      return route.fulfill({
+        status: 429, contentType: "application/json",
+        body: JSON.stringify({ error: { status: "RESOURCE_EXHAUSTED", message: "temporary emulator contention" } })
+      });
+    }
+    if (loseNextSuccessfulSelectivePreflightResponse && action === "preflight-selective-upload") {
+      loseNextSuccessfulSelectivePreflightResponse = false;
+      const response = await route.fetch();
+      assert.equal(response.status(), 200, "le préflight synthétique doit préparer son plan avant la perte de réponse");
+      process.stdout.write("[banc] réponse réussie perdue après 61 s d’attente simulée\n");
+      await new Promise(resolve => setTimeout(resolve, 61_000));
+      await response.dispose();
+      return route.abort("failed").catch(() => {});
     }
     if (holdNextAppend && (action === "append-local-upload-chunk"
       || rawBody.includes('"append-local-upload-chunk"'))) {
@@ -238,7 +259,11 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
             offset: restoreWizardState.offset,
             operationId: restoreWizardState.operation?.operationId,
             operationMode: restoreWizardState.operation?.mode,
-            operationFormat: restoreWizardState.operation?.format
+            operationFormat: restoreWizardState.operation?.format,
+            analyzing: restoreWizardState.analyzing, mode: restoreWizardState.mode,
+            format: restoreWizardState.format, hasFile: Boolean(restoreWizardState.file),
+            passphraseLength: restoreWizardState.passphrase?.length || 0,
+            preflightRecoveryState: restoreWizardState.preflightRecoveryState || null
           });
         `
       });
@@ -256,9 +281,25 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
   });
   const page = await context.newPage();
   const browserErrors = [];
+  const networkDiagnostics = [];
   page.on("pageerror", error => browserErrors.push(error.message));
   page.on("console", message => {
     if (message.type() === "error") browserErrors.push(message.text());
+  });
+  const actionForRequest = request => {
+    try {
+      const body = request.postDataJSON();
+      return body?.data?.action || body?.data?.data?.action || body?.action
+        || request.postData()?.match(/"action"\s*:\s*"([^"]+)"/)?.[1] || "action absente";
+    } catch { return "action absente"; }
+  };
+  page.on("requestfailed", request => networkDiagnostics.push(
+    `requestfailed ${request.method()} ${request.url()} action=${actionForRequest(request)} :: ${request.failure()?.errorText || "unknown"}`
+  ));
+  page.on("response", response => {
+    if (response.status() >= 400) networkDiagnostics.push(
+      `HTTP ${response.status()} ${response.request().method()} ${response.url()} action=${actionForRequest(response.request())}`
+    );
   });
   try {
     await mkdir(join(ROOT, "maintenance-recette", "r76-d", "captures"), { recursive: true });
@@ -270,6 +311,38 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
       await page.waitForFunction(() => document.getElementById("authScreen").hidden, null, { timeout: 30000 });
     } catch (error) {
       throw new Error(`Connexion navigateur non établie; authError=${await page.locator("#authError").innerText().catch(() => "")}; erreurs=${browserErrors.join(" | ")}; ${error.message}`);
+    }
+    if (process.env.R76_STREAMING_ONLY === "true") {
+      const stream = await streamingArchiveBytes(ETAT_A, { large: true });
+      await page.locator("#accountMenuBtn").click();
+      await page.locator("#dataBtn").click();
+      await page.locator("#importFile").setInputFiles({
+        name: "corpus-a-synthetique-streaming.zip",
+        mimeType: "application/octet-stream", buffer: stream.bytes
+      });
+      await page.waitForFunction(() => document.getElementById("restoreWizardDialog").open);
+      await page.evaluate(() => document.getElementById("restoreWizardDialog")
+        .getAnimations().forEach(animation => animation.finish()));
+      await page.locator("#restoreWizardPassphrase").fill("secret-synthetique-c3b3-local-only");
+      await page.locator('#restoreWizardBody input[name="restoreWizardMode"][value="selective"]').check();
+      holdNextAppend = true;
+      await page.locator("#restoreWizardPrimaryBtn").click();
+      try {
+        await Promise.race([
+          appendStarted,
+          new Promise((_, reject) => setTimeout(() => reject(new Error("aucun append capturé sous 30 s")), 30000))
+        ]);
+      } catch (error) {
+        const state = await page.evaluate(() => window.__getRestoreWizardState?.()).catch(() => null);
+        throw new Error(`${error.message}; state=${JSON.stringify(state)}; navigateur=${JSON.stringify({
+          title: await page.locator("#restoreWizardTitle").innerText().catch(() => ""),
+          body: await page.locator("#restoreWizardBody").innerText().catch(() => "")
+        })}; pageErrors=${browserErrors.join(" | ")}; réseau=${networkDiagnostics.join(" | ")}`);
+      } finally {
+        releaseAppendResolve();
+      }
+      process.stdout.write("[banc] premier append Streaming v2 atteint en parcours isolé\n");
+      return;
     }
     const interruptedUpload = await page.evaluate(async () => {
       const operation = await window.__restoreWizardCallForTest({ action: "start-upload" });
@@ -347,10 +420,12 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
     assert.equal((await db.collection("selectiveRestoreJournals")
       .where("operatorUid", "==", uid).limit(1).get()).empty, true,
     "un échec avant préparation ne crée pas de journal sélectif");
+    failNextUploadInspection = true;
+    loseNextSuccessfulSelectivePreflightResponse = true;
     await page.locator("#restoreWizardPrimaryBtn").click();
     await page.waitForFunction(
       () => document.getElementById("restoreWizardTitle").textContent.includes("éléments à récupérer"),
-      null, { timeout: 60000 }
+      null, { timeout: 100000 }
     );
     await page.screenshot({
       path: join(ROOT, "maintenance-recette", "r76-d", "captures", "parcours-v6-plan-1280x900.png")
@@ -378,11 +453,21 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
       "le préflight réussi persiste le journal de préparation avant la confirmation");
     selectiveOperationId = preparedJournals.docs[0].id;
     assert.equal(preparedJournals.docs[0].data().status, "prepared");
+    assert.equal((await db.collection("selectiveRestoreJournals")
+      .where("operatorUid", "==", uid).get()).size, 1,
+    "la réponse perdue après 61 s récupère le journal existant sans en dupliquer la préparation");
+    assert.equal((await db.collection("backupRestoreOperations")
+      .where("operatorUid", "==", uid).get()).size, 2,
+    "la reprise du plan n’a créé aucun nouveau transfert");
     for (const path of expectedPaths) assert.equal((await db.doc(path).get()).exists, false,
       `aucune écriture avant confirmation : ${path}`);
     for (const collectionName of [...BACKUP_COLLECTION_NAMES, "documentChunks"]) {
       assert.equal((await db.collection(collectionName).limit(1).get()).empty, true,
         `aucune écriture métier après préflight et avant confirmation : ${collectionName}`);
+    }
+    if (process.env.R76_RECOVERY_ONLY === "true") {
+      process.stdout.write("[banc] qualification REC-19/20 terminée avant toute confirmation de restauration\n");
+      return;
     }
 
     const reversiblePlanChoice = page.locator("[data-plan-item]").nth(4);
@@ -559,12 +644,18 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
     await page.waitForFunction(() => document.getElementById("restoreWizardDialog").open);
     await page.evaluate(() => document.getElementById("restoreWizardDialog").getAnimations().forEach(animation => animation.finish()));
     assert.match(await page.locator("#restoreWizardBody").innerText(), /Streaming v2/);
+    assert.equal(
+      await page.evaluate(() => window.__getRestoreWizardState?.().preflightRecoveryState),
+      null,
+      "un état de récupération V6 précédent ne bloque pas une nouvelle archive Streaming"
+    );
     await page.screenshot({
       path: join(ROOT, "maintenance-recette", "r76-d", "captures", "parcours-streaming-selection-1280x900.png")
     });
     await page.locator("#restoreWizardPassphrase").fill("secret-synthetique-c3b3-local-only");
     await page.locator('#restoreWizardBody input[name="restoreWizardMode"][value="selective"]').check();
     holdNextAppend = true;
+    const stateBeforeStreamingPrimary = await page.evaluate(() => window.__getRestoreWizardState?.());
     await page.locator("#restoreWizardPrimaryBtn").click();
     let appendTimeout;
     try {
@@ -572,7 +663,7 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
         appendStarted,
         new Promise((_, reject) => {
           appendTimeout = setTimeout(() => reject(new Error(
-            `Aucun appel append-local-upload-chunk intercepté sous 30 s; erreurs=${browserErrors.join(" | ")}`
+            `Aucun appel append-local-upload-chunk intercepté sous 30 s; erreurs=${browserErrors.join(" | ")}; réseau=${networkDiagnostics.join(" | ")}`
           )), 30000);
         })
       ]);
@@ -582,7 +673,7 @@ test("C3b.3 — parcours réel navigateur V6/Streaming v2, sélectif/complet, su
         body: document.getElementById("restoreWizardBody")?.innerText,
         state: window.__getRestoreWizardState?.()
       })).catch(() => ({}));
-      throw new Error(`${error.message}; navigateur=${JSON.stringify(state)}`);
+      throw new Error(`${error.message}; avantClic=${JSON.stringify(stateBeforeStreamingPrimary)}; navigateur=${JSON.stringify(state)}; pageErrors=${browserErrors.join(" | ")}; réseau=${networkDiagnostics.join(" | ")}`);
     } finally {
       clearTimeout(appendTimeout);
     }

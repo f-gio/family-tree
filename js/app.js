@@ -5,6 +5,7 @@ import { getFunctions, connectFunctionsEmulator, httpsCallable } from "https://w
 import { getStorage, connectStorageEmulator, ref as storageRef, uploadBytesResumable } from "https://www.gstatic.com/firebasejs/12.2.1/firebase-storage.js";
 import { calculateTreeLayout } from "./tree-layout.js";
 import { withRestoreCallLock } from "./restore-call-lock.js";
+import { inspectRestoreTransferWithRetry, retryRestoreRequest } from "./restore-recovery.js";
 import { restoreErrorMessage, restorePreflightRecoveryPresentation } from "./restore-error.js";
 import { calculateTreeLayout as calculateHybridTreeLayout, validateLayout as validateHybridLayout } from "./tree-layout-engine.js";
 import { createTreeRenderer } from "./tree-renderer.js";
@@ -227,6 +228,7 @@ if (firebaseEnvironment.environment === "local") {
   connectStorageEmulator(storage, firebaseEnvironment.emulators.storage.host, firebaseEnvironment.emulators.storage.port);
 }
 const callHistoricalRestore = httpsCallable(functions, "restoreHistoricalArchive", { timeout: 540000 });
+const callHistoricalRestoreRecovery = httpsCallable(functions, "restoreHistoricalArchive", { timeout: 15000 });
 const callGenealogyBusiness = httpsCallable(functions, "genealogyBusinessCommand", { timeout: 60000 });
 const genealogyBusinessCommand = createGenealogyBusinessCommand(
   payload => callGenealogyBusiness(payload),
@@ -310,6 +312,7 @@ const restoreWizardState = {
   phase: "selection", view: "selection", releaseStatus: null, executing: false,
   analyzing: false, cancelRequested: false
 };
+const SAFE_RESTORE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 let genealogyRecords = {
   sourceDocuments: [], sourceRevisions: [], transcriptionHeads: [], transcriptionRevisions: [],
   genealogyProofs: [], genealogyProofRevisions: [], factConclusions: [], conclusionRevisions: [],
@@ -20910,6 +20913,8 @@ async function restoreWizardChoose(file) {
   restoreWizardState.passphrase = "";
   restoreWizardState.transferId = "";
   restoreWizardState.uploadCapability = "";
+  restoreWizardState.preflightRecoveryState = null;
+  restoreWizardState.preflightRecoveryError = null;
   restoreWizardState.phase = "selection";
   try {
     const detected = await restoreWizardDetect(file);
@@ -21132,10 +21137,15 @@ async function restoreWizardAnalyze() {
           const saved = (() => {
             try { return JSON.parse(sessionStorage.getItem("historicalSelectiveRestoreOperation") || "null"); } catch { return null; }
           })();
-          if (saved?.sourceOperationId) {
-            const inspected = await requestHistoricalRestore({
-              action: "inspect-upload", operationId: saved.sourceOperationId
-            });
+          if (saved?.sourceOperationId && !restoreWizardState.preflightRecoveryState) {
+            const inspection = await inspectRestoreTransferWithRetry(
+              saved.sourceOperationId,
+              operationId => requestHistoricalRestore(
+                { action: "inspect-upload", operationId }, { recovery: true }
+              )
+            );
+            if (inspection.error) throw inspection.error;
+            const inspected = inspection.result;
             if (inspected.state === "prepared" && inspected.mode === "selective") {
               const status = await requestHistoricalRestore({ action: "status-selective", operationId: inspected.operationId });
               if (["succeeded", "verified"].includes(status.status)) {
@@ -21143,7 +21153,9 @@ async function restoreWizardAnalyze() {
                 restoreWizardShowResult("Cette opération a déjà été vérifiée. Aucune nouvelle écriture n’est lancée.", "success");
                 return;
               }
-              const resumed = await requestHistoricalRestore({ action: "resume-selective", operationId: inspected.operationId });
+              const resumed = await requestHistoricalRestore(
+                { action: "resume-selective", operationId: inspected.operationId }, { recovery: true }
+              );
               restoreWizardState.operation = {
                 ...status, ...resumed, format: "V6-ZIP", mode: "selective",
                 storageSourceOperationId: saved.sourceOperationId
@@ -21153,6 +21165,9 @@ async function restoreWizardAnalyze() {
               return;
             }
             recovery = inspected.state === "uploaded" ? "uploaded" : "unavailable";
+          }
+          if (restoreWizardState.preflightRecoveryState) {
+            recovery = restoreWizardState.preflightRecoveryState;
           }
         } else if (restoreWizardState.format === "V6-ZIP") {
           const saved = (() => {
@@ -21181,7 +21196,8 @@ async function restoreWizardAnalyze() {
         body: `${restoreWizardSelectionBody()}${restoreWizardMessage(restoreErrorMessage(error), "danger")}<p class="small-note">${esc(recoveryPresentation.message)}</p>`,
         footnote: recoveryPresentation.footnote,
         primary: recoveryPresentation.primary,
-        primaryDisabled: false, backHidden: true
+        primaryDisabled: false, backHidden: true, cancelHidden: true,
+        cancelLabel: "Fermer sans annuler"
       });
       $("restoreWizardBody").querySelector("#restoreWizardReplaceBtn").onclick = restoreWizardSelectFile;
       $("restoreWizardBody").querySelectorAll('input[name="restoreWizardMode"]').forEach(input => {
@@ -21558,11 +21574,11 @@ async function withRestoreWorkflowLock(callback) {
   });
 }
 
-async function requestHistoricalRestore(payload) {
-  const referenceId = crypto.randomUUID();
+async function requestHistoricalRestore(payload, { referenceId = crypto.randomUUID(), recovery = false } = {}) {
   const invoke = async () => {
     try {
-      const response = await callHistoricalRestore({ ...payload, clientRequestId: referenceId });
+      const request = recovery ? callHistoricalRestoreRecovery : callHistoricalRestore;
+      const response = await request({ ...payload, clientRequestId: referenceId });
       return response.data;
     } catch (error) {
       try { error.restoreReferenceId = referenceId; } catch {}
@@ -21585,36 +21601,100 @@ function showV6RestorePlan(plan) {
 async function prepareV6Restore(file, rawManifest) {
   if (file.size > 250 * 1024 * 1024) throw new Error(`Cette archive mesure ${formatBytes(file.size)} ; la limite autorisée est de 250 Mio.`);
   const digest = await restoreArchiveDigest(new Uint8Array(await file.arrayBuffer()));
+  const recoveryRequest = payload => requestHistoricalRestore(payload, { recovery: true });
+  const showRecoveryWaiting = (referenceId, attempt, delayMs) => {
+    restoreWizardState.preflightRecoveryState = "checking";
+    restoreWizardRender({
+      step: "analyse", title: "Vérifier l’analyse",
+      subtitle: "Le transfert est conservé pendant la vérification.",
+      body: `${restoreWizardMessage("L’analyse a peut-être abouti. Nous vérifions si le plan existe déjà; aucun nouvel envoi ni aucune restauration ne sera lancé.")}<p class="small-note">Nouvelle vérification dans ${Math.ceil(delayMs / 1000)} s · tentative ${attempt}</p>`,
+      footnote: referenceId ? `Référence technique : ${referenceId}` : "État technique conservé",
+      primary: "", primaryDisabled: true, backHidden: true, cancelLabel: "Fermer sans annuler",
+      cancelHidden: true
+    });
+  };
   const openSelectivePlan = async (operationId, sourceOperationId, { autoResume = false } = {}) => {
-    const status = await requestHistoricalRestore({ action: "status-selective", operationId });
+    const statusResult = await retryRestoreRequest(
+      () => recoveryRequest({ action: "status-selective", operationId }),
+      { onRetry: (attempt, delayMs) => showRecoveryWaiting(
+        restoreWizardState.selectivePreflightReferenceId, attempt, delayMs
+      ) }
+    );
+    if (statusResult.error) throw statusResult.error;
+    const status = statusResult.result;
     if (["succeeded", "verified"].includes(status.status)) {
       restoreWizardState.operation = { ...status, format: "V6-ZIP", mode: "selective" };
       restoreWizardShowResult("Cette opération a déjà été vérifiée. Aucune nouvelle écriture n’est lancée.", "success");
       return true;
     }
     if (!["prepared", "interrupted"].includes(status.status)) return false;
-    const resumed = await requestHistoricalRestore({ action: "resume-selective", operationId });
+    const resumedResult = await retryRestoreRequest(
+      () => recoveryRequest({ action: "resume-selective", operationId }),
+      { onRetry: (attempt, delayMs) => showRecoveryWaiting(
+        restoreWizardState.selectivePreflightReferenceId, attempt, delayMs
+      ) }
+    );
+    if (resumedResult.error) throw resumedResult.error;
+    const resumed = resumedResult.result;
     restoreWizardState.operation = {
       ...status, ...resumed, format: "V6-ZIP", mode: "selective",
       storageSourceOperationId: status.storageSourceOperationId || sourceOperationId
     };
+    restoreWizardState.preflightRecoveryState = null;
+    restoreWizardState.preflightRecoveryError = null;
     if (status.status === "interrupted" || autoResume) await restoreWizardResume();
     else await restoreWizardShowSelectivePlan(restoreWizardState.operation);
     return true;
   };
   const analyzeSelectiveUpload = async sourceOperationId => {
-    const plan = await requestHistoricalRestore({
-      action: "preflight-selective-upload", operationId: sourceOperationId,
-      expectedArchiveSha256: digest
-    });
+    const saved = (() => {
+      try { return JSON.parse(sessionStorage.getItem("historicalSelectiveRestoreOperation") || "null"); } catch { return null; }
+    })();
+    const referenceId = saved?.sourceOperationId === sourceOperationId
+      && saved?.archiveSha256 === digest && SAFE_RESTORE_UUID.test(saved?.preflightReferenceId || "")
+      ? saved.preflightReferenceId : crypto.randomUUID();
+    restoreWizardState.selectivePreflightReferenceId = referenceId;
+    sessionStorage.setItem("historicalSelectiveRestoreOperation", JSON.stringify({
+      ...(saved || {}), sourceOperationId, archiveSha256: digest,
+      preflightReferenceId: referenceId
+    }));
+    let plan;
+    try {
+      plan = await requestHistoricalRestore({
+        action: "preflight-selective-upload", operationId: sourceOperationId,
+        expectedArchiveSha256: digest
+      }, { referenceId });
+    } catch (preflightError) {
+      const inspected = await inspectRestoreTransferWithRetry(
+        sourceOperationId,
+        id => recoveryRequest({ action: "inspect-upload", operationId: id }),
+        { onRetry: showRecoveryWaiting.bind(null, referenceId) }
+      );
+      if (inspected.result?.state === "prepared" && inspected.result.mode === "selective") {
+        if (inspected.result.archiveSha256 && inspected.result.archiveSha256 !== digest) {
+          throw new Error("Le plan préparé ne correspond pas au fichier sélectionné.");
+        }
+        if (await openSelectivePlan(inspected.result.operationId, inspected.result.sourceOperationId)) return;
+      }
+      restoreWizardState.preflightRecoveryState = inspected.temporary
+        ? "temporary-unavailable"
+        : inspected.result?.state === "uploaded" ? "uploaded"
+          : inspected.result?.state === "incomplete" ? "incomplete"
+            : inspected.result?.state === "unavailable" ? "unavailable" : "unknown";
+      if (inspected.error) {
+        restoreWizardState.preflightRecoveryError = inspected.error;
+      }
+      throw preflightError;
+    }
     restoreWizardState.operation = {
       ...plan, format: "V6-ZIP", mode: "selective",
       storageSourceOperationId: sourceOperationId
     };
     sessionStorage.setItem("historicalSelectiveRestoreOperation", JSON.stringify({
       operationId: plan.operationId, sourceOperationId,
-      archiveSha256: digest
+      archiveSha256: digest, preflightReferenceId: referenceId
     }));
+    restoreWizardState.preflightRecoveryState = null;
     await restoreWizardShowSelectivePlan(restoreWizardState.operation);
   };
   if (restoreWizardState.mode === "selective") {
@@ -21624,15 +21704,27 @@ async function prepareV6Restore(file, rawManifest) {
     if (savedSelective?.archiveSha256 === digest && savedSelective.operationId) {
       try {
         if (await openSelectivePlan(savedSelective.operationId, savedSelective.sourceOperationId)) return;
-      } catch {
-        // Le statut du plan est revalidé via le transfert associé ci-dessous.
+      } catch (error) {
+        restoreWizardState.preflightRecoveryState = "temporary-unavailable";
+        restoreWizardState.selectivePreflightReferenceId = savedSelective.preflightReferenceId || "";
+        throw error;
       }
     }
     if (savedSelective?.sourceOperationId && savedSelective.archiveSha256 === digest) {
+      restoreWizardState.selectivePreflightReferenceId = savedSelective.preflightReferenceId || "";
+      const inspection = await inspectRestoreTransferWithRetry(
+        savedSelective.sourceOperationId,
+        id => recoveryRequest({ action: "inspect-upload", operationId: id }),
+        { onRetry: showRecoveryWaiting.bind(null, savedSelective.preflightReferenceId || "") }
+      );
+      if (inspection.error) {
+        restoreWizardState.preflightRecoveryState = inspection.temporary
+          ? "temporary-unavailable" : "unavailable";
+        restoreWizardState.preflightRecoveryError = inspection.error;
+        throw inspection.error;
+      }
+      const source = inspection.result;
       try {
-        const source = await requestHistoricalRestore({
-          action: "inspect-upload", operationId: savedSelective.sourceOperationId
-        });
         if (source.archiveSha256 && source.archiveSha256 !== digest) {
           throw new Error("L’archive temporaire ne correspond pas au fichier sélectionné.");
         }
@@ -21643,12 +21735,14 @@ async function prepareV6Restore(file, rawManifest) {
           await analyzeSelectiveUpload(source.sourceOperationId || source.operationId);
           return;
         }
+        restoreWizardState.preflightRecoveryState = source.state === "incomplete" ? "incomplete"
+          : source.state === "unavailable" ? "unavailable" : "unknown";
+        throw new Error("Le transfert précédent n’est pas prêt à être réutilisé. Son état est conservé.");
       } catch (error) {
-        restoreWizardState.preflightRecoveryState = "unknown";
+        restoreWizardState.preflightRecoveryState ||= "unknown";
         throw error;
       }
     }
-    sessionStorage.removeItem("historicalSelectiveRestoreOperation");
   }
   const savedOperation = (() => {
     try { return JSON.parse(sessionStorage.getItem("historicalRestoreOperation") || "null"); } catch { return null; }
@@ -28262,6 +28356,16 @@ $("restoreWizardPrimaryBtn").onclick = async () => {
     return;
   }
   if (restoreWizardState.view === "selection") {
+    if (restoreWizardState.preflightRecoveryState) {
+      // Re-enter through archive selection: prepareV6Restore verifies the saved
+      // transfer/journal before it can create a new upload.
+      if (restoreWizardState.file && restoreWizardState.format === "V6-ZIP") {
+        await restoreWizardAnalyze();
+      } else {
+        restoreWizardSelectFile();
+      }
+      return;
+    }
     const confirm = $("restoreWizardBody").querySelector("#restoreWizardConfirmCheck");
     if (confirm) await restoreWizardExecute();
     else if (restoreWizardState.format) await restoreWizardAnalyze();

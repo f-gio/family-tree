@@ -40,15 +40,29 @@ export function restorePreflightRecoveryPresentation(state) {
   }
   if (state === "unavailable") {
     return {
-      message: "Le serveur ne confirme pas de transfert réutilisable. Le prochain essai renverra le fichier.",
-      footnote: "Nouvel envoi nécessaire",
-      primary: "Transférer à nouveau"
+      message: "L’opération précédente n’est pas réutilisable pour le moment. Son état est conservé; vérifiez-le avant tout nouvel envoi.",
+      footnote: "État conservé · nouvel envoi non lancé",
+      primary: "Vérifier à nouveau"
+    };
+  }
+  if (state === "incomplete") {
+    return {
+      message: "Le transfert précédent n’est pas complet. Son état est conservé et aucun nouvel envoi n’a commencé.",
+      footnote: "Transfert incomplet · à vérifier",
+      primary: "Vérifier à nouveau"
+    };
+  }
+  if (state === "temporary-unavailable") {
+    return {
+      message: "Le service ne répond pas encore. Votre transfert est conservé; vous pourrez vérifier de nouveau son état.",
+      footnote: "Vérification temporairement indisponible · rien n’a été relancé",
+      primary: "Vérifier à nouveau"
     };
   }
   if (state === "prepared") {
     return {
-      message: "L’opération préparée est en cours de vérification.",
-      footnote: "État préparé à vérifier",
+      message: "Le plan préparé est retrouvé. Vérification de son contenu avant affichage.",
+      footnote: "Plan existant · aucune nouvelle analyse",
       primary: "Vérifier à nouveau"
     };
   }

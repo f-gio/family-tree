@@ -1,0 +1,34 @@
+{
+  "mission": "R76-REC-19-20",
+  "mission_parente": "R76-REC",
+  "reprise_de": "R76-ARB-27",
+  "baseline": "d0e8de83bcf56a74731bb2f6c800717b85e01f7a",
+  "asset_release": "105-restore-recovery-20261218-1",
+  "arbitrage_livraison": "R76-ARB-28 : commit ciblé, push fast-forward origin/recette et déploiement Hosting + functions:restoreHistoricalArchive explicitement autorisés sur la-nostra-storia-recette uniquement.",
+  "function_revision_incident": "restorehistoricalarchive-00005-xex",
+  "projet": "la-nostra-storia-recette",
+  "incident_reference": "6a507139-ea6b-4648-b1fd-56be45ae39c2",
+  "avancement": "Corrections REC-19/20 et correctif du marqueur V6 résiduel sont qualifiés localement. Tests unitaires 751/751. Recovery-only: 1/1, 105,9 s; erreur temporaire HTTP 429, réponse perdue après 61 s, plan retrouvé, un seul journal, aucun retransfert ni écriture métier avant confirmation. Campagne complète navigateur/emulateurs après correctif: 1/1, 150,7 s; parcours V6 sélectif/complet et Streaming sélectif/complet passent, le premier append est intercepté, puis transfert repris, plan affiché et exécutions abouties. Réserve SEC-11 résolue par actualisation de cinq libellés exacts dans le test seulement; garde et code Functions inchangés. Tests Functions ciblés 36/36.",
+  "decisions": [
+    "Ne pas réouvrir les investigations historiques, ne pas demander d'autres captures, ne pas répéter les lectures distantes.",
+    "Aucune écriture métier distante, restauration, modification ou suppression de journal/transfert, Rules/IAM/API, scaling, Production ou intervention sur main.",
+    "Commit ciblé, push fast-forward origin/recette et déploiement Hosting + restoreHistoricalArchive autorisés par R76-ARB-28 exclusivement pour la-nostra-storia-recette.",
+    "Préserver l'ancien worktree Documents/family-tree et ses changements étrangers; isoler la livraison dans un worktree propre dérivé de origin/recette.",
+    "Préflight callable côté client configuré à 540000 ms; SDK Firebase JS 12.2.1. Le client de récupération a timeout 15000 ms, puis retries bornés; aucune preuve que ce comportement explique le CORS historique.",
+    "Ne pas attribuer automatiquement les erreurs CORS à la racine; Cloud Run 429 peut être visible comme erreur CORS si la réponse infrastructure n'a pas ACAO, hypothèse uniquement.",
+    "Conserver REC-01 à REC-18 et leurs protections; REC-20 doit réutiliser l'opération source persistée, inspect-upload, journal et liaison."
+  ],
+  "preuves": [
+    "Rapport d'incident parent : MISSION-R76-ARB-27-INCIDENT-DIAGNOSTIC.md; préflight HTTP 200 en 131.625 s, archive-validation 70.858 s, selective-plan 54.932 s, operation-link 163 ms.",
+    "Un POST Cloud Run distinct a reçu 429 + message d'absence d'instance disponible, 60.024 s après le POST de préflight; action exacte inconnue.",
+    "Console navigateur fournit erreurs CORS/ERR_FAILED; aucune requête Network exploitable.",
+    "Reprise SEC-11 : test ciblé 36/36; cinq comparaisons exactes alignées sur les messages du garde présents depuis d1c68b3; `functions/src/environment-guard.js` inchangé.",
+    "REC-20 déjà qualifié : après perte de réponse à 61 s, un journal préparé, deux transferts au total (aucun de reprise), zéro écriture métier; chemin `inspect-upload`/plan dans `js/app.js:21663-21687` sans nouvel appel préflight dans le catch.",
+    "Correctif V6 : reset du seul état client au choix d'une nouvelle archive (`js/app.js:20909-20918`) et après récupération sélective réussie (`js/app.js:21639-21647`); test séquentiel du marqueur nul `tests/restore-wizard-emulator.test.mjs:647-650`."
+  ],
+  "blocages": [
+    "Livraison autorisée mais non encore effectuée; vérifier l’isolation de l’artefact et publier uniquement depuis le worktree candidat propre.",
+    "Validation humaine du parcours réel sur Recette requise après livraison; les causes historiques CORS/429 restent non démontrées."
+  ],
+  "prochaine_action": "Isoler les seuls fichiers R76 dans un worktree propre depuis origin/recette; contrôler la concordance sources/build; commit ciblé, push fast-forward, déploiement Hosting + restoreHistoricalArchive vers la-nostra-storia-recette, vérifications et consignation; ensuite attendre validation humaine jusqu’au plan sans confirmation."
+}

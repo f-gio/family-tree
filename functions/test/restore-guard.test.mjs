@@ -30,19 +30,19 @@ function applyEnv(values) {
   }
 }
 
-async function expectRefusal(pattern) {
+async function expectRefusal(expectedMessage) {
   await assert.rejects(() => restoreHistoricalArchive.run(REQUEST), error => {
     assert.equal(error.code, "failed-precondition", `code inattendu : ${error.code}`);
-    assert.match(error.message, pattern);
+    assert.equal(error.message, expectedMessage);
     return true;
   });
 }
 
 test.after(() => applyEnv(SAVED));
 
-test("SEC-11 : hors émulateur Functions, la restauration privilégiée est refusée", async () => {
+test("SEC-11 : surcharge d’émulateur sans émulateur Functions, environnement incohérent refusé", async () => {
   applyEnv({ FUNCTIONS_EMULATOR: undefined });
-  await expectRefusal(/hors émulateur/i);
+  await expectRefusal("Garde restauration : projet inconnu, environnement incohérent ou émulateur substitué.");
 });
 
 test("SEC-11 : émulateur Functions sans émulateurs Auth/Firestore, refus", async () => {
@@ -51,7 +51,7 @@ test("SEC-11 : émulateur Functions sans émulateurs Auth/Firestore, refus", asy
     FIRESTORE_EMULATOR_HOST: undefined,
     FIREBASE_AUTH_EMULATOR_HOST: undefined
   });
-  await expectRefusal(/émulateurs fictifs/i);
+  await expectRefusal("Garde restauration : projet fictif et émulateurs Auth/Firestore/Storage locaux requis.");
 });
 
 test("SEC-11 : projet non fictif, refus même en émulateur Functions", async () => {
@@ -59,7 +59,7 @@ test("SEC-11 : projet non fictif, refus même en émulateur Functions", async ()
     FUNCTIONS_EMULATOR: "true",
     GCLOUD_PROJECT: "family-tree-c2fe2"
   });
-  await expectRefusal(/émulateurs fictifs/i);
+  await expectRefusal("Garde restauration : projet fictif et émulateurs Auth/Firestore/Storage locaux requis.");
 });
 
 test("SEC-11 : hôte d'émulateur non local, refus", async () => {
@@ -68,7 +68,7 @@ test("SEC-11 : hôte d'émulateur non local, refus", async () => {
     GCLOUD_PROJECT: "demo-b3b-local",
     FIRESTORE_EMULATOR_HOST: "firestore.googleapis.com:443"
   });
-  await expectRefusal(/émulateurs fictifs/i);
+  await expectRefusal("Garde restauration : projet fictif et émulateurs Auth/Firestore/Storage locaux requis.");
 });
 
 test("SEC-11 : Storage absent ou distant, refus", async () => {
@@ -79,5 +79,5 @@ test("SEC-11 : Storage absent ou distant, refus", async () => {
     FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
     STORAGE_EMULATOR_HOST: "storage.googleapis.com:443"
   });
-  await expectRefusal(/Storage doivent cibler les émulateurs/i);
+  await expectRefusal("Garde restauration : projet fictif et émulateurs Auth/Firestore/Storage locaux requis.");
 });

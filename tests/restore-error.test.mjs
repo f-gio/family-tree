@@ -37,11 +37,13 @@ test("la reprise n’est proposée que si l’inspection serveur confirme l’ar
   assert.equal(uploaded.primary, "Reprendre l’analyse");
   assert.match(uploaded.message, /serveur confirme que l’archive est reçue/i);
   const unavailable = restorePreflightRecoveryPresentation("unavailable");
-  assert.equal(unavailable.primary, "Transférer à nouveau");
-  assert.match(unavailable.message, /prochain essai renverra le fichier/i);
+  assert.equal(unavailable.primary, "Vérifier à nouveau");
+  assert.match(unavailable.message, /état est conservé/i);
   for (const unknown of ["unknown", null, "incomplete", "invalid"]) {
     const presentation = restorePreflightRecoveryPresentation(unknown);
     assert.equal(presentation.primary, "Vérifier à nouveau");
-    assert.match(presentation.message, /Aucune reprise n’est annoncée/i);
+    if (unknown !== "incomplete") assert.match(presentation.message, /Aucune reprise n’est annoncée/i);
   }
+  assert.equal(restorePreflightRecoveryPresentation("incomplete").primary, "Vérifier à nouveau");
+  assert.equal(restorePreflightRecoveryPresentation("temporary-unavailable").primary, "Vérifier à nouveau");
 });
