@@ -10,10 +10,17 @@
   "commit_documentation_livraison": "5b412ac — docs: consigner livraison R76-REC.",
   "hosting_recette": "Déploiement réussi; GET https://la-nostra-storia-recette.web.app/ = HTTP 200; asset-release servi = 105-restore-recovery-20261218-1.",
   "function_recette": "firebase deploy a confirmé Successful update pour restoreHistoricalArchive(us-central1); functions:list après déploiement montre v2 callable, Node.js 22, 4096 MiB. Aucun numéro de révision Cloud Run distinct n’a été obtenu.",
+  "sequencement": [
+    "1. Qualification locale acquise : 751 tests unitaires, 36 tests Functions ciblés, 10/10 assets/cache, 284/284 ressources HTTP et scénarios navigateur synthétiques documentés.",
+    "2. Autorisation explicite R76-ARB-28 acquise pour commit, push fast-forward, Hosting et restoreHistoricalArchive en recette seulement.",
+    "3. Livraison recette confirmée : commit applicatif aca88d9c12a70164258071cc937c38d43ac71694; origin/recette a reçu ce commit en fast-forward; Function mise à jour; Hosting HTTP 200 sert le jeton 105-restore-recovery-20261218-1.",
+    "4. Validation humaine du parcours réel sur Recette jusqu'à l'écran de comparaison : EN ATTENTE; aucune confirmation ni restauration."
+  ],
   "function_revision_incident": "restorehistoricalarchive-00005-xex",
+  "identites_service_cli": "Pendant le déploiement, la CLI a affiché 'generating the service identity' pour Pub/Sub et Eventarc, ainsi que 'ensuring required API' pour les APIs de déploiement/runtime. L'existence antérieure de ces identités et tout changement effectif ne sont pas établis faute d'état IAM/API antérieur ou de vérification postérieure; aucun changement manuel IAM/API ni nettoyage n'a été effectué. Conséquence connue : le déploiement Function a réussi; aucun effet connu sur les données ou le parcours métier.",
   "projet": "la-nostra-storia-recette",
   "incident_reference": "6a507139-ea6b-4648-b1fd-56be45ae39c2",
-  "avancement": "R76-ARB-28 livrée sur Recette au commit aca88d9c12a70164258071cc937c38d43ac71694. Hosting HTTP 200 sert le jeton 105-restore-recovery-20261218-1; mise à jour restoreHistoricalArchive(us-central1) réussie et fonction listée v2 callable Node.js 22, 4096 MiB. Corrections REC-19/20 et correctif du marqueur V6 résiduel qualifiés localement. Tests unitaires 751/751; Functions ciblés 36/36; assets/cache 10/10; 284/284 ressources HTTP locales. Recovery-only: 1/1, 105,9 s; HTTP 429 temporaire, réponse perdue après 61 s, plan retrouvé, un seul journal, aucun retransfert ni écriture métier avant confirmation. Campagne complète navigateur/émulateurs: 1/1, 150,7 s; séquence V6 puis Streaming réussie. Réserve SEC-11 résolue par cinq assertions exactes, sans changement du garde Functions.",
+  "avancement": "Séquence 1 (qualification) et 2 (autorisation R76-ARB-28) acquises; séquence 3 (livraison Recette) confirmée; séquence 4 (validation humaine réelle) en attente. Commit applicatif aca88d9c12a70164258071cc937c38d43ac71694. Hosting HTTP 200 sert 105-restore-recovery-20261218-1; restoreHistoricalArchive(us-central1) mise à jour avec succès et listée v2 callable Node.js 22, 4096 MiB. Tests et scénarios locaux acquis réutilisés, non relancés.",
   "decisions": [
     "Ne pas réouvrir les investigations historiques, ne pas demander d'autres captures, ne pas répéter les lectures distantes.",
     "Aucune écriture métier distante, restauration, modification ou suppression de journal/transfert, Rules/IAM/API, scaling, Production ou intervention sur main.",
@@ -41,5 +48,5 @@
     "Les causes historiques CORS/429 demeurent non démontrées; aucun compteur runtime dédié ne prouve l'absence de préflight rejoué, même si le chemin de récupération testé inspecte le transfert et ne rappelle pas le préflight.",
     "La CLI de déploiement a annoncé l'assurance d'APIs requises et la génération d'identités Pub/Sub/Eventarc; tout effet de service identity non préexistant est un écart potentiel aux interdictions IAM/API de R76-ARB-28. Ne pas supprimer ni modifier ces ressources sans arbitrage."
   ],
-  "prochaine_action": "Présenter la livraison, la procédure de récupération de l’opération existante et les réserves. Attendre la validation humaine sur Recette jusqu'à l’écran de comparaison, sans confirmer ni exécuter la restauration; garder R76 ouverte."
+  "prochaine_action": "Attendre le retour de l'utilisateur après le parcours réel sur Recette, jusqu'à l'écran de comparaison. Ne pas confirmer ni exécuter la restauration. Consigner ce résultat et les réserves; garder R76 ouverte."
 }
